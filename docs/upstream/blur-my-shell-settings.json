@@ -1,0 +1,896 @@
+[
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell",
+    "keys": [
+      {
+        "name": "rounded-blur-notice-dismissed",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether the obsolete rounded-blur library notice has been dismissed"
+      },
+      {
+        "name": "settings-version",
+        "type": "i",
+        "default": "4",
+        "summary": "The version of the settings to update from."
+      },
+      {
+        "name": "pipelines",
+        "type": "a{sa{sv}}",
+        "default": " \n                {\n                    'pipeline_default': {\n                        'name': <'Default'>,\n                        'effects': <[\n                            <{\n                                'type': <'dual_kawase_blur'>,\n                                'id': <'effect_000000000000'>,\n                                'params': <{\n                                    'unscaled_radius': <30>,\n                                    'brightness': <0.6>\n                                }>\n                            }>\n                        ]>\n                    },\n                    'pipeline_default_light': {\n                        'name': <'Default (Light mode)'>,\n                        'effects': <[\n                            <{\n                                'type': <'dual_kawase_blur'>,\n                                'id': <'effect_default_light_blur'>,\n                                'params': <{\n                                    'unscaled_radius': <30>,\n                                    'brightness': <1>\n                                }>\n                            }>,\n                            <{\n                                'type': <'color'>,\n                                'id': <'effect_default_light_color'>,\n                                'params': <{\n                                    'color': <(1.0, 1.0, 1.0, 0.5)>,\n                                    'blend_mode': <3>\n                                }>\n                            }>\n                        ]>\n                    },\n                    'pipeline_liquid_glass': {\n                        'name': <'Liquid Glass'>,\n                        'effects': <[\n                            <{\n                                'type': <'luminosity'>,\n                                'id': <'effect_liquid_glass_luminosity'>,\n                                'params': <{\n                                    'saturation_multiplicator': <1.1>\n                                }>\n                            }>,\n                            <{\n                                'type': <'refraction'>,\n                                'id': <'effect_liquid_glass_refraction'>,\n                                'params': <{\n                                    'tint': <0>\n                                }>\n                            }>,\n                            <{\n                                'type': <'noise'>,\n                                'id': <'effect_liquid_glass_noise'>,\n                                'params': <{\n                                    'noise': <0.1>\n                                }>\n                            }>\n                        ]>\n                    },\n                    'pipeline_vapor_glass': {\n                        'name': <'Vapor Glass'>,\n                        'effects': <[\n                            <{\n                                'type': <'luminosity'>,\n                                'id': <'effect_vapor_glass_luminosity'>,\n                                'params': <{\n                                    'saturation_multiplicator': <1.1>\n                                }>\n                            }>,\n                            <{\n                                'type': <'wave'>,\n                                'id': <'effect_vapor_glass_wave'>\n                            }>,\n                            <{\n                                'type': <'refraction'>,\n                                'id': <'effect_vapor_glass_refraction'>,\n                                'params': <{\n                                    'tint': <0>\n                                }>\n                            }>,\n                            <{\n                                'type': <'noise'>,\n                                'id': <'effect_vapor_glass_noise'>,\n                                'params': <{\n                                    'noise': <0.1>\n                                }>\n                            }>\n                        ]>\n                    },\n                    'pipeline_classic_light_background': {\n                        'name': <'Classic Light Background'>,\n                        'effects': <[\n                            <{\n                                'type': <'dual_kawase_blur'>,\n                                'id': <'effect_classic_light_blur'>,\n                                'params': <{\n                                    'unscaled_radius': <30>,\n                                    'brightness': <0.6>\n                                }>\n                            }>,\n                            <{\n                                'type': <'color'>,\n                                'id': <'effect_classic_light_color'>,\n                                'params': <{\n                                    'color': <(1.0, 1.0, 1.0, 0.25)>,\n                                    'blend_mode': <17>\n                                }>\n                            }>\n                        ]>\n                    },\n                    'pipeline_classic_dark_background': {\n                        'name': <'Classic Dark Background'>,\n                        'effects': <[\n                            <{\n                                'type': <'dual_kawase_blur'>,\n                                'id': <'effect_classic_dark_blur'>,\n                                'params': <{\n                                    'unscaled_radius': <30>,\n                                    'brightness': <0.6>\n                                }>\n                            }>,\n                            <{\n                                'type': <'color'>,\n                                'id': <'effect_classic_dark_color'>,\n                                'params': <{\n                                    'color': <(0.4, 0.4, 0.4, 0.35)>,\n                                    'blend_mode': <17>\n                                }>\n                            }>\n                        ]>\n                    }\n                }\n            ",
+        "summary": "A dictionary describing the different pipelines and their effects."
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Global gaussian sigma to use"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Global brightness to use"
+      },
+      {
+        "name": "debug",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, set to true to activate debug mode (more verbose journalctl logs)"
+      },
+      {
+        "name": "power-saver",
+        "type": "b",
+        "default": "true",
+        "summary": "Whether to disable blur effects in Power Saver mode"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.overview",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the Overview pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "style-components",
+        "type": "i",
+        "default": "4",
+        "summary": "Enum to select the style of the components in overview (0 not styled, 1 light, 2 dark, 3 transparent, 4 automatic)"
+      },
+      {
+        "name": "workspace-corner-radius",
+        "type": "i",
+        "default": "30",
+        "summary": "Radius for the corner rounding of the workspaces in the overview"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.appfolder",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the appfolder pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "customize",
+        "type": "b",
+        "default": "false",
+        "summary": "Deprecated, only read for migration: Boolean, whether to customize the blur effect sigma/brightness or use general values"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      },
+      {
+        "name": "style-dialogs",
+        "type": "i",
+        "default": "4",
+        "summary": "Enum to select the style of the appfolder dialogs (0 not styled, 1 transparent, 2 light, 3 dark, 4 automatic)"
+      },
+      {
+        "name": "blur-behind-folders",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to blur the app grid behind an open folder"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.panel",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the panel pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "customize",
+        "type": "b",
+        "default": "false",
+        "summary": "Deprecated, only read for migration: Boolean, whether to customize the blur effect sigma/brightness or use general values"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      },
+      {
+        "name": "corner-radius",
+        "type": "i",
+        "default": "0",
+        "summary": "Radius for the corner rounding effect"
+      },
+      {
+        "name": "rounded-corners",
+        "type": "i",
+        "default": "0",
+        "summary": "Corners to round (0 all, 1 top, 2 bottom, 3 none)"
+      },
+      {
+        "name": "static-blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to use a static or dynamic blur for this component"
+      },
+      {
+        "name": "unblur-in-overview",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to disable blur from this component when opening the overview or not"
+      },
+      {
+        "name": "force-light-text",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether or not to force the panel to have light text, useful when using light theme"
+      },
+      {
+        "name": "match-theme-in-overview",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to keep panel text and icons matched to the system theme in overview"
+      },
+      {
+        "name": "override-background",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to override the background or not"
+      },
+      {
+        "name": "style-panel",
+        "type": "i",
+        "default": "4",
+        "summary": "Enum to select the style of the panel (0 transparent, 1 light, 2 dark, 3 contrasted, 4 automatic)"
+      },
+      {
+        "name": "override-background-dynamically",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to enable certain effect for this component when a window is close to the panel"
+      },
+      {
+        "name": "override-background-dynamically-mode",
+        "type": "i",
+        "default": "1",
+        "summary": "Enum to select the override mode (0 Blur on Window Proximity, 1 Background on Window Proximity). Requires \"override-background-dynamically\" to be enabled."
+      },
+      {
+        "name": "gradient-panel",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to enable the gradient panel effect"
+      },
+      {
+        "name": "gradient-panel-mode",
+        "type": "i",
+        "default": "0",
+        "summary": "Enum to select the gradient panel mode (0 Top, 1 Bottom). Requires \"gradient-panel\" to be enabled."
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.dash-to-dock",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the dash pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "customize",
+        "type": "b",
+        "default": "false",
+        "summary": "Deprecated, only read for migration: Boolean, whether to customize the blur effect sigma/brightness or use general values"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      },
+      {
+        "name": "static-blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to use static or dynamic blur for this component"
+      },
+      {
+        "name": "override-background",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to override the background or not"
+      },
+      {
+        "name": "style-dash-to-dock",
+        "type": "i",
+        "default": "3",
+        "summary": "Enum to select the style of dash to dock (0 transparent, 1 light, 2 dark, 3 automatic)"
+      },
+      {
+        "name": "unblur-in-overview",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to disable blur from this component when opening the overview or not"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.applications",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the applications pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "static-blur",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to use static or dynamic blur for this component"
+      },
+      {
+        "name": "customize",
+        "type": "b",
+        "default": "true",
+        "summary": "Deprecated, only read for migration: Boolean, whether to customize the blur effect sigma/brightness or use general values"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "1.",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      },
+      {
+        "name": "corner-radius",
+        "type": "i",
+        "default": "15",
+        "summary": "Radius for the corner rounding effect"
+      },
+      {
+        "name": "rounded-corners",
+        "type": "i",
+        "default": "0",
+        "summary": "Corners to round (0 all, 1 top, 2 bottom, 3 none)"
+      },
+      {
+        "name": "corner-when-maximized",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to keep rounding the corners of fullscreen and maximized window or not"
+      },
+      {
+        "name": "opacity",
+        "type": "i",
+        "default": "215",
+        "summary": "Opacity of the window actor on top of the blur effect"
+      },
+      {
+        "name": "dynamic-opacity",
+        "type": "b",
+        "default": "true",
+        "summary": "Whether or not to make the focused window opaque"
+      },
+      {
+        "name": "blur-on-overview",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether or not to blur applications on the overview"
+      },
+      {
+        "name": "unblur-when-fullscreen",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether or not to unblur applications when they are fullscreen"
+      },
+      {
+        "name": "blur-menus",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether or not to blur the menus of applications, like GTK popovers"
+      },
+      {
+        "name": "menu-corner-radius",
+        "type": "i",
+        "default": "15",
+        "summary": "Corner radius of the blur of application menus, for edge effects like refraction"
+      },
+      {
+        "name": "enable-all",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether or not to blur all applications by default"
+      },
+      {
+        "name": "whitelist",
+        "type": "as",
+        "default": "[]",
+        "summary": "List of applications to blur"
+      },
+      {
+        "name": "blacklist",
+        "type": "as",
+        "default": "[\"Plank\", \"Conky\"]",
+        "summary": "List of applications not to blur"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.screenshot",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the screenshot pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.lockscreen",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the lockscreen pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.window-list",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the window list pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "customize",
+        "type": "b",
+        "default": "false",
+        "summary": "Deprecated, only read for migration: Boolean, whether to customize the blur effect sigma/brightness or use general values"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.coverflow-alt-tab",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to activate the blur for this component or not"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the Coverflow Alt-Tab pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.popup",
+    "keys": [
+      {
+        "name": "blur",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur popup menus, notifications, switchers, and dialogs or not"
+      },
+      {
+        "name": "static-blur",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to use a static blur on popup surfaces"
+      },
+      {
+        "name": "pipeline",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "String, the name of the pipeline to use. It must exist, else \"pipeline_default\" will be used"
+      },
+      {
+        "name": "pipeline-auto-mode",
+        "type": "b",
+        "default": "false",
+        "summary": "Whether to select the popup pipeline based on the system color scheme"
+      },
+      {
+        "name": "pipeline-light",
+        "type": "s",
+        "default": "\"pipeline_default_light\"",
+        "summary": "Pipeline to use for the light system color scheme"
+      },
+      {
+        "name": "pipeline-dark",
+        "type": "s",
+        "default": "\"pipeline_default\"",
+        "summary": "Pipeline to use for the dark system color scheme"
+      },
+      {
+        "name": "sigma",
+        "type": "i",
+        "default": "30",
+        "summary": "Deprecated, only read for migration: Gaussian sigma to use for the blur effect"
+      },
+      {
+        "name": "brightness",
+        "type": "d",
+        "default": "0.6",
+        "summary": "Deprecated, only read for migration: Brightness to use for the blur effect"
+      },
+      {
+        "name": "corner-radius",
+        "type": "i",
+        "default": "18",
+        "summary": "Radius for the corner rounding effect"
+      },
+      {
+        "name": "rounded-corners",
+        "type": "i",
+        "default": "0",
+        "summary": "Corners to round (0 all, 1 top, 2 bottom, 3 none)"
+      },
+      {
+        "name": "menu-corner-radius",
+        "type": "i",
+        "default": "20",
+        "summary": "Radius for popup menu corner rounding"
+      },
+      {
+        "name": "candidate-corner-radius",
+        "type": "i",
+        "default": "12",
+        "summary": "Radius for input method candidate popup corner rounding"
+      },
+      {
+        "name": "quick-settings-corner-radius",
+        "type": "i",
+        "default": "36",
+        "summary": "Radius for quick settings corner rounding"
+      },
+      {
+        "name": "screenshot-corner-radius",
+        "type": "i",
+        "default": "36",
+        "summary": "Radius for the screenshot panel corner rounding"
+      },
+      {
+        "name": "submenu-corner-radius",
+        "type": "i",
+        "default": "24",
+        "summary": "Radius for quick settings submenu corner rounding"
+      },
+      {
+        "name": "calendar-corner-radius",
+        "type": "i",
+        "default": "30",
+        "summary": "Radius for calendar and notification center corner rounding"
+      },
+      {
+        "name": "notification-corner-radius",
+        "type": "i",
+        "default": "18",
+        "summary": "Radius for notification corner rounding"
+      },
+      {
+        "name": "osd-corner-radius",
+        "type": "i",
+        "default": "28",
+        "summary": "Radius for window and workspace switcher corner rounding"
+      },
+      {
+        "name": "osd-window-corner-radius",
+        "type": "i",
+        "default": "48",
+        "summary": "Radius for volume and brightness OSD corner rounding"
+      },
+      {
+        "name": "resize-popup-corner-radius",
+        "type": "i",
+        "default": "12",
+        "summary": "Radius for window resize popup corner rounding"
+      },
+      {
+        "name": "dialog-corner-radius",
+        "type": "i",
+        "default": "18",
+        "summary": "Radius for dialog corner rounding"
+      },
+      {
+        "name": "osk-corner-radius",
+        "type": "i",
+        "default": "0",
+        "summary": "Radius for on-screen keyboard corner rounding"
+      },
+      {
+        "name": "override-background",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to override the background or not"
+      },
+      {
+        "name": "preserve-shell-theme",
+        "type": "b",
+        "default": "false",
+        "summary": "Boolean, whether to preserve the shell theme's popup control styling"
+      },
+      {
+        "name": "style-popup",
+        "type": "i",
+        "default": "3",
+        "summary": "Enum to select the style of popup surfaces (0 transparent, 1 light, 2 dark, 3 automatic)"
+      },
+      {
+        "name": "blur-behind-dialogs",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur the dimmed screen behind modal dialogs"
+      },
+      {
+        "name": "blur-menus",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur menus"
+      },
+      {
+        "name": "blur-candidates",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur input method candidates"
+      },
+      {
+        "name": "blur-quick-settings",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur quick settings"
+      },
+      {
+        "name": "blur-submenus",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur quick settings submenus"
+      },
+      {
+        "name": "blur-screenshot",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur the screenshot panel"
+      },
+      {
+        "name": "blur-calendar",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur calendar and notification center"
+      },
+      {
+        "name": "blur-notifications",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur notifications"
+      },
+      {
+        "name": "blur-switchers",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur window and workspace switchers"
+      },
+      {
+        "name": "blur-osds",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur volume and brightness"
+      },
+      {
+        "name": "blur-resize-popups",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur window resize hints"
+      },
+      {
+        "name": "blur-dialogs",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur dialogs"
+      },
+      {
+        "name": "blur-keyboard",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur the on-screen keyboard"
+      }
+    ]
+  },
+  {
+    "id": "org.gnome.shell.extensions.blur-my-shell.dash-to-panel",
+    "keys": [
+      {
+        "name": "blur-original-panel",
+        "type": "b",
+        "default": "true",
+        "summary": "Boolean, whether to blur the original panel (if option selected) with Dash to Panel"
+      }
+    ]
+  }
+]

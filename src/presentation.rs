@@ -1,0 +1,171 @@
+//! Presentation choices shared by the shell event loop and its render worker.
+mod program_cache;
+use crate::kms::native;
+use smithay::{
+    backend::{
+        egl::{EGLError, Error as EglError, context::GlAttributes},
+        renderer::gles::{GlesRenderer, GlesTarget},
+        winit::{Error as WinitError, WinitGraphicsBackend, WinitHost},
+    },
+    reexports::calloop::ping::Ping,
+    utils::{Physical, Rectangle, Size},
+};
+use std::sync::Arc;
+type Error = Box<dyn std::error::Error>;
+
+/// The calling backend transfers a fresh EGL context to its owning worker.
+pub(crate) fn renderer(context: smithay::backend::egl::EGLContext) -> Result<GlesRenderer, smithay::backend::renderer::gles::GlesError> {
+    unsafe { GlesRenderer::with_program_binary_cache(context, program_cache::open) }
+}
+
+/// Logs the selected device and enforces the explicit opt-in for software rendering.
+pub(crate) fn check_renderer(gpu: &mut GlesRenderer) -> Result<bool, Error> {
+    let renderer_name = gpu.with_context(|gl| unsafe {
+        let name = gl.GetString(0x1F01); // GL_RENDERER, valid while the context is current.
+        if name.is_null() {
+            "unknown".to_string()
+        } else {
+            std::ffi::CStr::from_ptr(name.cast())
+                .to_string_lossy()
+                .into_owned()
+        }
+    })?;
+    eprintln!("GLES renderer: {renderer_name}");
+    let lower = renderer_name.to_lowercase();
+    let software = ["llvmpipe", "softpipe", "swrast", "software rasterizer"]
+        .iter()
+        .any(|name| lower.contains(name));
+    if software && !std::env::args().any(|arg| arg == "--allow-software-rendering") {
+        return Err("A software GLES renderer was selected. Install your GPU's EGL driver, or use --allow-software-rendering for testing.".into());
+    }
+
+    Ok(software)
+}
+
+#[derive(Clone)]
+pub(crate) enum Host {
+    Nested(WinitHost),
+    Kms(Arc<native::Connector>, Ping),
+}
+impl Host {
+    pub(crate) fn redraw(&self) {
+        match self {
+            Self::Nested(h) => h.window().request_redraw(),
+            Self::Kms(_, p) => p.ping(),
+        }
+    }
+    pub(crate) fn size(&self) -> Size<i32, Physical> {
+        match self {
+            Self::Nested(h) => <(i32, i32)>::from(h.window().surface_size()).into(),
+            Self::Kms(o, _) => o.current_mode().size,
+        }
+    }
+    pub(crate) fn refresh(&self) -> Option<i32> {
+        match self {
+            Self::Nested(h) => h
+                .window()
+                .current_monitor()?
+                .current_video_mode()?
+                .refresh_rate_millihertz()
+                .and_then(|r| i32::try_from(r.get()).ok()),
+            Self::Kms(o, _) => Some(o.current_mode().refresh),
+        }
+    }
+    pub(crate) fn scale(&self, config: &strata_shell::config::Config) -> f64 {
+        use strata_shell::native_display::scale::factor;
+        match self {
+            Self::Nested(h) => crate::output_scale::resolve(config.output_scale, h.window().scale_factor()),
+            Self::Kms(output, _) => match config.native_scales.get(&output.group_key) {
+                Some(&units) => factor(units),
+                None => crate::output_scale::resolve(config.output_scale, factor(output.recommended_scale())),
+            },
+        }
+    }
+    pub(crate) fn graphics(self) -> Result<Graphics, Error> {
+        Ok(match self {
+            Self::Nested(host) => {
+                let create = |version| {
+                    host.graphics_with_renderer::<GlesRenderer>(GlAttributes {
+                        version,
+                        profile: None,
+                        debug: cfg!(debug_assertions),
+                        vsync: false,
+                    }, renderer)
+                };
+                let graphics = match create((3, 0)) {
+                    Err(WinitError::Egl(EglError::NoAvailablePixelFormat
+                        | EglError::OpenGlVersionNotSupported(_)
+                        | EglError::CreationFailed(EGLError::BadMatch | EGLError::BadConfig | EGLError::BadAttribute))) => {
+                        eprintln!("Nested EGL host has no compatible GLES 3 configuration, trying GLES 2");
+                        create((2, 0))?
+                    }
+                    result => result?,
+                };
+                Graphics::Nested(graphics)
+            }
+            Self::Kms(output, _) => Graphics::Kms(Box::new(native::Graphics::new(output)?)),
+        })
+    }
+}
+
+pub(crate) enum Graphics {
+    Nested(WinitGraphicsBackend<GlesRenderer>),
+    Kms(Box<native::Graphics>),
+}
+impl Graphics {
+    pub(crate) fn submitted_clock(&self) -> crate::output_timing::CallbackClock {
+        use crate::output_timing::CallbackClock;
+        match self {
+            Self::Nested(_) => CallbackClock::Timer,
+            Self::Kms(_) => CallbackClock::PageFlip,
+        }
+    }
+    pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Self::Nested(b) => b.renderer(),
+            Self::Kms(b) => &mut b.renderer,
+        }
+    }
+    pub(crate) fn window_size(&self) -> Size<i32, Physical> {
+        match self {
+            Self::Nested(b) => b.window_size(),
+            Self::Kms(b) => b.size(),
+        }
+    }
+    pub(crate) fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>), Error> {
+        match self {
+            Self::Nested(b) => Ok(b.bind()?),
+            Self::Kms(b) => b.bind(),
+        }
+    }
+    pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
+        match self {
+            Self::Nested(b) => {
+                b.submit(Some(dirty))?;
+                Ok(std::time::Duration::ZERO)
+            }
+            Self::Kms(b) => b.submit(dirty, defer),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_gpu(allow_instancing: bool) -> smithay::backend::renderer::gles::GlesRenderer {
+    use smithay::backend::{
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        renderer::gles::{Capability, GlesRenderer},
+    };
+    EGLDevice::enumerate()
+        .unwrap()
+        .find_map(|device| {
+            let display = unsafe { EGLDisplay::new(device) }.ok()?;
+            let context = EGLContext::new(&display).ok()?;
+            let mut capabilities =
+                unsafe { GlesRenderer::supported_capabilities(&context) }.ok()?;
+            if !allow_instancing {
+                capabilities.retain(|c| *c != Capability::Instancing);
+            }
+            unsafe { GlesRenderer::with_capabilities(context, capabilities) }.ok()
+        })
+        .expect("GLES device")
+}

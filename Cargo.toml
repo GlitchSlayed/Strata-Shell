@@ -1,0 +1,56 @@
+[package]
+name = "strata-shell"
+default-run = "strata-shell"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
+smithay = { path = "vendor/smithay", default-features = false, features = ["backend_winit", "backend_drm", "backend_gbm", "wayland_frontend", "desktop"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+arrayvec = "0.7"
+drm-ffi = "0.9"
+bitflags = "2"
+cosmic-text = "0.14"
+resvg = { version = "0.45", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+chrono = "0.4"
+chrono-tz = "0.10"
+shlex = "1"
+fuzzy-matcher = "0.3"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gio = { version = "0.21", features = ["v2_60"] }
+gdk-pixbuf="0.21"
+pango = "0.21"
+tempfile = "3"
+libc = "0.2"
+libloading = "0.8"
+rustix = { version = "1", features = ["event", "fs"] }
+roxmltree = { version = "0.20", optional = true }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_4"], optional = true }
+
+relm4 = { version = "0.10", default-features = false, optional = true }
+blake3 = { version = "1.8", default-features = false, features = ["std"] }
+
+[features]
+settings-app = ["dep:adw","dep:roxmltree","dep:relm4"]
+
+[[bin]]
+name = "strata-settings"
+path = "src/settings.rs"
+required-features = ["settings-app"]
+
+# Optimized edit/build cycles for nested compositor and Settings development.
+[profile.preview]
+inherits = "release"
+
+[profile.preview.package.strata-shell]
+opt-level = 2
+incremental = true

@@ -1,0 +1,264 @@
+//! Dispatch owns window geometry, popup placement and the applied Wayland trees.
+//! The render thread may position the same captured window in several shell views.
+use crate::frame_callbacks::{FrameCallbacks, visibility::SnapshotCallbacks};
+use smithay::{
+    backend::renderer::{
+        element::{
+            Element, Kind,
+            surface::{SurfaceTreeSnapshot, WaylandSurfaceRenderElement},
+        },
+        gles::GlesRenderer,
+    },
+    desktop::{PopupManager, Window},
+    utils::{Logical, Physical, Point, Rectangle, Size},
+};
+use std::{collections::HashMap, ops::Range};
+
+struct WindowContent {
+    geometry_origin: Point<i32, Logical>,
+    root: SurfaceTreeSnapshot,
+    popups: Vec<(Point<i32, Logical>, SurfaceTreeSnapshot)>,
+}
+
+#[derive(Default)]
+pub(crate) struct ClientScene(HashMap<Window, WindowContent>);
+
+impl ClientScene {
+    pub(crate) fn capture(&mut self, window: &Window, callbacks: &mut SnapshotCallbacks) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        self.0.entry(window.clone()).or_insert_with(|| {
+            let geometry_origin = window.geometry().loc;
+            let root = toplevel.wl_surface();
+            let mut markers = FrameCallbacks::default();
+            let tree = markers.capture(root);
+            let popups: Vec<_> = PopupManager::popups_for_surface(root)
+                .map(|(popup, offset)| {
+                    (
+                        geometry_origin + offset - popup.geometry().loc,
+                        markers.capture(popup.wl_surface()),
+                    )
+                })
+                .collect();
+            let members = tree
+                .element_ids()
+                .chain(popups.iter().flat_map(|(_, popup)| popup.element_ids()));
+            callbacks.window(window, markers, members);
+            WindowContent {
+                geometry_origin,
+                root: tree,
+                popups,
+            }
+        });
+    }
+
+    pub(crate) fn prepare(
+        mut self,
+        renderer: &mut GlesRenderer,
+        scale: f64,
+        desktop: Option<(&[crate::window_switcher::SavedWindow], Size<i32, Physical>)>,
+        prepared: &mut PreparedClients,
+    ) {
+        debug_assert!(prepared.windows.is_empty() && prepared.elements.is_empty());
+        if let Some((stack, size)) = desktop {
+            let mut coverage = Coverage::new(size);
+            for (window, position) in stack {
+                let Some((window, content)) = self.0.remove_entry(window) else {
+                    continue;
+                };
+                let origin = (*position - content.geometry_origin).to_physical_precise_round(scale);
+                let visible = content.trees(scale).any(|(offset, tree)| {
+                    tree.destinations().any(|destination| {
+                        let mut rect = destination.to_f64().to_physical(scale);
+                        rect.loc += offset.to_f64() + origin.to_f64();
+                        coverage.visible(rect)
+                    })
+                });
+                if visible {
+                    let entry = content.prepare(renderer, scale, &mut prepared.elements);
+                    if !self.0.is_empty() {
+                        for element in &prepared.elements[entry.elements.clone()] {
+                            let placed = element.translated(origin);
+                            let location = placed.geometry(scale.into()).loc;
+                            for mut region in placed.opaque_regions(scale.into()) {
+                                region.loc += location;
+                                coverage.add(region);
+                            }
+                        }
+                    }
+                    prepared.windows.insert(window, entry);
+                }
+            }
+        }
+        for (window, content) in self.0 {
+            let entry = content.prepare(renderer, scale, &mut prepared.elements);
+            prepared.windows.insert(window, entry);
+        }
+        // Release excess capacity when windows close or opaque coverage hides a large tree.
+        if prepared.elements.capacity() / 2 > prepared.elements.len() {
+            prepared.elements.shrink_to_fit();
+        }
+        if prepared.windows.capacity() / 2 > prepared.windows.len() {
+            prepared.windows.shrink_to_fit();
+        }
+    }
+}
+
+impl WindowContent {
+    fn trees(
+        &self,
+        scale: f64,
+    ) -> impl Iterator<Item = (Point<i32, Physical>, &SurfaceTreeSnapshot)> {
+        self.popups
+            .iter()
+            .map(move |(position, tree)| (position.to_physical_precise_round(scale), tree))
+            .chain(std::iter::once(((0, 0).into(), &self.root)))
+    }
+
+    fn prepare(
+        self,
+        renderer: &mut GlesRenderer,
+        scale: f64,
+        elements: &mut Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    ) -> PreparedWindow {
+        let start = elements.len();
+        for (position, tree) in self.trees(scale) {
+            tree.append_elements(
+                renderer,
+                position,
+                scale.into(),
+                1.,
+                Kind::Unspecified,
+                elements,
+            );
+        }
+        PreparedWindow {
+            geometry_origin: self.geometry_origin,
+            elements: start..elements.len(),
+        }
+    }
+}
+
+/// A bounded set of confirmed, whole-pixel opaque regions from imported windows.
+/// A region budget miss only leaves more work for Smithay’s damage tracker.
+struct Coverage {
+    output: Rectangle<i32, Physical>,
+    opaque: arrayvec::ArrayVec<Rectangle<i32, Physical>, 8>,
+    remaining: Vec<Rectangle<i32, Physical>>,
+}
+
+impl Coverage {
+    fn new(size: Size<i32, Physical>) -> Self {
+        Self {
+            output: Rectangle::from_size(size),
+            opaque: Default::default(),
+            remaining: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, region: Rectangle<i32, Physical>) {
+        if let Some(region) = self.output.intersection(region) {
+            if self.opaque.iter().any(|r| r.contains_rect(region)) {
+                return;
+            }
+            self.opaque.retain(|r| !region.contains_rect(*r));
+            let _ = self.opaque.try_push(region);
+        }
+    }
+
+    fn visible(&mut self, destination: Rectangle<f64, Physical>) -> bool {
+        let Some(clipped) = self.output.to_f64().intersection(destination) else {
+            return false;
+        };
+        // Include both edge pixels before testing against the inward-rounded opaque hints.
+        let candidate = clipped.to_i32_up();
+        if self.opaque.iter().any(|r| r.contains_rect(candidate)) {
+            return false;
+        }
+        if self
+            .opaque
+            .iter()
+            .filter(|r| r.overlaps(candidate))
+            .nth(1)
+            .is_none()
+        {
+            return true;
+        }
+        self.remaining.clear();
+        self.remaining.push(candidate);
+        self.remaining = Rectangle::subtract_rects_many_in_place(
+            std::mem::take(&mut self.remaining),
+            self.opaque.iter().copied(),
+        );
+        !self.remaining.is_empty()
+    }
+}
+
+struct PreparedWindow {
+    geometry_origin: Point<i32, Logical>,
+    elements: Range<usize>,
+}
+
+/// Each window's imported elements are contiguous in the output worker's draw list.
+#[derive(Default)]
+pub(crate) struct PreparedClients {
+    windows: HashMap<Window, PreparedWindow>,
+    elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+}
+
+impl PreparedClients {
+    /// Drop the previous scene's textures and window handles before importing any replacements.
+    pub(crate) fn clear(&mut self) {
+        self.elements.clear();
+        self.windows.clear();
+    }
+
+    pub(crate) fn elements(
+        &self,
+        window: &Window,
+        position: Point<i32, Logical>,
+        offset: Point<i32, Physical>,
+        scale: f64,
+    ) -> impl Iterator<Item = WaylandSurfaceRenderElement<GlesRenderer>> + '_ {
+        self.windows
+            .get(window)
+            .into_iter()
+            .flat_map(move |content| {
+                // Round window and popup translations independently before adding an integer output offset.
+                let origin =
+                    offset + (position - content.geometry_origin).to_physical_precise_round(scale);
+                self.elements[content.elements.clone()]
+                    .iter()
+                    .map(move |element| element.translated(origin))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_combines_regions_without_filling_gaps_or_losing_fractional_edges() {
+        let mut coverage = Coverage::new((100, 60).into());
+        coverage.add(Rectangle::new((0, 0).into(), (40, 60).into()));
+        coverage.add(Rectangle::new((41, 0).into(), (59, 60).into()));
+        assert!(coverage.visible(Rectangle::new((39.9, 20.).into(), (1.2, 4.).into())));
+        assert!(!coverage.visible(Rectangle::new((-15., 0.).into(), (55., 50.).into())));
+        coverage.add(Rectangle::new((40, 0).into(), (1, 60).into()));
+        assert!(!coverage.visible(Rectangle::new((-5., -10.).into(), (120., 90.).into())));
+    }
+
+    #[test]
+    fn dropping_hints_at_the_region_budget_preserves_visibility() {
+        let mut coverage = Coverage::new((100, 60).into());
+        for x in (0..90).step_by(10) {
+            coverage.add(Rectangle::new((x, 0).into(), (4, 60).into()));
+        }
+        let ignored = Rectangle::new((80., 0.).into(), (4., 60.).into());
+        assert!(coverage.visible(ignored));
+        coverage.add(Rectangle::from_size((100, 60).into()));
+        assert!(!coverage.visible(ignored));
+    }
+}

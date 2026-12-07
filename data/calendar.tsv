@@ -1,0 +1,95 @@
+ab								%OB	%OB %Y		%-d %B %Y
+af	S	M	D	W	D	V	S			%d	
+an	D	L	M	X	Ch	V	S				
+ar	ح	ن	ث	ر	خ	ج	س	%OB	%OB %Y	%d	%-d %B %Y
+as	S	M	T	W	T	F	S				
+ast	D	L	M	m	X	V	S				
+be	Н	П	А	С	Ч	П	С	%OB	%OB %Y	%-d	%-d %B %Y
+be@latin	N	P	A	S	Č	P	S	%OB	%OB %Y	%-d	%-d %B %Y
+bg	Н	П	В	С	Ч	П	С	%OB	%OB %Y	%d	%-d %B %Y
+bn	র	সো	ম	বু	বৃ	শু	শ	%OB	%OB %Y	%d	
+bn_IN	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%B %-d %Y
+bs	S	P	U	S	Č	P	S				
+ca	Dg	Dl	Dt	Dc	Dj	Dv	Ds	%OB	%OB de %Y	%d	%-d %B de %Y
+ca@valencia	Dg	Dl	Dt	Dc	Dj	Dv	Ds			%d	
+ckb	ی	د	س	چ	پ	هـ	ش	%OB	%OB %Y	%d	%B %-d %Y
+cs	Ne	Po	Út	St	Čt	Pá	So	%OB	%OB %Y	%-e	%-e. %B %Y
+da	S	M	T	O	T	F	L	%OB	%OB %Y	%d	%-d. %B %Y
+de	S	M	D	M	D	F	S	%OB	%OB %Y	%d	%e. %B %Y
+el	Κυ	Δε	Τρ	Τε	Πε	Πα	Σα	%OB	%OB %Y	%d	%-d %B %Y
+en_GB	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%-d %B %Y
+eo	D	L	M	M	Ĵ	V	S	%OB	%OB %Y	%-d	%-d-a de %B %Y
+es	D	L	M	X	J	V	S	%OB	%OB de %Y	%d	%-d de %B de %Y
+et	P	E	T	K	N	R	L	%OB	%OB %Y	%d	%-d. %B %Y
+eu	I	A	A	A	O	O	L	%OB	%OB %Y	%d	%Y %B %-d
+fa	ی	د	س	چ	پ	آ	ش	%OB	%OB %OY	%Od	%-Od %OB %OY
+fi	S	M	T	K	T	P	L	%OB	%OB %Y	%d	%-d. %Bta %Y
+fr	D	L	M	M	J	V	S	%OB	%OB %Y	%d	%-d %B %Y
+fur	D	L	M	M	J	V	S	%OB	%OB dal %Y	%d	%-d di %B dal %Y
+fy	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%B %-d %Y
+ga	D	L	M	C	D	A	S				
+gd	Dò	Lu	Mà	Ci	Da	hA	Dò	%OB	%OB %Y	%d	
+gl	D	L	M	W	X	V	S	%OB	%B de %Y	%d	%e de %B de %Y
+gu	S	M	T	W	T	F	S				
+he	א	ב	ג	ד	ה	ו	ש	%OB	%OB %Y	%d	%-d ב%B %Y
+hi	र	सो	मं	बु	गु	शु	श	%OB	%OB %Y	%d	%-d %B %Y
+hr	N	P	U	S	Č	P	S	%OB	%OB %Y	%d	%-e %b, %Y
+hu	V	H	K	Sz	Cs	P	Sz	%OB	%Y. %OB	%d	%Y. %B %-d.
+ia	D	L	M	M	J	V	S	%OB	%OB %Y	%d	le %-d de %B %Y
+id	M	S	S	R	K	J	S	%OB	%OB %Y	%d	%-d %B %Y
+ie	So	Lu	Ma	Me	Jo	Ve	Sa	%OB	%B %Y	%d	%d %B %Y
+is	Su	Má	Þr	Mi	Fi	Fö	La	%OB	%OB %Y	%d	%-d. %B, %Y
+it	D	L	M	M	G	V	S	%OB	%OB %Y	%d	%-e %B %Y
+ja	日	月	火	水	木	金	土	%B	%Y年%B	%d	%Y年%-m月%-e日
+ka	კვ	ორ	სა	ოთხ	ხუ	პარ	შა	%OB	%OB %Y	%d	%B %-d %Y
+kab	Ac	Ar	Ar	Ah	Amh	Sm	Sd	%OB	%OB %Y	%d	%-d %B %Y
+kk	Жк	Дс	Сс	Ср	Бс	Жм	Сн	%OB	%OB %Y	%d	%B %-d %Y
+km	S	M	T	W	T	F	S				
+kn	ಭಾ	ಸೋ	ಮಂ	ಬು	ಗು	ಶು	ಶ				
+ko	일	월	화	수	목	금	토	%OB	%Y년 %OB	%e	%Y년 %B %-d일
+ku	Y	D	S	Ç	P	Î	Ş				
+kw	S	L	M	M	Y	G	S	%0B	%OB %Y	%d	%B %-d %Y
+ky	Жк	Дш	Ше	Ша	Бш	Жм	Иш				
+lo	ອາ	ຈ	ຄ	ພ	ຫ	ສ	ເສ	%B	%B %Y	%d	ວັນທີ %-d %B %Y
+lt	S	P	A	T	K	P	Š	%OB	%OB %Y	%d	%Y %B %-d
+lv	Sv	Pr	Ot	Tr	Ce	Pk	Se	%OB	%OB %Y.	%d	%-d %B %Y
+mi	R	M	T	W	T	P	H		%OB %Y		
+mjw	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%B %-d %Y
+mk	Н	П	В	С	Ч	П	С				
+ml	ഞാ	തി	ചൊ	ബു	വ്യാ	വെ	ശ	%OB	%OB %Y	%d	
+mr	S	M	T	W	T	F	S				
+ms	A	I	S	R	K	J	S	%OB	%OB %Y	%d	%-d %B %Y
+nb	S	M	T	O	T	F	L	%OB	%OB %Y	%d	%-d. %B %Y
+ne	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%B %-d %Y
+nl	Z	M	D	W	D	V	Z	%OB	%OB %Y	%d	%-d %B %Y
+nn	S	M	T	O	T	F	L	%OB	%OB %Y	%d	%-d. %B %Y
+oc	D	L	M	M	J	V	S	%OB	%OB de %Y	%d	%-e %B de %Y
+or	S	M	T	W	T	F	S				
+os	Х	К	Д	Ӕ	Ц	М	С				
+pa	ਐ	ਸੋ	ਮੰ	ਬੁੱ	ਵੀ	ਸ਼ੁੱ	ਸ਼	%OB	%OB %Y	%d	%-d %B %Y
+pl	N	P	W	Ś	C	P	S	%OB	%OB %Y	%d	%-d %B %Y
+pt	D	S	T	Q	Q	S	S	%OB	%OB de %Y	%d	%-d de %B de %Y
+pt_BR	D	S	T	Q	Q	S	S	%OB	%OB de %Y	%d	%-d de %B de %Y
+ro	D	L	M	M	J	V	S	%OB	%OB %Y	%d	%-e %B %Y
+ru	Вс	Пн	Вт	Ср	Чт	Пт	Сб	%OB	%OB %Y	%d	%-d %B %Y
+sat	S	M	T	W	T	F	S	%OB	%OB %Y	%d	%B %-d %Y
+si	ඉ	ස	අ	බ	බ්‍ර	සි	සෙ				
+sk	N	P	U	S	Š	P	S	%OB	%OB %Y	%d	%-e. %B %Y
+sl	N	P	T	S	Č	P	S	%OB	%OB %Y	%d	%d. %B %Y
+sr	Н	П	У	С	Ч	П	С	%OB	%OB %Y	%d	%-d. %B %Y.
+sr@latin	N	P	U	S	Č	P	S	%OB	%OB %Y	%d	%-d. %B %Y.
+sv	S	M	T	O	T	F	L	%OB	%OB %Y	%d	%-d %B %Y
+sw	Jpl	Jtat	Jnne	Jtan	Alh	Ijm	Jmos	%OB	%OB %Y	%d	%B %-d %Y
+ta	ஞா	தி	செ	பு	வி	வெ	ச				
+te	ఆ	సో	మ	బు	గు	శు	శ				
+tg	Ш	Д	С	Ч	С	Ҷ	Ш	%OB	%OB %Y	%d	%B %e %Y
+th	อา	จ	อ	พ	พฤ	ศ	ส	%OB	%OB %EY	%d	%-d %B %EY
+tr	P	Pt	S	Ç	Pş	C	Ct	%OB	%OB %Y	%d	%-d %B %Y
+ug	ي	د	س	چ	پ	ج	ش	%OB	%OB %Y	%d	%Y-يىلى %-m-ئاينىڭ %-d-كۈنى
+uk	Н	П	В	С	Ч	П	С	%OB	%OB %Y	%d	%-d %B %Y
+uz	YA	DU	SE	CH	PA	JU	SH	%OB	%OB %Y	%d	%b %d %Y
+uz@cyrillic	Я	Д	С	Ч	П	Ж	Ш			%d	
+vi	C	2	3	4	5	6	7	%OB	%OB %Y	%d	%-d %B %Y
+zh_CN	日	一	二	三	四	五	六	%OB	%Y %OB	%d	%Y年%-m月%-d日
+zh_HK	日	一	二	三	四	五	六				
+zh_TW	日	一	二	三	四	五	六	%OB	%Y年%OB	%d	%Y年%-m月%-d日

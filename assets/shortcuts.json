@@ -1,0 +1,1658 @@
+[
+  {
+    "id": "switch-to-workspace-1",
+    "group": "Workspaces",
+    "title": "Switch to workspace 1",
+    "keys": [
+      "<Super>Home"
+    ]
+  },
+  {
+    "id": "switch-to-workspace-left",
+    "group": "Workspaces",
+    "title": "Switch to workspace left",
+    "keys": [
+      "<Super>Page_Up",
+      "<Super><Alt>Left",
+      "<Control><Alt>Left",
+      "<Super>KP_Prior"
+    ]
+  },
+  {
+    "id": "switch-to-workspace-right",
+    "group": "Workspaces",
+    "title": "Switch to workspace right",
+    "keys": [
+      "<Super>Page_Down",
+      "<Super><Alt>Right",
+      "<Control><Alt>Right",
+      "<Super>KP_Next"
+    ]
+  },
+  {
+    "id": "switch-to-workspace-up",
+    "group": "Workspaces",
+    "title": "Switch to workspace above",
+    "keys": [
+      "<Control><Alt>Up"
+    ]
+  },
+  {
+    "id": "switch-to-workspace-down",
+    "group": "Workspaces",
+    "title": "Switch to workspace below",
+    "keys": [
+      "<Control><Alt>Down"
+    ]
+  },
+  {
+    "id": "switch-to-workspace-last",
+    "group": "Workspaces",
+    "title": "Switch to last workspace",
+    "keys": [
+      "<Super>End"
+    ]
+  },
+  {
+    "id": "switch-applications",
+    "group": "Windows",
+    "title": "Switch applications",
+    "keys": [
+      "<Super>Tab",
+      "<Alt>Tab"
+    ]
+  },
+  {
+    "id": "switch-applications-backward",
+    "group": "Windows",
+    "title": "Reverse switch applications",
+    "keys": [
+      "<Shift><Super>Tab",
+      "<Shift><Alt>Tab"
+    ]
+  },
+  {
+    "id": "cycle-windows",
+    "group": "Windows",
+    "title": "Switch windows directly",
+    "keys": [
+      "<Alt>Escape"
+    ]
+  },
+  {
+    "id": "cycle-windows-backward",
+    "group": "Windows",
+    "title": "Reverse switch windows directly",
+    "keys": [
+      "<Shift><Alt>Escape"
+    ]
+  },
+  {
+    "id": "close",
+    "group": "Windows",
+    "title": "Close window",
+    "keys": [
+      "<Alt>F4"
+    ]
+  },
+  {
+    "id": "move-to-workspace-1",
+    "group": "Workspaces",
+    "title": "Move window to workspace 1",
+    "keys": [
+      "<Super><Shift>Home"
+    ]
+  },
+  {
+    "id": "move-to-workspace-last",
+    "group": "Workspaces",
+    "title": "Move window to last workspace",
+    "keys": [
+      "<Super><Shift>End"
+    ]
+  },
+  {
+    "id": "move-to-workspace-left",
+    "group": "Workspaces",
+    "title": "Move window one workspace to the left",
+    "keys": [
+      "<Super><Shift>Page_Up",
+      "<Super><Shift><Alt>Left",
+      "<Control><Shift><Alt>Left",
+      "<Super><Shift>KP_Prior"
+    ]
+  },
+  {
+    "id": "move-to-workspace-right",
+    "group": "Workspaces",
+    "title": "Move window one workspace to the right",
+    "keys": [
+      "<Super><Shift>Page_Down",
+      "<Super><Shift><Alt>Right",
+      "<Control><Shift><Alt>Right",
+      "<Super><Shift>KP_Next"
+    ]
+  },
+  {
+    "id": "move-to-workspace-up",
+    "group": "Workspaces",
+    "title": "Move window one workspace up",
+    "keys": [
+      "<Control><Shift><Alt>Up"
+    ]
+  },
+  {
+    "id": "move-to-workspace-down",
+    "group": "Workspaces",
+    "title": "Move window one workspace down",
+    "keys": [
+      "<Control><Shift><Alt>Down"
+    ]
+  },
+  {
+    "id": "overview",
+    "title": "Show overview",
+    "keys": [
+      "<Alt>F1"
+    ],
+    "group": "Shell"
+  },
+  {
+    "id": "search",
+    "title": "Show applications",
+    "keys": [
+      "<Super>a",
+      "XF86Search"
+    ],
+    "group": "Shell"
+  },
+  {
+    "id": "calendar",
+    "title": "Open calendar",
+    "keys": [
+      "<Super>v",
+      "<Super>m"
+    ],
+    "group": "Shell"
+  },
+  {
+    "id": "quick",
+    "title": "Open quick settings",
+    "keys": [
+      "<Super>s"
+    ],
+    "group": "Shell"
+  },
+  {
+    "id": "terminal",
+    "title": "Open terminal",
+    "keys": [
+      "<Super>Return"
+    ],
+    "group": "Launchers"
+  },
+  {
+    "id": "mute",
+    "title": "Mute sound",
+    "keys": [
+      "XF86AudioMute"
+    ],
+    "group": "Sound and Media"
+  },
+  {
+    "id": "volume-up",
+    "title": "Raise volume",
+    "keys": [
+      "XF86AudioRaiseVolume",
+      "<Ctrl>XF86AudioRaiseVolume"
+    ],
+    "group": "Sound and Media"
+  },
+  {
+    "id": "volume-down",
+    "title": "Lower volume",
+    "keys": [
+      "XF86AudioLowerVolume",
+      "<Ctrl>XF86AudioLowerVolume"
+    ],
+    "group": "Sound and Media"
+  },
+  {
+    "id": "settings",
+    "title": "Open settings",
+    "keys": [
+      "XF86Tools"
+    ],
+    "group": "Launchers"
+  },
+  {
+    "id": "switch-to-workspace-2",
+    "title": "Switch to workspace 2",
+    "group": "Workspaces",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-3",
+    "title": "Switch to workspace 3",
+    "group": "Workspaces",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-4",
+    "title": "Switch to workspace 4",
+    "group": "Workspaces",
+    "keys": []
+  },
+  {
+    "id": "quit",
+    "title": "Exit Strata",
+    "group": "Power and Session",
+    "keys": [
+      "<Super>q"
+    ]
+  },
+  {
+    "id": "maximize",
+    "title": "Maximize window",
+    "group": "Windows",
+    "keys": [
+      "<Super>Up"
+    ]
+  },
+  {
+    "id": "unmaximize",
+    "title": "Restore window",
+    "group": "Windows",
+    "keys": [
+      "<Super>Down",
+      "<Alt>F5"
+    ]
+  },
+  {
+    "id": "toggle-maximized",
+    "title": "Toggle maximization",
+    "group": "Windows",
+    "keys": [
+      "<Alt>F10"
+    ]
+  },
+  {
+    "id": "tile-left",
+    "title": "Tile window left",
+    "group": "Windows",
+    "keys": [
+      "<Super>Left"
+    ]
+  },
+  {
+    "id": "tile-right",
+    "title": "Tile window right",
+    "group": "Windows",
+    "keys": [
+      "<Super>Right"
+    ]
+  },
+  {
+    "id": "calculator",
+    "title": "Calculator",
+    "group": "Launchers",
+    "keys": [
+      "XF86Calculator"
+    ],
+    "command": [
+      "gnome-calculator"
+    ]
+  },
+  {
+    "id": "help",
+    "title": "Help",
+    "group": "Launchers",
+    "keys": [
+      "<Super>F1"
+    ],
+    "command": [
+      "yelp"
+    ]
+  },
+  {
+    "id": "home",
+    "title": "Home",
+    "group": "Launchers",
+    "keys": [
+      "XF86Explorer"
+    ],
+    "command": [
+      "nautilus"
+    ]
+  },
+  {
+    "id": "next",
+    "title": "Next",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioNext",
+      "<Ctrl>XF86AudioNext"
+    ],
+    "command": [
+      "playerctl",
+      "next"
+    ]
+  },
+  {
+    "id": "pause",
+    "title": "Pause",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioPause"
+    ],
+    "command": [
+      "playerctl",
+      "pause"
+    ]
+  },
+  {
+    "id": "play",
+    "title": "Play",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioPlay",
+      "<Ctrl>XF86AudioPlay"
+    ],
+    "command": [
+      "playerctl",
+      "play-pause"
+    ]
+  },
+  {
+    "id": "previous",
+    "title": "Previous",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioPrev",
+      "<Ctrl>XF86AudioPrev"
+    ],
+    "command": [
+      "playerctl",
+      "previous"
+    ]
+  },
+  {
+    "id": "stop",
+    "title": "Stop",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioStop"
+    ],
+    "command": [
+      "playerctl",
+      "stop"
+    ]
+  },
+  {
+    "id": "mic-mute",
+    "title": "Mic mute",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioMicMute"
+    ]
+  },
+  {
+    "id": "screen-brightness-up",
+    "title": "Screen brightness up",
+    "group": "Displays",
+    "keys": [
+      "XF86MonBrightnessUp"
+    ]
+  },
+  {
+    "id": "screen-brightness-down",
+    "title": "Screen brightness down",
+    "group": "Displays",
+    "keys": [
+      "XF86MonBrightnessDown"
+    ]
+  },
+  {
+    "id": "playback-forward",
+    "title": "Playback forward",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioForward"
+    ],
+    "command": [
+      "playerctl",
+      "position",
+      "10+"
+    ]
+  },
+  {
+    "id": "playback-rewind",
+    "title": "Playback rewind",
+    "group": "Sound and Media",
+    "keys": [
+      "XF86AudioRewind"
+    ],
+    "command": [
+      "playerctl",
+      "position",
+      "10-"
+    ]
+  },
+  {
+    "id": "switch-to-application-1",
+    "title": "Activate dash application 1",
+    "group": "Dash",
+    "keys": [
+      "<Super>1"
+    ]
+  },
+  {
+    "id": "open-new-window-application-1",
+    "title": "Open a new window of dash application 1",
+    "group": "Dash",
+    "keys": [
+      "<Super><Control>1"
+    ]
+  },
+  {
+    "id": "switch-to-application-2",
+    "title": "Activate dash application 2",
+    "group": "Dash",
+    "keys": [
+      "<Super>2"
+    ]
+  },
+  {
+    "id": "open-new-window-application-2",
+    "title": "Open a new window of dash application 2",
+    "group": "Dash",
+    "keys": [
+      "<Super><Control>2"
+    ]
+  },
+  {
+    "id": "switch-to-application-3",
+    "title": "Activate dash application 3",
+    "group": "Dash",
+    "keys": [
+      "<Super>3"
+    ]
+  },
+  {
+    "id": "open-new-window-application-3",
+    "title": "Open a new window of dash application 3",
+    "group": "Dash",
+    "keys": [
+      "<Super><Control>3"
+    ]
+  },
+  {
+    "id": "switch-to-application-4",
+    "title": "Activate dash application 4",
+    "group": "Dash",
+    "keys": [
+      "<Super>4"
+    ]
+  },
+  {
+    "id": "open-new-window-application-4",
+    "title": "Open a new window of dash application 4",
+    "group": "Dash",
+    "keys": [
+      "<Super><Control>4"
+    ]
+  },
+  {
+    "id": "switch-monitor",
+    "group": "Displays",
+    "title": "Switch monitor",
+    "keys": [
+      "<Super>p",
+      "XF86Display"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "rotate-monitor",
+    "group": "Displays",
+    "title": "Rotate monitor",
+    "keys": [
+      "XF86RotateWindows"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "cancel-input-capture",
+    "group": "Shell",
+    "title": "Cancel input capture",
+    "keys": [
+      "<Super><Shift>Escape"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "shift-overview-up",
+    "group": "Shell",
+    "title": "Shift overview up",
+    "keys": [
+      "<Super><Alt>Up"
+    ]
+  },
+  {
+    "id": "shift-overview-down",
+    "group": "Shell",
+    "title": "Shift overview down",
+    "keys": [
+      "<Super><Alt>Down"
+    ]
+  },
+  {
+    "id": "focus-active-notification",
+    "group": "Shell",
+    "title": "Focus active notification",
+    "keys": [
+      "<Super>n"
+    ]
+  },
+  {
+    "id": "switch-to-application-5",
+    "group": "Dash",
+    "title": "Activate dash application 5",
+    "keys": [
+      "<Super>5"
+    ]
+  },
+  {
+    "id": "switch-to-application-6",
+    "group": "Dash",
+    "title": "Activate dash application 6",
+    "keys": [
+      "<Super>6"
+    ]
+  },
+  {
+    "id": "switch-to-application-7",
+    "group": "Dash",
+    "title": "Activate dash application 7",
+    "keys": [
+      "<Super>7"
+    ]
+  },
+  {
+    "id": "switch-to-application-8",
+    "group": "Dash",
+    "title": "Activate dash application 8",
+    "keys": [
+      "<Super>8"
+    ]
+  },
+  {
+    "id": "switch-to-application-9",
+    "group": "Dash",
+    "title": "Activate dash application 9",
+    "keys": [
+      "<Super>9"
+    ]
+  },
+  {
+    "id": "open-new-window-application-5",
+    "group": "Dash",
+    "title": "Open a new window of dash application 5",
+    "keys": [
+      "<Super><Control>5"
+    ]
+  },
+  {
+    "id": "open-new-window-application-6",
+    "group": "Dash",
+    "title": "Open a new window of dash application 6",
+    "keys": [
+      "<Super><Control>6"
+    ]
+  },
+  {
+    "id": "open-new-window-application-7",
+    "group": "Dash",
+    "title": "Open a new window of dash application 7",
+    "keys": [
+      "<Super><Control>7"
+    ]
+  },
+  {
+    "id": "open-new-window-application-8",
+    "group": "Dash",
+    "title": "Open a new window of dash application 8",
+    "keys": [
+      "<Super><Control>8"
+    ]
+  },
+  {
+    "id": "open-new-window-application-9",
+    "group": "Dash",
+    "title": "Open a new window of dash application 9",
+    "keys": [
+      "<Super><Control>9"
+    ]
+  },
+  {
+    "id": "show-screenshot-ui",
+    "group": "Screenshots and Recording",
+    "title": "Show screenshot ui",
+    "keys": [
+      "Print"
+    ]
+  },
+  {
+    "id": "show-screen-recording-ui",
+    "group": "Screenshots and Recording",
+    "title": "Show screen recording ui",
+    "keys": [
+      "<Ctrl><Shift><Alt>R"
+    ]
+  },
+  {
+    "id": "screenshot-window",
+    "group": "Screenshots and Recording",
+    "title": "Screenshot window",
+    "keys": [
+      "<Alt>Print"
+    ]
+  },
+  {
+    "id": "screenshot",
+    "group": "Screenshots and Recording",
+    "title": "Screenshot",
+    "keys": [
+      "<Shift>Print"
+    ]
+  },
+  {
+    "id": "logout",
+    "group": "Power and Session",
+    "title": "Logout",
+    "keys": [
+      "<Control><Alt>Delete"
+    ]
+  },
+  {
+    "id": "screensaver",
+    "group": "Power and Session",
+    "title": "Lock the Strata session",
+    "keys": [
+      "<Super>l",
+      "XF86ScreenSaver"
+    ]
+  },
+  {
+    "id": "screenreader",
+    "group": "Accessibility",
+    "title": "Toggle screen reader",
+    "keys": [
+      "<Alt><Super>s"
+    ]
+  },
+  {
+    "id": "magnifier",
+    "group": "Accessibility",
+    "title": "Magnifier",
+    "keys": [
+      "<Alt><Super>8"
+    ]
+  },
+  {
+    "id": "magnifier-zoom-in",
+    "group": "Accessibility",
+    "title": "Magnifier zoom in",
+    "keys": [
+      "<Alt><Super>equal"
+    ]
+  },
+  {
+    "id": "magnifier-zoom-out",
+    "group": "Accessibility",
+    "title": "Magnifier zoom out",
+    "keys": [
+      "<Alt><Super>minus"
+    ]
+  },
+  {
+    "id": "email",
+    "group": "Launchers",
+    "title": "Email",
+    "keys": [
+      "XF86Mail"
+    ],
+    "command": [
+      "xdg-email"
+    ]
+  },
+  {
+    "id": "eject",
+    "group": "Sound and Media",
+    "title": "Eject",
+    "keys": [
+      "XF86Eject"
+    ],
+    "command": [
+      "eject"
+    ]
+  },
+  {
+    "id": "media",
+    "group": "Launchers",
+    "title": "Media",
+    "keys": [
+      "XF86AudioMedia"
+    ]
+  },
+  {
+    "id": "volume-down-quiet",
+    "group": "Sound and Media",
+    "title": "Volume down quiet",
+    "keys": [
+      "<Alt>XF86AudioLowerVolume",
+      "<Alt><Ctrl>XF86AudioLowerVolume"
+    ]
+  },
+  {
+    "id": "volume-mute-quiet",
+    "group": "Sound and Media",
+    "title": "Volume mute quiet",
+    "keys": [
+      "<Alt>XF86AudioMute"
+    ]
+  },
+  {
+    "id": "volume-up-quiet",
+    "group": "Sound and Media",
+    "title": "Volume up quiet",
+    "keys": [
+      "<Alt>XF86AudioRaiseVolume",
+      "<Alt><Ctrl>XF86AudioRaiseVolume"
+    ]
+  },
+  {
+    "id": "volume-down-precise",
+    "group": "Sound and Media",
+    "title": "Volume down precise",
+    "keys": [
+      "<Shift>XF86AudioLowerVolume",
+      "<Ctrl><Shift>XF86AudioLowerVolume"
+    ]
+  },
+  {
+    "id": "volume-up-precise",
+    "group": "Sound and Media",
+    "title": "Volume up precise",
+    "keys": [
+      "<Shift>XF86AudioRaiseVolume",
+      "<Ctrl><Shift>XF86AudioRaiseVolume"
+    ]
+  },
+  {
+    "id": "www",
+    "group": "Launchers",
+    "title": "Www",
+    "keys": [
+      "XF86WWW"
+    ]
+  },
+  {
+    "id": "touchpad-toggle",
+    "group": "Input Devices",
+    "title": "Touchpad toggle",
+    "keys": [
+      "XF86TouchpadToggle",
+      "<Ctrl><Super>XF86TouchpadToggle"
+    ]
+  },
+  {
+    "id": "touchpad-on",
+    "group": "Input Devices",
+    "title": "Touchpad on",
+    "keys": [
+      "XF86TouchpadOn"
+    ]
+  },
+  {
+    "id": "touchpad-off",
+    "group": "Input Devices",
+    "title": "Touchpad off",
+    "keys": [
+      "XF86TouchpadOff"
+    ]
+  },
+  {
+    "id": "playback-repeat",
+    "group": "Sound and Media",
+    "title": "Playback repeat",
+    "keys": [
+      "XF86AudioRepeat"
+    ]
+  },
+  {
+    "id": "playback-random",
+    "group": "Sound and Media",
+    "title": "Playback random",
+    "keys": [
+      "XF86AudioRandomPlay"
+    ],
+    "command": [
+      "playerctl",
+      "shuffle",
+      "Toggle"
+    ]
+  },
+  {
+    "id": "rotate-video-lock",
+    "group": "Displays",
+    "title": "Rotate video lock",
+    "keys": [
+      "<Super>o",
+      "XF86RotationLockToggle"
+    ]
+  },
+  {
+    "id": "power",
+    "group": "Power and Session",
+    "title": "Power",
+    "keys": [
+      "XF86PowerOff"
+    ]
+  },
+  {
+    "id": "hibernate",
+    "group": "Power and Session",
+    "title": "Hibernate",
+    "keys": [
+      "XF86Suspend",
+      "XF86Hibernate"
+    ]
+  },
+  {
+    "id": "suspend",
+    "group": "Power and Session",
+    "title": "Suspend",
+    "keys": [
+      "XF86Sleep"
+    ]
+  },
+  {
+    "id": "screen-brightness-cycle",
+    "group": "Displays",
+    "title": "Screen brightness cycle",
+    "keys": [
+      "XF86MonBrightnessCycle"
+    ]
+  },
+  {
+    "id": "keyboard-brightness-up",
+    "group": "Input Devices",
+    "title": "Keyboard brightness up",
+    "keys": [
+      "XF86KbdBrightnessUp"
+    ],
+    "command": [
+      "brightnessctl",
+      "--device=*::kbd_backlight",
+      "set",
+      "10%+"
+    ]
+  },
+  {
+    "id": "keyboard-brightness-down",
+    "group": "Input Devices",
+    "title": "Keyboard brightness down",
+    "keys": [
+      "XF86KbdBrightnessDown"
+    ],
+    "command": [
+      "brightnessctl",
+      "--device=*::kbd_backlight",
+      "set",
+      "10%-"
+    ]
+  },
+  {
+    "id": "keyboard-brightness-toggle",
+    "group": "Input Devices",
+    "title": "Keyboard brightness toggle",
+    "keys": [
+      "XF86KbdLightOnOff"
+    ]
+  },
+  {
+    "id": "battery-status",
+    "group": "Power and Session",
+    "title": "Battery status",
+    "keys": [
+      "XF86Battery"
+    ]
+  },
+  {
+    "id": "rfkill",
+    "group": "Connectivity",
+    "title": "Toggle airplane mode",
+    "keys": [
+      "XF86WLAN",
+      "XF86UWB",
+      "XF86RFKill"
+    ]
+  },
+  {
+    "id": "rfkill-bluetooth",
+    "group": "Connectivity",
+    "title": "Toggle Bluetooth airplane mode",
+    "keys": [
+      "XF86Bluetooth"
+    ]
+  },
+  {
+    "id": "switch-to-session-1",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 1",
+    "keys": [
+      "<Primary><Alt>F1"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-2",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 2",
+    "keys": [
+      "<Primary><Alt>F2"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-3",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 3",
+    "keys": [
+      "<Primary><Alt>F3"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-4",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 4",
+    "keys": [
+      "<Primary><Alt>F4"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-5",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 5",
+    "keys": [
+      "<Primary><Alt>F5"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-6",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 6",
+    "keys": [
+      "<Primary><Alt>F6"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-7",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 7",
+    "keys": [
+      "<Primary><Alt>F7"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-8",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 8",
+    "keys": [
+      "<Primary><Alt>F8"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-9",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 9",
+    "keys": [
+      "<Primary><Alt>F9"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-10",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 10",
+    "keys": [
+      "<Primary><Alt>F10"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-11",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 11",
+    "keys": [
+      "<Primary><Alt>F11"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-to-session-12",
+    "group": "Virtual Terminals",
+    "title": "Switch to virtual terminal 12",
+    "keys": [
+      "<Primary><Alt>F12"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "restore-shortcuts",
+    "group": "Shell",
+    "title": "Restore shortcuts",
+    "keys": [
+      "<Super>Escape"
+    ]
+  },
+  {
+    "id": "switch-group",
+    "group": "Windows",
+    "title": "Switch group",
+    "keys": [
+      "<Super>Above_Tab",
+      "<Alt>Above_Tab"
+    ]
+  },
+  {
+    "id": "switch-group-backward",
+    "group": "Windows",
+    "title": "Switch group backward",
+    "keys": [
+      "<Shift><Super>Above_Tab",
+      "<Shift><Alt>Above_Tab"
+    ]
+  },
+  {
+    "id": "switch-panels",
+    "group": "Shell",
+    "title": "Switch panels",
+    "keys": [
+      "<Control><Alt>Tab"
+    ]
+  },
+  {
+    "id": "switch-panels-backward",
+    "group": "Shell",
+    "title": "Switch panels backward",
+    "keys": [
+      "<Shift><Control><Alt>Tab"
+    ]
+  },
+  {
+    "id": "cycle-group",
+    "group": "Windows",
+    "title": "Cycle group",
+    "keys": [
+      "<Alt>F6"
+    ]
+  },
+  {
+    "id": "cycle-group-backward",
+    "group": "Windows",
+    "title": "Cycle group backward",
+    "keys": [
+      "<Shift><Alt>F6"
+    ]
+  },
+  {
+    "id": "cycle-panels",
+    "group": "Shell",
+    "title": "Cycle panels",
+    "keys": [
+      "<Control><Alt>Escape"
+    ]
+  },
+  {
+    "id": "cycle-panels-backward",
+    "group": "Shell",
+    "title": "Cycle panels backward",
+    "keys": [
+      "<Shift><Control><Alt>Escape"
+    ]
+  },
+  {
+    "id": "panel-run-dialog",
+    "group": "Shell",
+    "title": "Run a command",
+    "keys": [
+      "<Alt>F2"
+    ]
+  },
+  {
+    "id": "activate-window-menu",
+    "group": "Windows",
+    "title": "Open the window menu",
+    "keys": [
+      "<Alt>space"
+    ]
+  },
+  {
+    "id": "minimize",
+    "group": "Windows",
+    "title": "Minimize",
+    "keys": [
+      "<Super>h"
+    ]
+  },
+  {
+    "id": "begin-move",
+    "group": "Windows",
+    "title": "Begin move",
+    "keys": [
+      "<Alt>F7"
+    ]
+  },
+  {
+    "id": "begin-resize",
+    "group": "Windows",
+    "title": "Begin resize",
+    "keys": [
+      "<Alt>F8"
+    ]
+  },
+  {
+    "id": "move-to-monitor-left",
+    "group": "Displays",
+    "title": "Move to monitor left",
+    "keys": [
+      "<Super><Shift>Left"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "move-to-monitor-right",
+    "group": "Displays",
+    "title": "Move to monitor right",
+    "keys": [
+      "<Super><Shift>Right"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "move-to-monitor-up",
+    "group": "Displays",
+    "title": "Move to monitor up",
+    "keys": [
+      "<Super><Shift>Up"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "move-to-monitor-down",
+    "group": "Displays",
+    "title": "Move to monitor down",
+    "keys": [
+      "<Super><Shift>Down"
+    ],
+    "unavailable": true
+  },
+  {
+    "id": "switch-input-source",
+    "group": "Input Devices",
+    "title": "Switch input source",
+    "keys": [
+      "<Super>space",
+      "XF86Keyboard"
+    ]
+  },
+  {
+    "id": "switch-input-source-backward",
+    "group": "Input Devices",
+    "title": "Switch input source backward",
+    "keys": [
+      "<Shift><Super>space",
+      "<Shift>XF86Keyboard"
+    ]
+  },
+  {
+    "id": "switch-windows",
+    "group": "Windows",
+    "title": "Switch windows",
+    "keys": []
+  },
+  {
+    "id": "switch-windows-backward",
+    "group": "Windows",
+    "title": "Switch windows backward",
+    "keys": []
+  },
+  {
+    "id": "panel-main-menu",
+    "group": "Shell",
+    "title": "Panel main menu",
+    "keys": []
+  },
+  {
+    "id": "show-desktop",
+    "group": "Windows",
+    "title": "Show desktop",
+    "keys": []
+  },
+  {
+    "id": "toggle-fullscreen",
+    "group": "Windows",
+    "title": "Toggle fullscreen",
+    "keys": []
+  },
+  {
+    "id": "toggle-on-all-workspaces",
+    "group": "Windows",
+    "title": "Toggle on all workspaces",
+    "keys": []
+  },
+  {
+    "id": "raise",
+    "group": "Windows",
+    "title": "Raise",
+    "keys": []
+  },
+  {
+    "id": "lower",
+    "group": "Windows",
+    "title": "Lower",
+    "keys": []
+  },
+  {
+    "id": "raise-or-lower",
+    "group": "Windows",
+    "title": "Raise or lower",
+    "keys": []
+  },
+  {
+    "id": "move-to-center",
+    "group": "Windows",
+    "title": "Move to center",
+    "keys": []
+  },
+  {
+    "id": "move-to-corner-nw",
+    "group": "Windows",
+    "title": "Move to corner nw",
+    "keys": []
+  },
+  {
+    "id": "move-to-corner-ne",
+    "group": "Windows",
+    "title": "Move to corner ne",
+    "keys": []
+  },
+  {
+    "id": "move-to-corner-sw",
+    "group": "Windows",
+    "title": "Move to corner sw",
+    "keys": []
+  },
+  {
+    "id": "move-to-corner-se",
+    "group": "Windows",
+    "title": "Move to corner se",
+    "keys": []
+  },
+  {
+    "id": "move-to-side-n",
+    "group": "Windows",
+    "title": "Move to side n",
+    "keys": []
+  },
+  {
+    "id": "move-to-side-s",
+    "group": "Windows",
+    "title": "Move to side s",
+    "keys": []
+  },
+  {
+    "id": "move-to-side-e",
+    "group": "Windows",
+    "title": "Move to side e",
+    "keys": []
+  },
+  {
+    "id": "move-to-side-w",
+    "group": "Windows",
+    "title": "Move to side w",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-2",
+    "group": "Workspaces",
+    "title": "Move to workspace 2",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-3",
+    "group": "Workspaces",
+    "title": "Move to workspace 3",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-4",
+    "group": "Workspaces",
+    "title": "Move to workspace 4",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-5",
+    "group": "Workspaces",
+    "title": "Switch to workspace 5",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-6",
+    "group": "Workspaces",
+    "title": "Switch to workspace 6",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-7",
+    "group": "Workspaces",
+    "title": "Switch to workspace 7",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-8",
+    "group": "Workspaces",
+    "title": "Switch to workspace 8",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-9",
+    "group": "Workspaces",
+    "title": "Switch to workspace 9",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-10",
+    "group": "Workspaces",
+    "title": "Switch to workspace 10",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-11",
+    "group": "Workspaces",
+    "title": "Switch to workspace 11",
+    "keys": []
+  },
+  {
+    "id": "switch-to-workspace-12",
+    "group": "Workspaces",
+    "title": "Switch to workspace 12",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-5",
+    "group": "Workspaces",
+    "title": "Move to workspace 5",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-6",
+    "group": "Workspaces",
+    "title": "Move to workspace 6",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-7",
+    "group": "Workspaces",
+    "title": "Move to workspace 7",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-8",
+    "group": "Workspaces",
+    "title": "Move to workspace 8",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-9",
+    "group": "Workspaces",
+    "title": "Move to workspace 9",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-10",
+    "group": "Workspaces",
+    "title": "Move to workspace 10",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-11",
+    "group": "Workspaces",
+    "title": "Move to workspace 11",
+    "keys": []
+  },
+  {
+    "id": "move-to-workspace-12",
+    "group": "Workspaces",
+    "title": "Move to workspace 12",
+    "keys": []
+  },
+  {
+    "id": "toggle-above",
+    "group": "Windows",
+    "title": "Toggle above",
+    "keys": []
+  },
+  {
+    "id": "always-on-top",
+    "group": "Windows",
+    "title": "Always on top",
+    "keys": []
+  },
+  {
+    "id": "maximize-vertically",
+    "group": "Windows",
+    "title": "Maximize vertically",
+    "keys": []
+  },
+  {
+    "id": "maximize-horizontally",
+    "group": "Windows",
+    "title": "Maximize horizontally",
+    "keys": []
+  },
+  {
+    "id": "on-screen-keyboard",
+    "title": "Toggle on-screen keyboard",
+    "group": "Accessibility",
+    "keys": []
+  },
+  {
+    "id": "screen-brightness-up-monitor",
+    "group": "Displays",
+    "title": "Adjust brightness on the current monitor (up)",
+    "keys": [
+      "<Shift>XF86MonBrightnessUp"
+    ]
+  },
+  {
+    "id": "screen-brightness-down-monitor",
+    "group": "Displays",
+    "title": "Adjust brightness on the current monitor (down)",
+    "keys": [
+      "<Shift>XF86MonBrightnessDown"
+    ]
+  },
+  {
+    "id": "screen-brightness-cycle-monitor",
+    "group": "Displays",
+    "title": "Adjust brightness on the current monitor (cycle)",
+    "keys": [
+      "<Shift>XF86MonBrightnessCycle"
+    ]
+  },
+  {
+    "id": "shutdown",
+    "title": "Power off",
+    "group": "Power and Session",
+    "keys": []
+  },
+  {
+    "id": "reboot",
+    "title": "Restart",
+    "group": "Power and Session",
+    "keys": []
+  },
+  {
+    "id": "increase-text-size",
+    "title": "Increase text size",
+    "group": "Accessibility",
+    "keys": []
+  },
+  {
+    "id": "decrease-text-size",
+    "title": "Decrease text size",
+    "group": "Accessibility",
+    "keys": []
+  },
+  {
+    "id": "toggle-contrast",
+    "title": "Toggle high contrast",
+    "group": "Accessibility",
+    "keys": []
+  },
+  {
+    "id": "tiling-move-window-right",
+    "group": "Window Tiling",
+    "title": "Move window right",
+    "keys": []
+  },
+  {
+    "id": "tiling-move-window-left",
+    "group": "Window Tiling",
+    "title": "Move window left",
+    "keys": []
+  },
+  {
+    "id": "tiling-move-window-up",
+    "group": "Window Tiling",
+    "title": "Move window up",
+    "keys": []
+  },
+  {
+    "id": "tiling-move-window-down",
+    "group": "Window Tiling",
+    "title": "Move window down",
+    "keys": []
+  },
+  {
+    "id": "tiling-move-window-center",
+    "group": "Window Tiling",
+    "title": "Move window center",
+    "keys": []
+  },
+  {
+    "id": "tiling-span-window-right",
+    "group": "Window Tiling",
+    "title": "Span window right",
+    "keys": []
+  },
+  {
+    "id": "tiling-span-window-left",
+    "group": "Window Tiling",
+    "title": "Span window left",
+    "keys": []
+  },
+  {
+    "id": "tiling-span-window-up",
+    "group": "Window Tiling",
+    "title": "Span window up",
+    "keys": []
+  },
+  {
+    "id": "tiling-span-window-down",
+    "group": "Window Tiling",
+    "title": "Span window down",
+    "keys": []
+  },
+  {
+    "id": "tiling-span-window-all-tiles",
+    "group": "Window Tiling",
+    "title": "Span window all tiles",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-right",
+    "group": "Window Tiling",
+    "title": "Focus window right",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-left",
+    "group": "Window Tiling",
+    "title": "Focus window left",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-up",
+    "group": "Window Tiling",
+    "title": "Focus window up",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-down",
+    "group": "Window Tiling",
+    "title": "Focus window down",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-next",
+    "group": "Window Tiling",
+    "title": "Focus window next",
+    "keys": []
+  },
+  {
+    "id": "tiling-focus-window-prev",
+    "group": "Window Tiling",
+    "title": "Focus window prev",
+    "keys": []
+  },
+  {
+    "id": "tiling-untile-window",
+    "group": "Window Tiling",
+    "title": "Untile window",
+    "keys": []
+  },
+  {
+    "id": "tiling-untile-all-windows",
+    "group": "Window Tiling",
+    "title": "Untile all windows",
+    "keys": []
+  },
+  {
+    "id": "tiling-cycle-layouts",
+    "group": "Window Tiling",
+    "title": "Cycle layouts",
+    "keys": []
+  },
+  {
+    "id": "tiling-cycle-layouts-backward",
+    "group": "Window Tiling",
+    "title": "Cycle layouts backward",
+    "keys": []
+  },
+  {
+    "id": "tiling-highlight-current-window",
+    "group": "Window Tiling",
+    "title": "Highlight the focused window",
+    "keys": []
+  }
+]

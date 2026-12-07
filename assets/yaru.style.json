@@ -1,0 +1,268 @@
+{
+  "light": {
+    "background": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "surface": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "raised": [
+      235,
+      235,
+      235,
+      255
+    ],
+    "foreground": [
+      34,
+      34,
+      34,
+      255
+    ],
+    "border": [
+      210,
+      210,
+      210,
+      255
+    ],
+    "overdrive": [224, 66, 50, 255],
+    "accent": [
+      233,
+      84,
+      32,
+      255
+    ],
+    "panel": [
+      19,
+      19,
+      19,
+      255
+    ],
+    "notification_cards": {"panel_gap": 12, "inset": 12, "spacing": 6, "stack_step": 6, "stack_inset": 10, "radius": 12, "fill": [244, 244, 244, 255]},
+    "search_radius": 22.0,
+    "dock_radius": 24.0,
+    "app_grid": {
+      "cell_width": 120,
+      "cell_height": 88,
+      "icon_size": 48
+    },
+    "switcher": {
+      "cell_width": 112,
+      "thumbnail_size": 256,
+      "selection_radius": 12,
+      "selection_border_width": 2,
+      "selection_fill_opacity": 38,
+      "icon_size": 96
+    },
+    "window_menu": {
+      "width": 232,
+      "row_height": 34,
+      "radius": 14.0
+    },
+    "run_dialog": {
+      "width": 400,
+      "radius": 18.0
+    },
+    "quick_settings": {
+      "width": 400,
+      "padding": 14,
+      "gap": 10,
+      "tile_height": 46,
+      "radius": 24,
+      "toggle_radius": 999.0,
+      "tile_fill": [226, 225, 225, 255],
+      "slider": { "track_height": 16, "handle_radius": 10 }
+    },
+    "window_picker": {
+      "workspace_radius": 30.0,
+      "icon_size": 64,
+      "close_size": 40,
+      "title_spacing": 6
+    },
+    "folder_styles": {
+      "transparent": {
+        "fill": [0, 0, 0, 0], "ink": [255, 255, 255, 230], "button": [0, 0, 0, 0],
+        "selection": [255, 255, 255, 26], "outline": [0, 0, 0, 0]
+      },
+      "light": {
+        "fill": [255, 255, 255, 166], "ink": [0, 0, 0, 217], "button": [0, 0, 0, 26],
+        "selection": [0, 0, 0, 33], "outline": [0, 0, 0, 13]
+      },
+      "dark": {
+        "fill": [30, 30, 33, 128], "ink": [255, 255, 255, 230], "button": [255, 255, 255, 26],
+        "selection": [255, 255, 255, 33], "outline": [255, 255, 255, 15]
+      }
+    },
+    "panel_styles": {
+      "light": [255, 255, 255, 148],
+      "dark": [30, 30, 33, 128],
+      "controls": [0, 0, 0, 204],
+      "hover": [42, 42, 42, 217],
+      "checked": [64, 64, 64, 230],
+      "ink": [255, 255, 255, 255]
+    },
+    "panel_gradient_color": [0, 0, 0, 128],
+    "panel_light_text": [246, 245, 244, 255],
+    "panel_light_overview_text": [0, 0, 0, 204],
+    "panel_foreground": [
+      242,
+      242,
+      242,
+      255
+    ],
+    "popover": {
+      "fill": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "outline": [
+        210,
+        210,
+        210,
+        255
+      ],
+      "outline_width": 1,
+      "blurred_opacity": 218
+    }
+  },
+  "dark": {
+    "background": [
+      34,
+      34,
+      34,
+      255
+    ],
+    "surface": [
+      54,
+      54,
+      58,
+      255
+    ],
+    "raised": [
+      72,
+      72,
+      76,
+      255
+    ],
+    "foreground": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "border": [
+      76,
+      76,
+      76,
+      255
+    ],
+    "overdrive": [224, 66, 50, 255],
+    "accent": [
+      233,
+      84,
+      32,
+      255
+    ],
+    "panel": [
+      19,
+      19,
+      19,
+      255
+    ],
+    "notification_cards": {"panel_gap": 12, "inset": 12, "spacing": 6, "stack_step": 6, "stack_inset": 10, "radius": 12, "fill": [32, 32, 34, 255]},
+    "search_radius": 22.0,
+    "dock_radius": 24.0,
+    "app_grid": {
+      "cell_width": 120,
+      "cell_height": 88,
+      "icon_size": 48
+    },
+    "switcher": {
+      "cell_width": 112,
+      "thumbnail_size": 256,
+      "selection_radius": 12,
+      "selection_border_width": 2,
+      "selection_fill_opacity": 38,
+      "icon_size": 96
+    },
+    "window_menu": {
+      "width": 232,
+      "row_height": 34,
+      "radius": 14.0
+    },
+    "run_dialog": {
+      "width": 400,
+      "radius": 18.0
+    },
+    "quick_settings": {
+      "width": 400,
+      "padding": 14,
+      "gap": 10,
+      "tile_height": 46,
+      "radius": 24,
+      "toggle_radius": 999.0,
+      "tile_fill": [40, 40, 42, 255],
+      "slider": { "track_height": 16, "handle_radius": 10 }
+    },
+    "window_picker": {
+      "workspace_radius": 30.0,
+      "icon_size": 64,
+      "close_size": 40,
+      "title_spacing": 6
+    },
+    "folder_styles": {
+      "transparent": {
+        "fill": [0, 0, 0, 0], "ink": [255, 255, 255, 230], "button": [0, 0, 0, 0],
+        "selection": [255, 255, 255, 26], "outline": [0, 0, 0, 0]
+      },
+      "light": {
+        "fill": [255, 255, 255, 166], "ink": [0, 0, 0, 217], "button": [0, 0, 0, 26],
+        "selection": [0, 0, 0, 33], "outline": [0, 0, 0, 13]
+      },
+      "dark": {
+        "fill": [30, 30, 33, 128], "ink": [255, 255, 255, 230], "button": [255, 255, 255, 26],
+        "selection": [255, 255, 255, 33], "outline": [255, 255, 255, 15]
+      }
+    },
+    "panel_styles": {
+      "light": [255, 255, 255, 148],
+      "dark": [30, 30, 33, 128],
+      "controls": [0, 0, 0, 204],
+      "hover": [42, 42, 42, 217],
+      "checked": [64, 64, 64, 230],
+      "ink": [255, 255, 255, 255]
+    },
+    "panel_gradient_color": [0, 0, 0, 128],
+    "panel_light_text": [246, 245, 244, 255],
+    "panel_light_overview_text": [0, 0, 0, 204],
+    "panel_foreground": [
+      242,
+      242,
+      242,
+      255
+    ],
+    "popover": {
+      "fill": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "outline": [
+        63,
+        63,
+        63,
+        255
+      ],
+      "outline_width": 1,
+      "blurred_opacity": 255
+    }
+  }
+}

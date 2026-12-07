@@ -1,0 +1,151 @@
+[
+  {
+    "id": "org.gnome.shell.extensions.sanket",
+    "keys": [
+      {
+        "name": "scrollbar-mode",
+        "type": "s",
+        "default": "'auto'",
+        "summary": "Notification scrollbar visibility"
+      },
+      {
+        "name": "animation-speed",
+        "type": "d",
+        "default": "1.0",
+        "summary": "Animation speed multiplier"
+      },
+      {
+        "name": "compact-show-volume",
+        "type": "b",
+        "default": "true",
+        "summary": "Keep the volume sliders in compact Quick Settings"
+      },
+      {
+        "name": "compact-show-brightness",
+        "type": "b",
+        "default": "true",
+        "summary": "Keep the brightness slider in compact Quick Settings"
+      },
+      {
+        "name": "calendar-layout",
+        "type": "s",
+        "default": "'wide'",
+        "summary": "Calendar popover layout"
+      },
+      {
+        "name": "clock-style",
+        "type": "s",
+        "default": "'analog'",
+        "summary": "World clocks style"
+      },
+      {
+        "name": "show-events",
+        "type": "b",
+        "default": "true",
+        "summary": "Show calendar events"
+      },
+      {
+        "name": "show-setup-hints",
+        "type": "b",
+        "default": "true",
+        "summary": "Show shortcuts to add world clocks and a weather location when none are set"
+      },
+      {
+        "name": "weather-animated",
+        "type": "b",
+        "default": "true",
+        "summary": "Animate the weather scene"
+      },
+      {
+        "name": "show-date-header",
+        "type": "b",
+        "default": "true",
+        "summary": "Show the date header above the calendar"
+      },
+      {
+        "name": "toggle-order",
+        "type": "as",
+        "default": "[]",
+        "summary": "Quick Settings toggle order"
+      },
+      {
+        "name": "compact-mode",
+        "type": "s",
+        "default": "'auto'",
+        "summary": "When Quick Settings toggles turn into circles"
+      },
+      {
+        "name": "notification-layout",
+        "type": "s",
+        "default": "'island'",
+        "summary": "Where notifications appear"
+      },
+      {
+        "name": "compact-layout",
+        "type": "s",
+        "default": "'single'",
+        "summary": "Rows of compact toggles"
+      },
+      {
+        "name": "compact-remember-expanded",
+        "type": "b",
+        "default": "false",
+        "summary": "Remember the expanded state in On Demand mode"
+      },
+      {
+        "name": "compact-expanded",
+        "type": "b",
+        "default": "false",
+        "summary": "Quick Settings expanded in On Demand mode"
+      },
+      {
+        "name": "show-user-avatar",
+        "type": "b",
+        "default": "true",
+        "summary": "Show the user avatar in Quick Settings"
+      },
+      {
+        "name": "user-avatar-style",
+        "type": "s",
+        "default": "'circle'",
+        "summary": "User avatar shape"
+      },
+      {
+        "name": "user-avatar-position",
+        "type": "s",
+        "default": "'start'",
+        "summary": "User avatar position"
+      },
+      {
+        "name": "user-avatar-size",
+        "type": "d",
+        "default": "1.0",
+        "summary": "User avatar picture size"
+      },
+      {
+        "name": "user-avatar-name",
+        "type": "s",
+        "default": "'real'",
+        "summary": "Name shown next to the user avatar"
+      },
+      {
+        "name": "user-avatar-click",
+        "type": "s",
+        "default": "'users'",
+        "summary": "What clicking the user avatar does"
+      },
+      {
+        "name": "keep-pinned",
+        "type": "b",
+        "default": "false",
+        "summary": "Keep pinned notifications after a restart"
+      },
+      {
+        "name": "pinned-store",
+        "type": "s",
+        "default": "'[]'",
+        "summary": "Saved pinned notifications"
+      }
+    ]
+  }
+]

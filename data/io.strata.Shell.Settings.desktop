@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Strata Settings
+Comment=Configure Strata Shell appearance and background blur
+Exec=strata-settings
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;
+SingleMainWindow=true
+StartupNotify=true

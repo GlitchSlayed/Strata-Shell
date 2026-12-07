@@ -1,0 +1,96 @@
+ab	Иахьа	Иацы	Уаҵәы		%-d %B %Y			%d/%m
+af	Vandag	Gister	Môre			Geen gebeure	Heel dag	
+an	Huei		Maitin			No i hai eventos	Tot o diya	
+ar	اليوم	أمس	غدا		%-d %B %Y	لا أحداث	طوال اليوم	
+as	আজি		কালি				গোটেই দিনটো	
+ast	Güei		Mañana				Tol día	
+be	Сёння	Учора	Заўтра	%-d %B	%-d %B %Y	Няма падзей	Увесь дзень	%d/%m
+be@latin	Sionnia	Učora	Zaŭtra	%-d %B	%-d %B %Y	Niama padziej	Uvieś dzień	%d/%m
+bg	Днес	Вчера	Утре	%-d %B	%-d %B %Y	Няма събития	Цял ден	%d %b
+bn	আজ	গতকাল	আগামীকাল			কোনো অনুষ্ঠান নেই	সারাদিন	%m/%d
+bn_IN	আজ	গতকাল	আগামী কাল	%B %-d	%B %-d %Y	কোনও ইভেন্ট নেই	সারাদিন	
+bs						Nema događaja	Cijeli dan	
+ca	Avui	Ahir	Demà	%-d %B	%-d %B de %Y	Cap cita	Tot el dia	%d/%m
+ca@valencia	Avui	Ahir	Demà			Cap cita	Tot el dia	
+ckb		دوێنێ			%B %-d %Y	ڕووداو نیە	هه‌موو ڕۆژێك	
+cs	Dnes	včera	Zítra	%-e. %B	%-e. %B %Y	Nejsou žádné události	Celý den	%-e.%-m.
+da	I dag	I går	I morgen	%-d. %B	%-d. %B %Y	Ingen begivenheder	Hele dagen	%d/%m
+de	Heute	Gestern	Morgen	%e. %B	%e. %B %Y	Keine Termine	Ganztägig	%d.%m.
+el	Σήμερα	Χθες	Αύριο	%-d %B	%-d %B %Y	Κανένα Συμβάν	Όλη μέρα	%d/%m
+en_GB	Today	Yesterday	Tomorrow	%-d %B	%-d %B %Y	No Events	All Day	%d/%m
+eo	Hodiaŭ	Hieraŭ	Morgaŭ	%-d-a de %B	%-d-a de %B %Y	Neniu evento	Tuttaga	%d/%m
+es	Hoy	Ayer	Mañana	%-d de %B	%-d de %B de %Y	No hay eventos	Todo el día	%m/%d
+et	Täna	Eile	Homme		%-d. %B %Y	Sündmusi pole	Kogu päev	
+eu	Gaur	Atzo	Bihar	%B %-d	%Y %B %-d	Gertaerarik ez	Egun osoa	%m/%d
+fa	امروز	دیروز	فردا	%-Od %OB	%-Od %OB %OY	بدون رویداد	تمام روز	%m/%d
+fi	Tänään	Eilen	Huomenna	%e. %Bta	%e. %Bta %Y	Ei tapahtumia	Koko päivä	
+fo		Í gjár						
+fr	Aujourd’hui	Hier	Demain	%-d %B	%-d %B %Y	Aucun évènement	Journée	%d/%m
+fur	Vuê	Îr	Doman	%-d di %B	%-d di %B dal %Y	Nissun event	Dut il dì	%d/%m
+fy	Hjoed	Juster	Moarn	%B %-d	%B %-d %Y	Gjin Eveneminten	De Folsleine Dei	
+ga						Gan Imeacht	An Lá ar Fad	
+gd		An-dè				Chan eil tachartas ann	Fad an latha	
+gl	Hoxe	Onte	Mañá	%e de %B de %Y	%e de %B de %Y	Non hai eventos	Todo o día	%d/%m
+gu	આજે		આવતી કાલે				બધા દિવસ	
+he	היום	אתמול	מחר	%-d ב%B	%-d ב%B %Y	אין אירועים	יום שלם	%d/%m
+hi	आज	बिता कल	कल	%-d %B	%-d %B %Y	कोई कार्यक्रम नहीं	पूरा दिन	%m %d
+hr	Danas	Jučer	Sutra	%-e %b	%-e %b, %Y	Nema događaja	Cijeli dan	%m/%d
+hu	Ma	Tegnap	Holnap	%B %-d.	%Y. %B %-d.	Nincsenek események	Egész nap	%m. %d.
+ia	Hodie	Heri	Deman	 %-d de %B	le %-d de %B %Y	Necun eventos	Jornata	%d/%m
+id	Hari Ini	Kemarin	Besok	%-d %B	%-d %B	Tak Ada Acara	Sepanjang Hari	%d/%m
+ie	Hodie	Yer	Deman	%e %b	%d %B %Y	Null evenimentes	Li tot die	%d.%m
+is	Í dag	Í gær	Á morgun	%B %-d	%B %-d %Y	Engir atburðir	Allan daginn	%m/%d
+it	Oggi	Ieri	Domani	%-e %B	%-e %B %Y	Nessun evento	Giornata	%m/%d
+ja	今日	昨日	明日	%-m月%-e日	%Y年%-m月%-e日	イベントなし	終日	%m月%d日
+ka	დღეს	გუშინ	ხვალ	%B %-d	%B %-d %Y	ღონისძიებების გარეშე	მთელი დღე	%m/%d
+kab	Ass-a	Iḍelli	Azekka	%-d %B	%-d %B %Y	Ulac ineḍruyen	Kra yekka wass	%d/%m
+kk	Бүгін	Кеше	Ертең	%B %-d	%B %-d %Y	Оқиғалар жоқ	Толық күн	%m/%d
+km	ថ្ងៃនេះ		ថ្ងៃស្អែក				ពេញ​មួយ​ថ្ងៃ	
+kn	ಇಂದು		ನಾಳೆ				ಎಲ್ಲಾ ದಿನ	
+ko	오늘	어제	내일	%B %-d일	%Y년 %B %-d일	행사 없음	종일	%m/%d
+ku							Hemû roj	
+kw	Hedhyw	De	A-vorow	%B %-d	%B %-d %Y	Nyns eus Hwarvosow	Dres an Jorna	%m/%d
+ky	Бүгүн		Эртең				Бүт күн	
+lo	ມື້ນີ້	ມື້ວານນີ້	ມື້ອື່ນ	ວັນທີ %-d %B	ວັນທີ %-d %B %Y	ບໍ່ມີເຫດການ	ຕະຫຼອດມື້	%d/%m
+lt	Šiandien	Vakar	Rytoj	%B %-d	%Y %B %-d	Nėra įvykių	Visa diena	%m-%d
+lv	Šodien	Vakar	Rīt	%-d. %B	%Y. gada %-d. %B	Nav notikumu	Visu dienu	%d.%m.
+mi	Tēnei rā	Inanahi	Āpōpō					
+mjw		Atumi		%B %-d	%B %-d %Y	Events awe	Losoni	%m/%d
+mk	Денес		Утре				Цел ден	
+ml	ഇന്നു്	ഇന്നലെ	നാളെ			ഇവന്റുകളില്ല	ദിനം മുഴുവനും	
+mr	आज		उद्या				सर्व दिवस	
+ms	Hari ini	Semalam	Esok		%-d %B %Y	Tiada Peristiwa	Sepanjang Hari	
+nb	I dag	I går	I morgen	%-d. %B	%-d. %B %Y	Ingen hendelser	Hele dagen	%d.%m
+ne	आज	हिजो	भोलि	%B %-d	%B %-d %Y	घटनाहरू छैन	दिनभर	%m/%d
+nl	Vandaag	Gisteren	Morgen	%-d %B	%-d %B	Geen gebeurtenissen	Gehele dag	%d-%m
+nn	I dag	I går	I morgon	%-d. %B	%-d. %B %Y	Ingen hendingar	Heile dagen	%d.%m
+oc	Uèi	Ièr	Deman	%A %d %B	%-e %B de %Y	Pas cap d'eveniment	Tota la jornada	%d/%m
+or	ଆଜି		ଆସନ୍ତାକାଲି				ସାରା ଦିନ	
+os		Знон						
+pa	ਅੱਜ	ਕੱਲ੍ਹ	ਭਲਕ	%-d %B	%-d %B %Y	ਕੋਈ ਘਟਨਾ ਨਹੀਂ	ਸਭ ਦਿਨ	%d/%m
+pl	Dzisiaj	Wczoraj	Jutro	%-d %B	%-d %B %Y	Brak wydarzeń	Cały dzień	%-d.%m
+pt	Hoje	Ontem	Amanhã	%-d de %B	%-d de %B de %Y	Sem eventos	Dia completo	%m/%d
+pt_BR	Hoje	Ontem	Amanhã	%-d de %B	%-d de %B de %Y	Nenhum evento	Dia todo	%m/%d
+ro	Astăzi	Ieri	Mâine	%-e %B	%-e %B %Y	Nu există evenimente	Toată ziua	%d/%m
+ru	Сегодня	Вчера	Завтра	%-d %B %Y	%-d %B %Y	Событий нет	Весь день	%d/%m
+sat	ᱛᱮᱦᱮᱸᱧ	ᱦᱚᱞᱟ	ᱜᱟᱯᱟ	%B %-d	%B %-d %Y	ᱪᱮᱫ ᱜᱷᱚᱴᱚᱱ ᱵᱟᱹᱱᱩᱜᱼᱟ	ᱥᱟᱱᱟᱢ ᱢᱟᱦᱟ	%m/%d
+si	අද		හෙට				දවස පුරා	
+sk	Dnes	Včera	Zajtra	%-e. %B	%-e. %B %Y	Žiadne udalosti	Celý deň	%d.%m
+sl	Danes	Včeraj	Jutri	%B %-d	%B %-d %Y	Ni dogodkov	Celodnevno	%d.%m
+sr	Данас	Јуче	Сутра	%-d. %B	%-d. %B %Y.	Без догађаја	Читав дан	%d.%m.
+sr@latin	Danas	Juče	Sutra	%-d. %B	%-d. %B %Y.	Bez događaja	Ceo dan	%d.%m.
+sv	I dag	I går	I morgon	%-d %B	%-d %B %Y	Inga händelser	Hela dagen	%-d/%-m
+sw	Leo	Jana	Kesho	%B %-d	%B %-d %Y	Hakuna Matukio	Siku Nzima	%m/%d
+ta	இன்று		நாளை				முழு நாள்	
+te	నేడు		రేపు				రోజు మొత్తం	
+tg	Имрӯз	Дирӯз	Фардо		%B %e %Y	Ягон рӯйдод нест	Тамоми рӯз	
+th	วันนี้	เมื่อวาน	พรุ่งนี้	%-d %B	%-d %B %EY	ไม่มีงานกิจกรรม	ทั้งวัน	%d/%m
+tr	Bugün	Dün	Yarın	%-d %B	%-d %B %Y	Olay Yok	Tüm Gün	%d/%m
+ug	بۈگۈن	تۈنۈگۈن	ئەتە	%m-ئاينىڭ %d-كۈنى	%Y-يىلى %-m-ئاينىڭ %-d-كۈنى	پائالىيەت يوق	پۈتۈن كۈن	%m/%d
+uk	Сьогодні	Учора	Завтра	%-d %B	%-d %B %Y	Немає подій	Увесь день	%d.%m
+uz	Bugun	Kecha	Ertaga	%A %B %d	%b %d %Y	Tadbir yoʻq	Kun boʻyi	%m/%d
+uz@cyrillic	Бугун		Эртага			Тадбир йўқ	Куни бўйи	
+vi	Hôm nay	Hôm qua	Ngày mai	%-d %B	%-d %B %Y	Không có sự kiện	Cả ngày	%d/%m
+zh_CN	今天	昨天	明天	%-m月%-d日	%Y年%-m月%-d日	无事件	全天	%-m月%-d日
+zh_HK	今天		明天				整天	
+zh_TW	今天	昨天	明天	%-m月%-d日	%Y年%-m月%-d日	沒有行程	全天	%m/%d

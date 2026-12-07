@@ -1,0 +1,94 @@
+ab	%R	%R:%S	%l:%M %p	%l∶%M∶%S %p	%a, %R	%a, %R:%S	%a %l:%M %p	%a, %l∶%M∶%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l∶%M %p	%a, %-e %B_%l∶%M∶%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l∶%M %p	%a, %-e %B,_%l∶%M∶%S %p
+af					%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+an	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+ar	%OH:%OM	%OH:%OM:%OS	%-Ol:%OM %p	%-Ol:%OM:%OS %p	%A %OH:%OM	%A %OH:%OM:%OS	%A %-Ol:%OM %p	%A %-Ol:%OM:%OS %p	%-Oe %B_%OH:%OM	%-Oe %B_%OH:%OM:%OS	%-Oe %B_%-Ol:%OM %p	%-Oe %B_%-Ol:%OM:%OS %p	%A %-Oe %B_%OH:%OM	%A %-Oe %B_%OH:%OM:%OS	%A %-Oe %B_%-Ol:%OM %p	%A %-Oe %B_%-Ol:%OM:%OS %p
+as	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+az	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+be	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%-e %B_%R	%-e %B_%R:%S	%-e %B_%l:%M %p	%-e %B_%l:%M:%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l:%M %p	%a, %-e %B_%l:%M:%S %p
+be@latin	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%-e %B_%R	%-e %B_%R:%S	%-e %B_%l:%M %p	%-e %B_%l:%M:%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l:%M %p	%a, %-e %B_%l:%M:%S %p
+bg	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%-e %b_%R	%a, %-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a, %-e %b_%R	%a, %-e %b_%R:%S	%a, %-e %b_%l:%M %p	%a, %-e %b_%l:%M:%S %p
+bn					%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+bn_IN	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+bs	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a, %R:%S	%a %H:%M	%a %l:%M:%S %p								
+ca	%-H:%M	%-H:%M:%S	%l:%M %p	%l:%M:%S %p	%a %-H:%M	%a %-H:%M:%S	%a %l:%M %p	%a %H:%M:%S	%-d %b_%-H:%M	%-d %b_%-H:%M:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-d %b_%-H:%M	%a %-d %b_%-H:%M:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+ca@valencia	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R∶%S	%a %l:%M %p	%a %H:%M:%S								
+ckb	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+crh	%R				%a %R											
+cs	%k∶%M	%k∶%M∶%S	%l∶%M %p	%l∶%M∶%S %p	%A, %k∶%M	%A, %k∶%M∶%S	%A, %l∶%M %p	%A %l∶%M∶%S %p	%e. %B_%k∶%M	%-e. %B_%k∶%M∶%S	%-e. %B_%l∶%M %p	%-e. %B_%l∶%M∶%S %p	%A, %-e. %B_%k∶%M	%A, %-e. %B_%k∶%M∶%S	%A, %-e. %B_%l∶%M %p	%A, %-e. %B_%l∶%M∶%S %p
+csb					%a %R	%a %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p								
+da	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e. %b_%R	%-e. %b_%R:%S	%e. %b_%l:%M %p	%-e. %b_%l:%M:%S %p	%a %-e. %b_%R	%a %-e. %b_%R:%S	%a %-e. %b_%l:%M %p	%a %-e. %b_%l:%M:%S %p
+de	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e. %b_%R	%-e. %b_%R:%S	%-e. %b_%l:%M %p	%-e. %b_%l:%M:%S %p	%a, %-e. %b_%R	%a, %-e. %b_%R:%S	%a, %-e. %b_%l:%M %p	%a, %-e. %b_%l:%M:%S %p
+el	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R∶%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+en	%H∶%M	%H∶%M∶%S	%l∶%M %p	%l∶%M∶%S %p	%a %H∶%M	%a %H∶%M∶%S	%a %l∶%M %p	%a %l∶%M∶%S %p								
+en_GB	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R∶%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+eo	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e-a de %b_%R	%-e-a de %b_%R:%S	%-e-a de %b_%l:%M %p	%-e-a de %b_%l:%M:%S %p	%a %-e-a de %b_%R	%a %-e-a de %b_%R:%S	%a %-e-a de %b_%l:%M %p	%a %-e-a de %b_%l:%M:%S %p
+es	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e de %b_%R	%-e de %b_%R:%S	%-e de %b_%l:%M %p	%-e de %b_%l:%M:%S %p	%a %-e de %b_%R	%a %-e de %b_%R:%S	%a %-e de %b_%l:%M %p	%a %-e de %b_%l:%M:%S %p
+et	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+eu	%R	%R:%S	%l:%M %p%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R∶%S	%a, %l:%M %p	%a, %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+fa	⁦%OH:%OM⁩	⁦%OH:%OM:%OS⁩	⁦%OI:%OM⁩ %p	⁦%OI:%OM:%OS⁩ %p	%a ⁦%OH:%OM⁩	%a ⁦%OH:%OM:%OS⁩	%a ⁦%OI:%OM⁩ %p	%a ⁦%OI:%OM:%OS⁩ %p	%-Oe %Ob_⁦%OH:%OM⁩	%-Oe %Ob_⁦%OH:%OM:%OS⁩	%-Oe %Ob_⁦%OI:%OM⁩ %p	%-Oe %Ob_⁦%OI:%OM:%OS⁩ %p	%a %-Oe %Ob_⁦%OH:%OM⁩	%a %-Oe %Ob_⁦%OH:%OM:%OS⁩	%a %-Oe %Ob_⁦%OI:%OM⁩ %p	%a %-Oe %Ob_⁦%OI:%OM:%OS⁩ %p
+fi	%H.%M	%H.%M.%S	%l.%M %p	%l.%M.%S %p	%a %H.%M	%a %H.%M.%S	%a %l.%M %p	%a %l.%M.%S %p	%-e.%-m._%H.%M	%-e.%-m._%H.%M.%S	%-e.%-m._%l.%M %p	%-e.%-m._%l.%M.%S %p	%a %-e.%-m._%H.%M	%a %-e.%-m._%H.%M.%S	%a %-e.%-m._%l.%M %p	%a %-e.%-m._%l.%M.%S %p
+fr	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+fur	%k:%M	%k:%M:%S	%l:%M %p	%l:%M:%S %p	%a %k:%M	%a %k:%M:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+ga	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+gd	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+gl	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	O %A ás %k:%M	%a de %l:%M:%S %p	%a %e de %b_%R	%a %e de %b_%R:%S	%a %e de %b_%l:%M %p	%a %e de %b_%l:%M:%S	%a %e de %b_%R	%a %e de %b_%R:%S	%a %e de %b_%l:%M %p	%a %e de %b_%l:%M:%S
+gu	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+he	%R	%R:%S	‏‎%l:%M ‏‏%p	‏‎%l:%M:%S ‏‏%p	%a %R	%a %R:%S	%a %l:%M ‏%p	%a %l:%M:%S ‏%p	%-e ב%b_%R	%-e ב%b_%R:%S	%-e ב%b_%l:%M ‏%p	%-e ב%b_%l:%M:%S ‏%p	%a %-e ב%b_%R	%a %-e ב%b_%R:%S	%a %-e ב%b_%l:%M ‏‏%p	%a %-e ב%b_%l:%M:%S ‏%p
+hi	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+hr	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e. %b_%R	%-e. %b_%R:%S	%-e. %b_%k:%M	%-e. %b_%k:%M:%S	%a %-e. %b_%R	%a %-e. %b_%R:%S	%a %-e. %b_%k:%M	%a %-e. %b_%k:%M:%S
+hu	%R	%R:%S	%H:%M	%H:%M:%S	%a. %R	%a. %R:%S	%a. %H:%M	%a. %H:%M:%S	%b. %-e._%R	%b. %-e._%R:%S	%b. %-e._%H:%M	%b. %-e._%H:%M:%S	%b. %-e. %a._%R	%b. %-e. %a._%R:%S	%b. %-e. %a._%H:%M	%b. %-e. %a._%H:%M:%S
+id	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %k:%M	%a %k:%M:%S	%a %e %b_%R	%a %e %b_%R:%S	%e %b,_%l:%M %p	%e %b_%l:%M:%S %p	%a %e %b_%R	%a %e %b_%R:%S	%a %e %b_%l:%M %p	%a %e %b_%l:%M:%S %p
+is	%R	%R:%S	%H:%M	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M	%a %l:%M:%S %p	%e. %b_%R	%e. %b_%R:%S	%e. %b_%l:%M	%e. %b_%l:%M:%S %p	%a %e. %b_%R	%a %e. %b_%R:%S	%a %e_%b, %l:%M	%a %e. %b_%l:%M:%S %p
+it	%R	%R:%S	%l:%M %p	%l:%M:%S %P	%a %R	%a %R:%S	%a %l:%M %P	%a %l:%M:%S %P	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %P	%a %-e %b_%l:%M:%S %P	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %P	%a %-e %b_%l:%M:%S %P
+ja	%H:%M	%H:%M:%S	%p %l:%M	%p %l:%M:%S	%A %H:%M	%A %H:%M:%S	%A %p %I:%M	%A %p %I:%M:%S	%B%-e日_%H:%M	%B%-e日_%H:%M:%S	%B%-e日_%p %I:%M	%B%-e日_%p %I:%M:%S	%B%-e日 (%a)_%H:%M	%B%-e日 (%a)_%H:%M:%S	%B%-e日 (%a)_%p %I:%M	%B%-e日 (%a)_%p %I:%M:%S
+ka	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+kab	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+kk	%R	%R:%S	%H:%M	%H:%M:%S	%a %R	%a %R:%S	%a %H:%M	%a %H:%M:%S	%b %-e_%R	%b %-e_%R:%S	%b %-e_%H:%M	%b %-e_%H:%M:%S	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%H:%M	%a %b %-e_%H:%M:%S
+km					%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+kn	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+ko	%R	%R:%S	%p %l:%M	%p %l:%M:%S	(%a) %R	(%a) %R:%S	(%a) %p %l:%M	(%a) %p %l:%M:%S	%b %-e일_%R	%b %-e일_%R:%S	%b %-e일_%p %l:%M	%b %-e일_%p %l:%M:%S	%b %-e일 (%a)_%R	%b %-e일 (%a)_%R:%S	%b %-e일 (%a)_%p %l:%M	%b %-e일 (%a)_%p %l:%M:%S
+kw	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%s %p
+ky	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+lo	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+lt	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+lv	%R	%R:%S	%H.%M	%H.%M.%S	%a %R	%a %R.%S	%H.%M	%H.%M.%S	%-e_ %b, %R	%-e_ %b, %R.%S	%-e_ %b, %H.%M	%-e_ %b, %H.%M.%S	%a %-e_ %b, %R	%a %-e_ %b, %R.%S	%a %-e_ %b, %H.%M	%a %-e_ %b, %H.%M.%S
+mi			%l:%M %p													
+mjw	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%R %a	%R:%S %a	%l:%M %p %a	%l:%M:%S %p %a	%R_%e %b	%R:%S_%e %B	%l:%M %p_%e %b	%l:%M:%S %p_%e %b	%R_%e %b, %B	%R:%S_%e %B, %a	%l:%M %p_%e %b, %a	%l:%M:%S %p_%e %b, %a
+mk					%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+ml	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+mr	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+ms	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%a %e %b, %R	%a %e %b, %R:%S	%e %b,_%l:%M %p	%e %b_%l:%M:%S %p	%a %e %b_%R	%a %e %b_%R:%S	%a %e %b_%l:%M %p	%a %e %b_%l:%M:%S %p
+my	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+nb	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e. %b_%R	%-e. %b_%R:%S	%-e. %b_%l:%M %p	%-e. %b_%l:%M:%S %p	%a %-e. %b_%R	%a %-e. %b_%R:%S	%a %-e. %b_%l:%M %p	%a %-e. %b_%l:%M:%S %p
+ne	%R	%R:%S	%l∶%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+nl	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R∶%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+nn	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e. %b_%R	%-e. %b_%R:%S	%-e. %b_%l:%M %p	%-e. %b_%l:%M:%S %p	%a %-e. %b_%R	%a %-e. %b_%R:%S	%a %-e. %b_%l:%M %p	%a %-e. %b_%l:%M:%S %p
+oc	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%e %b_%R	%e %b_%R:%S	%A %e %B_%l:%M %p	%A %e %B_%l:%M:%S %p	%A %e %B_%R	%A %e %B_%R:%S	%A %e %B_%l:%M %p	%A %e %B_%l:%M:%S %p
+or	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+pa	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+pl	%H∶%M	%H∶%M∶%S	%-l∶%M %p	%-l∶%M∶%S %p	%a %H∶%M	%a %H∶%M∶%S	%a %-l∶%M %p	%a %-l∶%M∶%S %p	%-d %b_%H∶%M	%-d %b_%H∶%M∶%S	%-d %b_%-l∶%M %p	%-d %b_%-l∶%M∶%S %p	%a %-d %b_%H∶%M	%a %-d %b_%H∶%M∶%S	%a %-d %b_%-l∶%M %p	%a %-d %b_%-l∶%M∶%S %p
+pt	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+pt_BR	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e de %b_%R	%-e de %b_%R:%S	%-e de %b_%l:%M %p	%-e de %b_%l:%M:%S %p	%a %-e de %b_%R	%a %-e de %b_%R:%S	%a %-e de %b_%l:%M %p	%a %-e de %b_%l:%M:%S %p
+ro	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%A %R	%A %R:%S	%A %l:%M %p	%A %l:%M:%S %p	%-e %B_%R	%-e %B_%R:%S	%-e %B_%l:%M %p	%-e %B_%l:%M:%S %p	%A %-e %B_%R	%A %-e %B_%R:%S	%A %-e %B_%l:%M %p	%A %-e %B_%l:%M:%S %p
+ru	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%-e %B_%R	%-e %B_%R:%S	%-e %B_%l:%M %p	%-e %B_%l:%M:%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l:%M %p	%a, %-e %B,_%l:%M:%S %p
+sat	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+sk	%R	%R:%S	%k:%M	%k:%M:%S	%A %R	%A %R:%S	%A %k:%M	%A %k:%M:%S	%e. %B_%R	%e. %B_%R:%S	%e. %B_%k:%M	%e. %B_%k:%M:%S	%A %e. %B_%R	%A %e. %B_%R:%S	%A %e. %B_%k:%M	%A %e. %B_%k:%M:%S
+sl	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+sr	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%e. %b,_%R	%e. %b,_%R:%S	%e. %b,_%l:%M %p	%e. %b,_%l:%M:%S %p	%a, %e. %b,_%R	%a, %e. %b,_%R:%S	%a, %e. %b,_%l:%M %p	%a, %e. %b,_%l:%M:%S %p
+sr@latin	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a, %R	%a, %R:%S	%a, %l:%M %p	%a, %l:%M:%S %p	%e. %b,_%R	%e. %b,_%R:%S	%e. %b,_%l:%M %p	%e. %b,_%l:%M:%S %p	%a, %e. %b,_%R	%a, %e. %b,_%R:%S	%a, %e. %b,_%l:%M %p	%a, %e. %b,_%l:%M:%S %p
+sv	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+sw	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+ta	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+te	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%a %b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+tg	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+th	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l:%M %p	%-e %b_%l:%M:%S %p	%a %-e %b_%R	%a %-e %b_%R:%S	%a %-e %b_%l:%M %p	%a %-e %b_%l:%M:%S %p
+tr	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R∶%S	%a %l∶%M %p	%a %l∶%M∶%S %p	%-e %b_%R	%-e %b_%R:%S	%-e %b_%l∶%M %p	%-e %b_%l∶%M∶%S %p	%-e %b %a_%R	%-e %b %a_%R:%S	%-e %b %a_%l∶%M %p	%-e %b %a_%l∶%M∶%S %p
+ug	%R	%R:%S	%p %-l:%M	%p %-l:%M:%S	%A %R	%A %R:%S	%A %p %-l:%M	%A %p %-l:%M:%S	%-m-ئاينىڭ %-e-كۈنى _%R	%-m-ئاينىڭ %-e-كۈنى _%R:%S	%-m-ئاينىڭ %-e-كۈنى _%p %-l:%M	%-m-ئاينىڭ %-e-كۈنى _%p %-l:%M:%S	%-m-ئاينىڭ %-e-كۈنى %A_%R	%-m-ئاينىڭ %-e-كۈنى %A_%R:%S	%-m-ئاينىڭ %-e-كۈنى %A_%p %-l:%M	%-m-ئاينىڭ %-e-كۈنى %A_%p %-l:%M:%S
+uk	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%-e %B_%R	%-e %B_%R:%S	%-e %B_%l:%M %p	%-e %B_%l:%M:%S %p	%a, %-e %B_%R	%a, %-e %B_%R:%S	%a, %-e %B_%l:%M %p	%a, %-e %B_%l:%M:%S %p
+uz	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p	%b %-e_%R	%b %-e_%R:%S	%b %-e_%l:%M %p	%b %-e_%l:%M:%S %p	%a %b %-e_%R	%a %b %-e_%R:%S	%a %b %-e_%l:%M %p	%a %b %-e_%l:%M:%S %p
+uz@cyrillic	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+vi	%R	%R:%S	%l:%M %p	%l:%M:%S %p	%a %R	%R:%S %a	%l:%M %p %a	%l:%M:%S %p %a	%R_%-e %b	%R:%S_%-e %b	%l:%M %p_%-e %b	%l:%M:%S %p_%e %b	%R_%a %-e %b	%R∶%S_%a %-e %b	%l:%M %p_%a %-e %b	%l:%M:%S %p_%a %-e %b
+xh					%a %R	%a %R:%S	%a %l:%M %p	%a %l:%M:%S %p								
+zh_CN	%R	%R:%S	%p %-l:%M	%p %-l:%M:%S	%A %R	%A %R:%S	%A %p %-l:%M	%A %p %-l:%M:%S	%-m月%-e日_%R	%-m月%-e日_%R:%S	%-m月%-e日_%p %-l:%M	%-m月%-e日_%p %-l:%M:%S	%-m月%-e日 %A_%R	%-m月%-e日 %A_%R:%S	%-m月%-e日 %A_%p %-l:%M	%-m月%-e日 %A_%p %-l:%M:%S
+zh_HK	%R	%R:%S	%p%l:%M	%p%l:%M:%S	%A %R	%A %R∶%S	%A %p%l:%M	%A %p%l:%M:%S								
+zh_TW	%R	%R:%S	%p %I:%M	%p %I:%M:%S	%A %R	%A %R:%S	%A %p %I:%M	%A %p %I:%M:%S	%-m月%-e日 %R	%-m月%-e日 %R:%S	%-m月%-e日 %p %I:%M	%-m月%-e日 %p %I:%M:%S	%-m月%-e日 %A %R	%-m月%-e日 %A %R:%S	%-m月%-e日 %A %p %I:%M	%-m月%-e日 %A %p %I:%M:%S

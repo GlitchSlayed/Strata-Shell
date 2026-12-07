@@ -1,0 +1,71 @@
+//! Bundled Ubuntu and Adwaita font faces shared by the compositor and its app session.
+pub use strata_shell::font_preferences::family;
+pub const FACES: &[(&str, &[u8])] = &[
+    (
+        "AdwaitaSans-Regular.ttf",
+        include_bytes!("../assets/AdwaitaSans-Regular.ttf"),
+    ),
+    (
+        "UbuntuSans-Regular.ttf",
+        include_bytes!("../assets/UbuntuSans-Regular.ttf"),
+    ),
+    (
+        "UbuntuSans-Medium.ttf",
+        include_bytes!("../assets/UbuntuSans-Medium.ttf"),
+    ),
+    (
+        "UbuntuSans-SemiBold.ttf",
+        include_bytes!("../assets/UbuntuSans-SemiBold.ttf"),
+    ),
+    (
+        "UbuntuSans-Bold.ttf",
+        include_bytes!("../assets/UbuntuSans-Bold.ttf"),
+    ),
+    (
+        "UbuntuSans-Light.ttf",
+        include_bytes!("../assets/UbuntuSans-Light.ttf"),
+    ),
+];
+
+pub const APP_FACES: &[(&str, &[u8])] = &[
+    (
+        "UbuntuSans-Italic.ttf",
+        include_bytes!("../assets/UbuntuSans-Italic.ttf"),
+    ),
+    (
+        "AdwaitaSans-Italic.ttf",
+        include_bytes!("../assets/AdwaitaSans-Italic.ttf"),
+    ),
+    (
+        "UbuntuSansMono-Regular.ttf",
+        include_bytes!("../assets/UbuntuSansMono-Regular.ttf"),
+    ),
+    (
+        "UbuntuSansMono-Italic.ttf",
+        include_bytes!("../assets/UbuntuSansMono-Italic.ttf"),
+    ),
+    (
+        "UbuntuSansMono-Bold.ttf",
+        include_bytes!("../assets/UbuntuSansMono-Bold.ttf"),
+    ),
+    (
+        "UbuntuSansMono-BoldItalic.ttf",
+        include_bytes!("../assets/UbuntuSansMono-BoldItalic.ttf"),
+    ),
+    (
+        "AdwaitaMono-Regular.ttf",
+        include_bytes!("../assets/AdwaitaMono-Regular.ttf"),
+    ),
+    (
+        "AdwaitaMono-Italic.ttf",
+        include_bytes!("../assets/AdwaitaMono-Italic.ttf"),
+    ),
+    (
+        "AdwaitaMono-Bold.ttf",
+        include_bytes!("../assets/AdwaitaMono-Bold.ttf"),
+    ),
+    (
+        "AdwaitaMono-BoldItalic.ttf",
+        include_bytes!("../assets/AdwaitaMono-BoldItalic.ttf"),
+    ),
+];
