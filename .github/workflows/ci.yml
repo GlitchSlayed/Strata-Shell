@@ -66,6 +66,7 @@ jobs:
           cp -a data/xdg-desktop-portal "$bundle/share/"
           install -Dm644 -t "$bundle/share/doc/strata" LICENSE THIRD_PARTY.md README.md
           cp -a licenses "$bundle/share/doc/strata/"
+          install -Dm644 -t "$bundle/share/doc/strata/assets" assets/*-LICENSE assets/*-LICENCE
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/strata-linux-x86_64.tar.gz" strata
 
       - name: Upload the Linux build
