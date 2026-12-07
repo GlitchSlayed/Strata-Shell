@@ -1,0 +1,128 @@
+# Building and running Strata
+
+Run these commands from the root of a Strata checkout.
+
+## Build dependencies
+
+Install stable Rust and the system development packages. On Ubuntu 24.04, the following packages build both the shell and Settings.
+
+```sh
+sudo apt-get install build-essential pkg-config libadwaita-1-dev libgtk-4-dev \
+  libdrm-dev libegl-dev libegl-mesa0 libgbm-dev libgl1-mesa-dri libgles-dev \
+  libwayland-dev libxkbcommon-dev dbus-daemon
+```
+
+## Nested Wayland session
+
+Use a Linux Wayland desktop with EGL/OpenGL ES and libxkbcommon installed (including `libxkbcommon-dev` for linking). The native renderer needs GBM development headers and libraries (`libgbm-dev` on Debian). Install the GLib/GIO development libraries for D-Bus integration (`libglib2.0-dev` on Debian) and Rust stable (edition 2024). Weston supplies the optional `weston-terminal` demo client.
+
+```sh
+cargo build --release
+cargo run --release -- --command weston-terminal
+```
+
+For an optimized development build, run `cargo run --profile preview`. The preview profile compiles Strata at optimization level 2 and caches its code generation across edits. Dependencies use Cargo's release settings. To run Settings with the same profile, use `cargo run --profile preview --features settings-app --bin strata-settings`. Cargo stores these builds in `target/preview`.
+
+Install `dbus-daemon` for native app appearance integration. Strata uses the installed portal broker when available and provides the Settings portal directly on its private bus otherwise. Strata creates a private application bus for its nested session. Apps launched from the overview, Run Command or `--command` inherit it. For an app started from another terminal, source the exact environment path printed by Strata, then launch the app in that terminal.
+
+```sh
+. /path/printed/by/strata/environment
+your-wayland-application
+```
+
+`--shared-session-bus` uses the existing session bus and its portal configuration. In this mode Strata starts with the GNOME color scheme. Changes from Quick Settings or Strata Settings update the shared GNOME preference, and external changes update Strata. The default private session keeps its own color scheme and publishes it to apps through its Settings portal. `STRATA_PORTAL_EXECUTABLE` can point to a broker installed outside the standard libexec directories. Close the host window to exit.
+
+Strata was previously named Aurora. On first launch, the shell and Settings migrate the Aurora configuration and notification-state directories when a Strata profile does not already exist.
+
+## Building Settings
+
+Install GTK4/libadwaita development packages (libadwaita >= 1.4), for example `libgtk-4-dev libadwaita-1-dev` on Debian, then:
+
+```sh
+cargo build --release --features settings-app --bin strata-settings
+./target/release/strata-settings
+```
+
+Run the settings app on your host desktop or inside Strata with `--command /absolute/path/to/strata-settings`. It provides color scheme, background blur, and blur radius controls. Settings are saved atomically to `$XDG_CONFIG_HOME/strata-shell/settings.json` (default `~/.config/strata-shell/settings.json`) and reloaded by Strata within one second. Invalid updates leave the last valid configuration active. The application reports save errors. Client application styling is independent.
+
+A desktop entry is provided at `data/io.strata.Shell.Settings.desktop`; install it in `~/.local/share/applications` after putting `strata-settings` on PATH.
+
+## Native GNOME applications
+
+Strata launches installed desktop applications through the app grid. On Debian 13, install the native GNOME application set with the following command from the source directory.
+
+```sh
+sudo apt-get install --no-install-recommends $(cat data/gnome-apps.debian)
+```
+
+The default dash includes Console, Files, Calendar and Strata Settings. The set also includes Clocks, Weather, Maps and the other desktop utilities listed in the package manifest. Camera, scanning and disk management use the device access and system services supplied by the host.
+
+## Native DRM/KMS session
+
+To run without a parent compositor, select an active connector on a dedicated DRM card. Strata needs DRM master and uses the current mode. This backend currently serves Wayland clients and accepts startup options such as `--quick-settings`. Physical input, seat switching and activation of new connectors are still under development. SIGTERM or Ctrl+C exits and restores the original plane configuration on every selected controller.
+
+```sh
+target/preview/strata-shell --kms /dev/dri/card0 DP-1
+```
+
+To mirror the desktop, append `--mirror HDMI-A-1` for the second connector. Repeat the option for additional connectors on the same card. Their active modes must have the same pixel dimensions. Wayland clients see one output named after the first connector and paced at the slowest selected refresh rate. The shell submits one framebuffer to the group and waits for every controller to finish before reusing it.
+
+To extend the desktop onto another active connector, use `--extend`. Each new logical monitor starts to the right of the previous monitor and uses its own current mode, refresh rate, fractional scale, renderer and presentation clock. The first group owns the panel, overview and popovers. Other monitors show the shared workspace, wallpaper and their own lock surfaces. Each `--mirror` joins the preceding group.
+
+```sh
+target/preview/strata-shell --kms /dev/dri/card0 DP-1 --extend HDMI-A-1
+```
+
+For example, adding `--mirror DP-2` to that command mirrors HDMI-A-1 onto DP-2 while DP-1 stays independent. The launcher requires unique connector names and active modes on one DRM card. A new configuration starts in a horizontal row. In **Strata Settings → Displays → Configure monitors**, drag a monitor until its edge snaps to a neighbor, or choose a side from the position control and select **Apply Changes**. Strata remembers the arrangement for that set of logical monitors and primary connector. Choose **Monitor scale** to set an independent fractional scale or use the display default. The editor updates the logical monitor map before you apply. Relative placement and scale are saved together. Mirrored connectors share one scale. Select **Resolution and refresh rate** and press **Preview** to test a mode on the selected monitor or mirror group. **Keep Changes** saves it for future sessions. **Revert** restores the previous mode. The compositor restores it automatically after 20 seconds if the editor exits or you leave the preview unconfirmed. If a configured monitor is unplugged, its windows move to a surviving monitor. The panel follows the first connected group in launcher order. A mirror stays active while any member remains connected.
+
+For a dedicated VKMS guest, add `--allow-software-rendering` and use its connector name (typically `Virtual-1`). The renderer opens EGL on the selected card with GBM and can fall back to a matching EGL device. A fullscreen client with an opaque XRGB8888 or XBGR8888 DMA-BUF can use the primary plane when its raster maps one-to-one to the output. At fractional scales the physical mode can end inside the last logical row or column. KMS samples just the visible portion of that raster. A single opaque DMA-BUF subsurface above that client can use an overlay plane. Strata submits both buffers and the child’s position together after the kernel accepts the layout. Shell UI, popups, clipping, additional children, color effects and screen capture use GLES composition. If the driver cannot import the scanout slots for a mode, Strata checks that it can read the GLES stage and map both slots, then copies only the repaired rectangles. Software-rendered test sessions use this readback path by default.
+
+The GLES renderer caches linked programs across launches under `$XDG_CACHE_HOME/strata-shell/gles-programs-v1`, defaulting to `~/.cache`. Both the nested and native backends use this cache when the driver supports program binaries. Set `STRATA_PROGRAM_CACHE=0` for a source-link comparison.
+
+The KMS profiler can test a committed Wayland client DMA-BUF on a selected output. A VKMS regression exercises page flips, buffer release and pixel capture for both primary and overlay planes. [KMS profiling and writeback instructions](../tools/profiling/README.md#checking-kms-plane-assignments)
+
+## Display configuration and fractional scaling
+
+**Settings → Displays → Graphics → Display scale** follows the Wayland host in nested mode. In a native session, **Automatic** shows the scale calculated from the primary connector’s active resolution and physical size. A mirror group uses that connector’s scale for all mirrored displays. Missing physical dimensions or an aspect ratio reported as a size default to 100%. Select a percentage to override the default, or select Automatic again to restore it. The native output keeps its physical display mode. Strata advertises `wp_fractional_scale_v1` and `wp_viewporter`, sends updated preferences to existing surfaces and advertises a rounded-up integer scale through both the version 6 surface preference and the output scale event. Shell text, icons and controls are rasterized at the output scale, while windows are configured in whole logical units. Absolute pointer and touch input use the physical display extent and the fractional scale.
+
+**Configure monitors** edits the physical host layout through Mutter DisplayConfig. Choose the resolution, refresh rate, scale and primary display, turn outputs on or off, drag monitors to snap their edges together, or select **Mirror displays**. The editor uses modes reported by each connected monitor. Applying tests the proposed layout with Mutter and requests its persistent-change confirmation. The host handles confirmation and rollback. Strata still presents one nested output. Hosts without Mutter do not expose this arrangement editor’s backend.
+
+## Refresh rate and frame buffering
+
+Fullscreen clients stay centered on their chosen display while they resize. Black borders fill the space around smaller windows, including while a client prepares its next buffer after a display scale change.
+
+Use **Settings → Displays → Graphics** to switch a compatible host monitor between its fixed and variable refresh modes. The change applies to that physical monitor for the current host session. Strata communicates with Mutter DisplayConfig or the native Sway and niri IPC sockets. On Mutter it requires matching modes for the active resolution, refresh ceiling and scale. Start Strata with `--fullscreen` on hosts that require fullscreen for adaptive sync.
+
+In a native KMS session, **Settings → Displays → Graphics → Variable refresh rate** has a control for each independent output or mirror group. Choose **Use initial display state** to preserve each controller’s startup setting, or choose **Enabled** or **Disabled**. The subtitle reports the accepted state and any driver rejection. Strata remembers the preference by primary connector and restores the original controller properties when the session closes normally.
+
+Dynamic triple buffering is enabled by default. When a frame misses its refresh budget, Strata allows one more scene snapshot in flight. GLES fences allow up to three composition targets to be reused across busy frames. Frame feedback stays ordered, and screen capture and session-lock frames are serialized. In a nested session, EGL and the parent compositor own the final presentation buffers. On native KMS, Strata can draw the next queued scene into its retained GLES target while a previous flip is pending. A dedicated worker releases presentation feedback when every mirrored display reports that flip. Moving the shell to a host monitor with a different reported refresh rate updates frame pacing. Clients receive Linux DMA-BUF device, format and modifier feedback when EGL identifies the render node.
+
+Displays → Configure monitors supports drag snapping or keyboard selection of a position relative to another monitor. Scale, resolution and orientation changes preserve adjoining edges where the new geometry permits. Mirrored outputs share their orientation.
+
+## Rendering and profiling
+
+The Wayland/input loop prepares scene snapshots and accepts client requests. A dedicated `strata-render` thread owns EGL, GLES, DMA-BUF imports, render targets, blur, animation sampling and presentation. On native displays, it submits changed framebuffer rectangles to primary planes that support DRM damage clips. The worker can advance the retained scene between updates, while configuration reads and package operations run on background workers.
+
+## GLES acceleration and blur
+
+Window-switcher badges use a packed GLES texture atlas. Several windows can sample the same icon, including when the badges overlap. Moving the badges reuses their texture. In the six-window 125% replay, six distinct icons needed 86,400 upload bytes and six copies of one icon needed 14,400. Both drew in one call per selection.
+
+- Client windows and cached shell textures are composed by GLES.
+- Linux DMA-BUF v3 advertises renderer-supported formats and validates buffer imports before acknowledging clients. Compatible clients can share GPU buffers; SHM clients still require texture uploads.
+- Native background blur captures the client scene to a reusable GPU texture, applies the selected separable Gaussian-style filter or dual-Kawase texture pyramid, then composites the translucent panel or overview over it. Ordinary composition and blur stay on the GPU. Explicit screenshot and recording requests read back their target.
+- Blur textures are allocated on output resize and filtered again only when scene damage or the radius changes. Blur is enabled by default and configurable from 1–24.
+- On hardware GLES, the switcher draws application names, the selected window title, and titles below grouped previews through a retained glyph atlas when their ink fits the foreground layer. Full-size Yaru icons in the application switcher and icon-only window switcher share a second atlas. Software GLES paints these icons and captions into the shell raster by default. Other shell text and rounded shapes use cached CPU rasters. GTK chooses the renderer for standalone applications.
+- Startup prints `GL_RENDERER` and rejects known software renderers unless `--allow-software-rendering` is supplied for testing. A driver string alone is not a performance benchmark.
+- `--overview` starts in overview for repeatable visual tests.
+
+The Linux recorder measures process CPU time and resident memory and supports separate gperftools CPU and heap recordings. See the [profiler and replay instructions](../tools/profiling/README.md) and [measured hotspot rankings](PROFILING-RESULTS.md).
+
+## Verification
+
+The README screenshots were captured on December 7, 2026, from a nested Weston session at 2560 × 1440 and 175% scale using Mesa llvmpipe. Pass `--allow-software-rendering` to reproduce this on a test host without a GPU. Quick Settings shows the services and devices available in that session.
+
+The [build workflow](../.github/workflows/ci.yml) includes the shell and Settings tests, GLES 2 and 3 framebuffer checks, and profiler tests. For physical GPU and display testing, see the [renderer validation instructions](../tools/profiling/README.md).
+
+## Provenance
+
+Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.

@@ -4,6 +4,8 @@
 
 **Difficulty.** A nested prototype that displays a client window is a **5–9 engineer-week** project. A release candidate with visual parity, native KMS presentation, explicit synchronization, failure recovery and measured performance is a **23–40 engineer-week** project, including that prototype. These are planning estimates for an engineer experienced with Rust, Vulkan and Linux graphics, with part-time review and access to physical test systems. Driver-specific defects, unavailable hardware or a requirement for cross-GPU copies at launch can extend the schedule. Re-estimate after the first real DMA-BUF import and the first atomic flip. Neither the estimates nor the performance targets below are benchmark results for Vulkan.
 
+Optional experiments for capable devices are covered in [Optional Vulkan 1.4 features](VULKAN-1.4.md).
+
 ## Where the work starts
 
 This assessment uses Strata revision `7d09047`. The highest-risk work is the lifetime of a client buffer across the Wayland dispatch thread, the GPU and one or more KMS controllers. Drawing a textured rectangle is a small part of that contract.
