@@ -161,7 +161,7 @@ static void paint(unsigned frame, int paired, int under_popup, enum damage_patte
 }
 
 int main(int argc, char **argv) {
-    int front = 0, floating = 0, initial_frame = 0;
+    int front = 0, floating = 0, fullscreen = 0, initial_frame = 0;
     enum damage_pattern pattern = PATCHES;
     unsigned burst = 0;
     int paired = 0, under_popup = 0, wait_frame = 0, callback_only = 0;
@@ -186,11 +186,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scroll") && pattern == PATCHES) pattern = SCROLL;
         else if (!strcmp(argv[i], "--scroll-bands") && pattern == PATCHES) pattern = SCROLL_BANDS;
         else if (!strcmp(argv[i], "--repaint-all") && pattern == PATCHES) pattern = FULL_BUFFER;
-        else if (!strcmp(argv[i], "--floating")) floating = 1;
+        else if (!strcmp(argv[i], "--floating") && !fullscreen) floating = 1;
+        else if (!strcmp(argv[i], "--fullscreen") && !floating) fullscreen = 1;
         else if (!strcmp(argv[i], "--paired") && !paired) paired = 1;
         else if (!strcmp(argv[i], "--paired-popup") && !paired) paired = under_popup = 1;
         else {
-            fprintf(stderr, "usage: %s [--paired | --paired-popup] [--wait-frame | --initial-frame] [--callback-only] [--burst | --burst-size=N] [--front] [--floating] [--fragmented | --spaced-strips | --repaint-all | --scroll | --scroll-bands]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--paired | --paired-popup] [--wait-frame | --initial-frame] [--callback-only] [--burst | --burst-size=N] [--front] [--floating | --fullscreen] [--fragmented | --spaced-strips | --repaint-all | --scroll | --scroll-bands]\n", argv[0]);
             return 2;
         }
     }
@@ -225,6 +226,8 @@ int main(int argc, char **argv) {
     if (floating) {
         width = 320;
         height = 180;
+    } else if (fullscreen) {
+        xdg_toplevel_set_fullscreen(top, NULL);
     } else {
         xdg_toplevel_set_maximized(top);
     }

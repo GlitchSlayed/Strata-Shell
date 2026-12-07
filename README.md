@@ -24,6 +24,18 @@ cargo build --locked --release --features settings-app --bins
 
 Click **Activities** or press **Super** to open the overview. Close the host window to end the nested session.
 
+## Benchmarks against GNOME Shell 51
+
+Strata used **27% less display-process memory** on the idle desktop and **23% less** in Activities across eight paired runs. At idle, the median was **172 MiB** for Strata including its Weston host, versus **234 MiB** for GNOME Shell 51.0 with Mutter.
+
+![Median and range of desktop memory and idle CPU for the empty desktop, a static window, and Activities](docs/benchmarks/gnome-51/desktop.png)
+
+GNOME led on scrolling and full repaints in all eight pairs. With a fullscreen client scrolling, Strata acknowledged **39 updates/s** versus **60** for GNOME. For a full repaint, Strata used **58.2 ms of CPU per update** versus **8.7 ms**. Both handled a small 60 × 60 update at about **58 updates/s**.
+
+![CPU per update and 95th-percentile Wayland frame callback time for four fullscreen workloads](docs/benchmarks/gnome-51/client.png)
+
+These are software-rendered results at 1280 × 720 and 60 Hz on Mesa llvmpipe. Strata ran nested on Weston and GNOME used its headless virtual monitor. [Method, raw data, and reproduction steps](docs/benchmarks/gnome-51/README.md) · [All 25 comparisons](docs/benchmarks/gnome-51/results.md)
+
 ## Documentation
 
 - [Build, run, and configure displays](docs/RUNNING.md) · [Desktop controls and settings](docs/DESKTOP-GUIDE.md)
