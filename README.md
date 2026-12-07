@@ -22,6 +22,8 @@ Tap **Alt+Tab** to switch immediately. Hold it for 150 ms to show the applicatio
 
 The Wayland/input loop prepares scene snapshots and accepts client requests. A dedicated `strata-render` thread owns EGL, GLES, DMA-BUF imports, render targets, blur, animation sampling and presentation. On native displays, it submits changed framebuffer rectangles to primary planes that support DRM damage clips. At most one new snapshot is in flight. The worker can advance the retained scene between updates, while configuration reads and package operations run on background workers.
 
+The proposed native Vulkan backend targets Vulkan 1.3 and falls back to GLES on unsupported devices. [Implementation roadmap and validation gates](docs/VULKAN-ROADMAP.md)
+
 ## Run
 
 Use a Linux Wayland desktop with EGL/OpenGL ES and libxkbcommon installed (including `libxkbcommon-dev` for linking). The native renderer needs GBM development headers and libraries (`libgbm-dev` on Debian). Install the GLib/GIO development libraries for D-Bus integration (`libglib2.0-dev` on Debian) and Rust stable (edition 2024). Weston supplies the optional `weston-terminal` demo client.
