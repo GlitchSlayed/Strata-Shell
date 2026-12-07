@@ -1,0 +1,94 @@
+name: Build and test Strata
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Rust build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libadwaita-1-dev libgtk-4-dev libdrm-dev \
+            libegl-dev libegl-mesa0 libgbm-dev libgl1-mesa-dri libgles-dev \
+            libwayland-dev libxkbcommon-dev dbus-daemon
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Build the shell, Settings and examples
+        run: cargo +stable build --locked --release --features settings-app --bins --examples
+
+      - name: Run the Rust tests
+        run: dbus-run-session -- cargo +stable test --locked --release --features settings-app --lib --bins
+
+      - name: Test full and partial framebuffer clears on Mesa GLES
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          for version in 2.0 3.0; do
+            MESA_GLES_VERSION_OVERRIDE="$version" cargo +stable test --locked --release \
+              --features settings-app --bin strata-shell \
+              render_thread::lock::tests::full_and_partial_clears_preserve_pixels_and_clear_color \
+              -- --exact --ignored
+          done
+
+      - name: Package the release build
+        run: |
+          bundle="$RUNNER_TEMP/strata"
+          install -Dm755 -t "$bundle/bin" target/release/strata-shell target/release/strata-settings
+          install -Dm644 data/io.strata.Shell.Settings.desktop -t "$bundle/share/applications"
+          mkdir -p "$bundle/share/strata-shell"
+          cp -a data/share/. "$bundle/share/strata-shell/"
+          cp -a data/xdg-desktop-portal "$bundle/share/"
+          install -Dm644 -t "$bundle/share/doc/strata" LICENSE THIRD_PARTY.md README.md
+          cp -a licenses "$bundle/share/doc/strata/"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/strata-linux-x86_64.tar.gz" strata
+
+      - name: Upload the Linux build
+        uses: actions/upload-artifact@v7
+        with:
+          name: strata-linux-x86_64
+          path: ${{ runner.temp }}/strata-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  profiling:
+    name: Profiling tool tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install profiling test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils python3-pil zstd
+
+      - name: Run profiler tests
+        run: /usr/bin/python3 -B -m unittest discover -s tools/profiling -v
