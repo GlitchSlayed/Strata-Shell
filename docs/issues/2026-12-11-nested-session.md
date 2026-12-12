@@ -63,6 +63,8 @@ These findings share structural causes — geometry derived three times, no reus
 | [#15](https://github.com/GlitchSlayed/Strata-Shell/issues/15) | Layout as a shared contract: one trait, one retained instance for overview/dash, bounds and hit-region invariants | 5, 6 |
 | [#16](https://github.com/GlitchSlayed/Strata-Shell/issues/16) | One bounds tree for paint, input hit-testing and accessibility (`Shell::control_at` over `semantic_surfaces`) | 2, 3, 7, 10 |
 | [#17](https://github.com/GlitchSlayed/Strata-Shell/issues/17) | Formal window presentation identity across capture, import, previews, damage and frame callbacks | 4, 6 |
+| [#18](https://github.com/GlitchSlayed/Strata-Shell/issues/18) | Icon resolution policy: Yaru → Adwaita → per-context default, one infallible resolver | 5, 6, 9 |
+| [#19](https://github.com/GlitchSlayed/Strata-Shell/issues/19) | Pinned upstream sync for bundled Yaru icons and the native OLED stylesheet | 5, 6, 9 |
 
 ---
 
@@ -218,6 +220,8 @@ The black slot is consistent with a failed icon lookup for the Console entry. Ot
 
 - #13 — paint the dock from resolved paint nodes with a fallback instead of a name lookup.
 - #15 — dash geometry and overview layout become one retained instance instead of being recomputed per caller.
+- #18 — icon resolution policy: Yaru → Adwaita → context default, so a missing icon can never paint an empty slot.
+- #19 — pinned upstream Yaru sync, so the bundled tree and native stylesheet are traceable to a known revision.
 
 ---
 
@@ -252,6 +256,8 @@ Both paths share the same rasterizer, so the difference is likely in the selecte
 - #13 — rasterize each dock icon once at physical scale into the existing sprite atlas and draw it as a quad, so dock and grid cannot sample differently.
 - #15 — a single retained dash layout shared by paint, input and semantics.
 - #17 — per-window/preview element identity, so the icon path used for a preview is the one that gets composed.
+- #18 — Yaru → Adwaita → default resolution, so both surfaces select the same themed asset.
+- #19 — pinned Yaru icon tree, so dock and grid sample the same known artwork.
 
 ---
 
@@ -347,6 +353,8 @@ The session log repeats `resvg::image: Images decoding was disabled by a build f
 - #13 — rasterize icons once at physical scale into the existing sprite atlas and draw them as quads, removing resampling of a logical-size raster.
 - #15 — shared icon metrics in the layout contract, so dock and grid agree on effective size.
 - #16 — icon bounds become semantic bounds, so paint and accessibility cannot diverge.
+- #18 — an infallible resolver with Adwaita and context-default stages, so incomplete SVGs or missing names fall back instead of rendering blank.
+- #19 — pinned Yaru assets and native stylesheet values, so rendering differences are reproducible against a known upstream revision.
 
 ---
 
@@ -439,4 +447,4 @@ Direction: keep GNOME-native default applications, but replace the external `swa
 
 ## Follow-up
 
-Each finding above is tracked as a separate GitHub issue on `GlitchSlayed/Strata-Shell` (#1–#12, listed under **Tracking issues**). Several findings share structural causes, so the enabling work is tracked separately under **Design work** (#13–#17). When a finding or design issue is fixed, link the fix back to this report and update the tables.
+Each finding above is tracked as a separate GitHub issue on `GlitchSlayed/Strata-Shell` (#1–#12, listed under **Tracking issues**). Several findings share structural causes, so the enabling work is tracked separately under **Design work** (#13–#19). When a finding or design issue is fixed, link the fix back to this report and update the tables.
