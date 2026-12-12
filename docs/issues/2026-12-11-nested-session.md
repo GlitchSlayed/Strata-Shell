@@ -17,7 +17,7 @@ Issues observed while running Strata Shell in a nested Wayland session on real h
 The nested session log also contains environment warnings that are recorded here so they are not confused with the findings below:
 
 - `resvg::image: Images decoding was disabled by a build feature`
-- `Cannot launch kgx` and `Cannot start swaylock` (the corresponding host programs are not installed)
+- `Cannot launch kgx` (optional application not installed) and `Cannot start swaylock` (external locker dependency; see finding 12)
 - Eyropper and Calendar keyring errors are host-environment noise
 
 ## Findings
@@ -25,7 +25,7 @@ The nested session log also contains environment warnings that are recorded here
 | # | Finding | Type |
 | --- | --- | --- |
 | 1 | Tiling snap / top popup is broken and inaccurate | bug |
-| 2 | Settings window cannot be clicked; dragging anywhere moves the window | bug |
+| 2 | All windows cannot be clicked; dragging anywhere moves the window | bug |
 | 3 | Windows cannot be resized from their borders | bug |
 | 4 | Overview → app-grid animation and other shell animations are not smooth | bug |
 | 5 | First overview dock entry is blacked out | bug |
@@ -35,12 +35,12 @@ The nested session log also contains environment warnings that are recorded here
 | 9 | Icon rendering is unclear and not crisp in general | bug |
 | 10 | Next overview open returns to the app grid instead of the overview | bug |
 | 11 | Search needs substantial work; add an optional Raycast-style runner | enhancement |
-| 12 | Shell depends on programs from other desktop environments | bug |
+| 12 | Session lock depends on swaylock instead of a built-in locker | bug |
 
 ### Tracking issues
 
 - #1 Tiling snap popup is broken and inaccurate — https://github.com/GlitchSlayed/Strata-Shell/issues/1
-- #2 Settings window cannot be clicked; dragging anywhere moves the window — https://github.com/GlitchSlayed/Strata-Shell/issues/2
+- #2 All windows cannot be clicked; dragging anywhere moves the window — https://github.com/GlitchSlayed/Strata-Shell/issues/2
 - #3 Windows cannot be resized from their borders — https://github.com/GlitchSlayed/Strata-Shell/issues/3
 - #4 Overview → app grid and other shell animations are not smooth — https://github.com/GlitchSlayed/Strata-Shell/issues/4
 - #5 First overview dock entry is blacked out — https://github.com/GlitchSlayed/Strata-Shell/issues/5
@@ -50,7 +50,7 @@ The nested session log also contains environment warnings that are recorded here
 - #9 Icon rendering is unclear and not crisp — https://github.com/GlitchSlayed/Strata-Shell/issues/9
 - #10 Opening the overview after leaving the app grid returns to the app grid — https://github.com/GlitchSlayed/Strata-Shell/issues/10
 - #11 Improve search and add an optional Raycast-style runner — https://github.com/GlitchSlayed/Strata-Shell/issues/11
-- #12 Remove dependencies on programs from other desktop environments — https://github.com/GlitchSlayed/Strata-Shell/issues/12
+- #12 Session lock depends on swaylock instead of a built-in locker — https://github.com/GlitchSlayed/Strata-Shell/issues/12
 
 ---
 
@@ -82,21 +82,21 @@ The report covers both the drag-to-top snap assistant and the panel tiling-layou
 
 ---
 
-### 2. Settings window cannot be clicked; dragging anywhere moves the window
+### 2. All windows cannot be clicked; dragging anywhere moves the window
 
 **Reproduction**
 
-1. Open Strata Settings from the overview dock.
-2. Click any control in the window.
+1. Open any application window (first noticed with Strata Settings).
+2. Click any control or content in the window.
 3. Press and drag anywhere inside the window body.
 
 **Expected**
 
-Clicks reach the Settings application and activate the control under the pointer. Only a titlebar/decoration drag moves the window.
+Clicks reach the focused application and activate the control under the pointer. Only a titlebar/decoration drag moves the window.
 
 **Actual**
 
-Nothing in Settings responds to clicks, and dragging anywhere in the window moves the whole window instead of interacting with the app.
+No window receives clicks, and dragging anywhere in a window moves the whole window instead of interacting with the app. This is not specific to Settings: it affects all client windows.
 
 **Code pointers**
 
@@ -106,7 +106,7 @@ Nothing in Settings responds to clicks, and dragging anywhere in the window move
 
 **Notes**
 
-This looks like a modifier-state problem rather than a Settings-specific problem: if the shell believes `<Super>` is still held (for example because the nested session opened the overview with Super and never saw the release), every plain left press is treated as a modified window move and is swallowed before it reaches the client. The same behaviour would affect any app, but Settings was the one tested most. Capturing `modifiers_state()` and `intercepted_keys` at the time of the click would confirm it.
+This looks like a modifier-state problem rather than an application-specific problem: if the shell believes `<Super>` is still held (for example because the nested session opened the overview with Super and never saw the release), every plain left press is treated as a modified window move and is swallowed before it reaches the client. Capturing `modifiers_state()` and `intercepted_keys` at the time of the click would confirm it.
 
 ---
 
@@ -360,41 +360,29 @@ This is a feature request, not a regression. The existing run dialog and applica
 
 ---
 
-### 12. Shell depends on programs from other desktop environments
+### 12. Session lock depends on swaylock instead of a built-in locker
 
 **Reproduction**
 
-1. Lock the session.
-2. Use the Terminal shortcut.
-3. Inspect the default dock entries and the run-dialog fallback.
+1. Lock the session (screensaver shortcut or session-lock path).
+2. Try it on a system where `swaylock` is not installed.
 
 **Expected**
 
-The shell is self-contained and does not require Sway, GNOME Console, Nautilus, GNOME Calendar, Weston Terminal, or similar programs from other desktops. The locker should be part of Strata Shell.
+Strata Shell provides its own locker. GNOME-native applications such as Nautilus, GNOME Console (`kgx`), and GNOME Calendar are acceptable default apps; the shell should not depend on non-GNOME desktop utilities.
 
 **Actual**
 
-The shell directly launches external desktop programs:
-
-- Session lock execs `swaylock`, and prints `Cannot start swaylock` when it is missing.
-- The Terminal action launches `kgx` (GNOME Console).
-- The run dialog falls back to `kgx`.
-- Default dock favorites include `kgx`, `nautilus`, and `gnome-calendar`.
-- `docs/DESKTOP-GUIDE.md` still references `weston-terminal`.
-
-On a system without those packages, lock and terminal actions fail.
+`start_locker` execs `swaylock`. Without it, locking fails and the log reports `Cannot start swaylock`. The shell is therefore dependent on an external Sway/Wayland utility instead of owning the lock experience.
 
 **Code pointers**
 
 - `src/session_lock.rs` — `start_locker` builds `Command::new("swaylock")` and reports `Cannot start swaylock`.
-- `src/input.rs` — `"terminal" => self.launch("kgx")`.
-- `src/run_dialog.rs` — `terminal_argv("kgx", "--", command)` fallback.
-- `src/dash.rs` — `favorites()` hard-codes GNOME applications and `strata-settings`.
-- `docs/DESKTOP-GUIDE.md` — terminal and default-app documentation.
+- `src/session_lock.rs` — the compositor already implements the `ext-session-lock` server side (`SessionLocker`, `LockedOutput`); the missing piece is a Strata-owned locker client.
 
 **Notes**
 
-This directly conflicts with the requirement to avoid dependencies on other desktop environments. A built-in locker and configurable/default terminal handling are the expected direction.
+Direction: keep GNOME-native default applications, but replace the external `swaylock` process with a built-in Strata locker. `docs/DESKTOP-GUIDE.md` still mentions `weston-terminal`; align that documentation with the GNOME-native policy separately.
 
 ---
 
