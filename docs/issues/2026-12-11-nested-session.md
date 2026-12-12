@@ -52,6 +52,18 @@ The nested session log also contains environment warnings that are recorded here
 - #11 Improve search and add an optional Raycast-style runner — https://github.com/GlitchSlayed/Strata-Shell/issues/11
 - #12 Session lock depends on swaylock instead of a built-in locker — https://github.com/GlitchSlayed/Strata-Shell/issues/12
 
+### Design work
+
+These findings share structural causes — geometry derived three times, no reusable motion primitives, and a single combined shell raster — so they are tracked separately as design work rather than fixed finding by finding.
+
+| # | Scope | Findings |
+| --- | --- | --- |
+| [#13](https://github.com/GlitchSlayed/Strata-Shell/issues/13) | Lightweight retained presentation tree for animated shell subtrees (dock, app grid, workspace thumbnails, popups), emitting `transitions::Layer`s | 4, 5, 6, 9 |
+| [#14](https://github.com/GlitchSlayed/Strata-Shell/issues/14) | Shared animation primitives: tween type, GNOME easing modes, duration table, sibling delay | 4 |
+| [#15](https://github.com/GlitchSlayed/Strata-Shell/issues/15) | Layout as a shared contract: one trait, one retained instance for overview/dash, bounds and hit-region invariants | 5, 6 |
+| [#16](https://github.com/GlitchSlayed/Strata-Shell/issues/16) | One bounds tree for paint, input hit-testing and accessibility (`Shell::control_at` over `semantic_surfaces`) | 2, 3, 7, 10 |
+| [#17](https://github.com/GlitchSlayed/Strata-Shell/issues/17) | Formal window presentation identity across capture, import, previews, damage and frame callbacks | 4, 6 |
+
 ---
 
 ### 1. Tiling snap / top popup is broken and inaccurate
@@ -108,6 +120,10 @@ No window receives clicks, and dragging anywhere in a window moves the whole win
 
 This looks like a modifier-state problem rather than an application-specific problem: if the shell believes `<Super>` is still held (for example because the nested session opened the overview with Super and never saw the release), every plain left press is treated as a modified window move and is swallowed before it reaches the client. Capturing `modifiers_state()` and `intercepted_keys` at the time of the click would confirm it.
 
+**Related design work**
+
+- #16 — unify paint, input and accessibility bounds so the shell/client boundary is one hit test rather than a modifier shortcut.
+
 ---
 
 ### 3. Windows cannot be resized from their borders
@@ -132,6 +148,10 @@ Border drags do nothing. Resizing only works through the shell window menu (**Re
 - `src/mouse_bindings.rs` — `edges()` is used only by `wm_pointer_action`, which is gated on `pointer_preferences.modified(mods)` and pointer buttons `0x110..=0x112`. A plain left press never reaches `ResizeSurfaceGrab`.
 - `src/grabs/resize_grab.rs` — actual resize grab implementation.
 - `src/handlers/xdg_shell.rs` — `resize_request` handles client-requested resizes; this path is separate from compositor-side border resizing.
+
+**Related design work**
+
+- #16 — one bounds tree for paint, pick and accessibility; edge hit-testing should agree with what is painted and what a11y reports.
 
 ---
 
@@ -161,6 +181,12 @@ The overview → app-grid transition is visibly janky. The whole grid layer slid
 
 This is a visual observation; it should be paired with frame-timing data (render thread trace or compositor frame timestamps) when the issue is picked up. The full-screen cross-fade design is likely the main reason it feels less smooth than GNOME.
 
+**Related design work**
+
+- #14 — shared tween type, named easing modes, one duration table and sibling delay. This is the prerequisite for matching GNOME's transitions.
+- #13 — retained presentation node so the app grid animates as a moving page instead of two full-screen texture blends.
+- #17 — window presentation identity; workspace motion and previews currently re-key windows at every stage.
+
 ---
 
 ### 5. First overview dock entry is blacked out
@@ -187,6 +213,11 @@ The first dock slot is black/empty. It is not clear which application it is supp
 **Notes**
 
 The black slot is consistent with a failed icon lookup for the Console entry. Other default dock entries (`org.gnome.Nautilus`, `org.gnome.Calendar`) use the same ID-as-icon-name pattern and may be affected on themes that do not ship those icons.
+
+**Related design work**
+
+- #13 — paint the dock from resolved paint nodes with a fallback instead of a name lookup.
+- #15 — dash geometry and overview layout become one retained instance instead of being recomputed per caller.
 
 ---
 
@@ -216,6 +247,12 @@ Dock icons look blurry/soft, while the same icons in the app grid are clear.
 
 Both paths share the same rasterizer, so the difference is likely in the selected source size / effective extent or in the overlay layer the dock is painted into (the dock is part of the overview chrome, which is also used as a blur source). It needs a side-by-side pixel comparison at 1x, 1.5x, and 2x output scales.
 
+**Related design work**
+
+- #13 — rasterize each dock icon once at physical scale into the existing sprite atlas and draw it as a quad, so dock and grid cannot sample differently.
+- #15 — a single retained dash layout shared by paint, input and semantics.
+- #17 — per-window/preview element identity, so the icon path used for a preview is the one that gets composed.
+
 ---
 
 ### 7. Overview search cannot type certain letters
@@ -243,6 +280,10 @@ Some letters are swallowed or trigger shell actions, so the query cannot be type
 **Notes**
 
 The most likely trigger is a latched modifier in the nested session: the shell sees `<Super>` as held after the overview was opened, so plain letters are treated as `<Super>` chords. This is also the most likely cause of finding 2.
+
+**Related design work**
+
+- #16 — the search entry, result rows and every other control resolve input through one semantic bounds tree, so focus and hit-testing cannot disagree with what is painted.
 
 ---
 
@@ -301,6 +342,12 @@ Icon rendering is generally soft/uneven, especially for application icons, and s
 
 The session log repeats `resvg::image: Images decoding was disabled by a build feature`. Any SVG icon that embeds a raster image will therefore lose that image, which can produce incomplete or blank icons. The `resvg` feature set used by the build should be checked. The `asset_scale = ceil(scale)` choice also means a 1.25x output requests 2x assets while painting at 1.25x, which can look soft if the resolver picks a nominal size that is too small.
 
+**Related design work**
+
+- #13 — rasterize icons once at physical scale into the existing sprite atlas and draw them as quads, removing resampling of a logical-size raster.
+- #15 — shared icon metrics in the layout contract, so dock and grid agree on effective size.
+- #16 — icon bounds become semantic bounds, so paint and accessibility cannot diverge.
+
 ---
 
 ### 10. Next overview open returns to the app grid instead of the overview
@@ -329,6 +376,10 @@ The app grid can reappear directly. The shell appears to retain the previous gri
 **Notes**
 
 The stale `grid_open` flag is the likely mechanism. Double-Super opening the app grid is also a GNOME divergence: in GNOME, the app grid is opened with Super+A, not by double-tapping Super.
+
+**Related design work**
+
+- #16 — one bounds tree drives paint, pick and accessibility; the page state that decides what is visible and what is clickable should be resolved once.
 
 ---
 
@@ -388,4 +439,4 @@ Direction: keep GNOME-native default applications, but replace the external `swa
 
 ## Follow-up
 
-Each finding above is tracked as a separate GitHub issue on `GlitchSlayed/Strata-Shell` (#1–#12, listed under **Tracking issues**). When a finding is fixed, link the fix back to this report and update the table.
+Each finding above is tracked as a separate GitHub issue on `GlitchSlayed/Strata-Shell` (#1–#12, listed under **Tracking issues**). Several findings share structural causes, so the enabling work is tracked separately under **Design work** (#13–#17). When a finding or design issue is fixed, link the fix back to this report and update the tables.
