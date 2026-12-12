@@ -237,7 +237,7 @@ fn from_desktop(info: gio::DesktopAppInfo) -> Option<Terminal> {
     let arguments = argv
         .iter()
         .skip(1)
-        .filter(|arg| !arg.starts_with('%'))
+        .filter(|arg| !arg.contains('%'))
         .cloned()
         .collect();
     let execution_argument = info
