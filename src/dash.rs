@@ -21,31 +21,35 @@ pub fn draw_running_dot(pixels: &mut crate::output_scale::Raster, size: (i32, i3
 }
 
 pub fn favorites() -> Vec<Item> {
-    [
-        (
-            "org.gnome.Console",
-            "org.gnome.Console",
-            "kgx",
-        ),
-        (
-            "org.gnome.Nautilus",
-            "org.gnome.Nautilus",
-            "nautilus",
-        ),
+    let mut items = Vec::with_capacity(4);
+    match crate::terminal::preferred() {
+        Some(terminal) => items.push(Item {
+            id: terminal.id,
+            icon: terminal.icon,
+            command: None,
+        }),
+        None => items.push(Item {
+            id: crate::terminal::FALLBACK_ID.into(),
+            icon: crate::terminal::FALLBACK_ICON.into(),
+            command: None,
+        }),
+    }
+    for (id, fallback, command) in [
+        ("org.gnome.Nautilus", "org.gnome.Nautilus", "nautilus"),
         ("org.gnome.Calendar", "org.gnome.Calendar", "gnome-calendar"),
         (
             "io.strata.Shell.Settings",
             "preferences-system-symbolic",
             "strata-settings",
         ),
-    ]
-    .into_iter()
-    .map(|(id, icon, c)| Item {
-        id: id.into(),
-        icon: icon.into(),
-        command: Some(c),
-    })
-    .collect()
+    ] {
+        items.push(Item {
+            id: id.into(),
+            icon: crate::terminal::desktop_icon(id).unwrap_or_else(|| fallback.into()),
+            command: Some(command),
+        });
+    }
+    items
 }
 pub fn app_id(w: &Window) -> String {
     w.toplevel()
@@ -110,30 +114,37 @@ impl Smallvil {
         }
         self.refresh_app_menu_windows(false);
         let defaults = favorites();
-        let mut items: Vec<_> = self
-            .pinned_ids()
-            .into_iter()
-            .map(|id| {
-                defaults
-                    .iter()
-                    .find(|i| i.id == id)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let icon = self
-                            .shell
-                            .applications
-                            .iter()
-                            .find(|a| a.id.strip_suffix(".desktop") == Some(&id))
-                            .map(|a| a.icon.clone())
-                            .unwrap_or_else(|| "application-x-executable-symbolic".into());
-                        Item {
-                            id,
-                            icon,
-                            command: None,
-                        }
-                    })
-            })
-            .collect();
+        let terminal = defaults.first().map(|item| item.id.clone());
+        let mut items: Vec<Item> = Vec::new();
+        for id in self.pinned_ids() {
+            let id = if id == crate::terminal::FALLBACK_ID {
+                terminal.clone().unwrap_or(id)
+            } else {
+                id
+            };
+            if items.iter().any(|item| item.id == id) {
+                continue;
+            }
+            let item = defaults
+                .iter()
+                .find(|item| item.id == id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let icon = self
+                        .shell
+                        .applications
+                        .iter()
+                        .find(|a| a.id.strip_suffix(".desktop") == Some(&id))
+                        .map(|a| a.icon.clone())
+                        .unwrap_or_else(|| "application-x-executable-symbolic".into());
+                    Item {
+                        id,
+                        icon,
+                        command: None,
+                    }
+                });
+            items.push(item);
+        }
         let windows = self
             .space
             .elements()
@@ -249,6 +260,13 @@ impl Smallvil {
         self.launch_app_default(item);
     }
     fn launch_app_default(&mut self, item: &Item) {
+        let terminal = crate::terminal::preferred();
+        if item.id == crate::terminal::FALLBACK_ID
+            || terminal.as_ref().is_some_and(|t| t.id == item.id)
+        {
+            self.launch_terminal();
+            return;
+        }
         if let Some(i) = self
             .shell
             .applications
@@ -259,5 +277,70 @@ impl Smallvil {
         } else if let Some(command) = item.command {
             self.launch(command);
         }
+    }
+
+    pub fn launch_terminal(&mut self) {
+        if let Some(terminal) = crate::terminal::preferred() {
+            let desktop = format!("{}.desktop", terminal.id);
+            if gio::DesktopAppInfo::new(&desktop).is_some() {
+                match self.launch_entry(&desktop, &terminal.name, None) {
+                    Ok(()) => return,
+                    Err(error) => {
+                        self.shell.launch_error =
+                            Some(format!("Could not launch {}: {error}", terminal.name));
+                        self.shell.invalidate_overlay();
+                        return;
+                    }
+                }
+            }
+            let argv = terminal.launch();
+            match self.spawn_program(&argv[0], &argv[1..], None) {
+                Ok(()) => {}
+                Err(error) => {
+                    self.shell.launch_error =
+                        Some(format!("Could not launch {}: {error}", terminal.name));
+                    self.shell.invalidate_overlay();
+                }
+            }
+            return;
+        }
+        self.install_terminal();
+    }
+
+    pub fn install_terminal(&mut self) {
+        if self.shell.terminal_install.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::terminal::install_fallback());
+        });
+        self.shell.terminal_install = Some(receiver);
+        self.shell.launch_error = Some("Installing GNOME Console…".into());
+        self.shell.invalidate_overlay();
+    }
+
+    pub fn poll_terminal_install(&mut self) {
+        let Some(receiver) = &self.shell.terminal_install else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("The package service disconnected.".into())
+            }
+        };
+        self.shell.terminal_install = None;
+        match result {
+            Ok(()) => {
+                self.shell.launch_error = Some("GNOME Console installed".into());
+                self.shell.refresh_app_catalog();
+                self.shell.dash_dirty = true;
+                self.refresh_dash();
+            }
+            Err(error) => self.shell.launch_error = Some(error),
+        }
+        self.shell.invalidate_overlay();
     }
 }

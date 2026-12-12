@@ -53,6 +53,20 @@ impl Icons {
                 .or_else(|| {
                     self.resolver
                         .lookup(name, "Adwaita", logical_extent, asset_scale)
+                })
+                .or_else(|| {
+                    fallback_icons(name).iter().find_map(|fallback| {
+                        self.resolver
+                            .lookup(fallback, theme, logical_extent, asset_scale)
+                            .or_else(|| {
+                                self.resolver.lookup(
+                                    fallback,
+                                    "Adwaita",
+                                    logical_extent,
+                                    asset_scale,
+                                )
+                            })
+                    })
                 })?;
             let mut rgba = if icon.extension().and_then(|s| s.to_str()) == Some("svg") {
                 let bytes = std::fs::read(icon).ok()?;
@@ -102,9 +116,42 @@ impl Icons {
     }
 }
 
+fn fallback_icons(name: &str) -> &'static [&'static str] {
+    if name.contains('/') {
+        // Explicit paths are deliberate: a missing file must not silently become a generic icon.
+        return &[];
+    }
+    if name.ends_with("-symbolic") {
+        &["application-x-executable-symbolic", "image-missing"]
+    } else if name.contains("terminal") || name == "kgx" || name == "org.gnome.Console" {
+        &["utilities-terminal", "application-x-executable", "image-missing"]
+    } else {
+        &["application-x-executable", "image-missing"]
+    }
+}
+
 #[cfg(test)]
 mod installed_theme_tests {
     use super::*;
+
+    #[test]
+    fn every_icon_name_has_a_generic_fallback() {
+        assert_eq!(fallback_icons("kgx")[0], "utilities-terminal");
+        assert_eq!(
+            fallback_icons("org.gnome.Console")[0],
+            "utilities-terminal"
+        );
+        assert_eq!(
+            fallback_icons("network-wireless-signal-good-symbolic")[0],
+            "application-x-executable-symbolic"
+        );
+        assert_eq!(
+            fallback_icons("com.mitchellh.ghostty")[0],
+            "application-x-executable"
+        );
+        assert!(fallback_icons("com.mitchellh.ghostty").contains(&"image-missing"));
+        assert!(fallback_icons("/nonexistent/strata-icon-test.svg").is_empty());
+    }
 
     // These use real theme metadata and assets. Distributions package both themes separately.
     fn check_panel_icons(theme: &str) {

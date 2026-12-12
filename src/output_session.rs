@@ -454,6 +454,7 @@ pub fn init_output(
                 state.shell.invalidate_overlay();
             }
             state.reconcile_workspaces();
+            state.poll_terminal_install();
             if state.shell.overview {
                 state.refresh_dash();
                 state.poll_app_menu_actions();

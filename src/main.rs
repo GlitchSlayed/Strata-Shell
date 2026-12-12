@@ -60,6 +60,7 @@ mod search_index;
 mod search_text;
 mod session_lock;
 mod shell;
+mod terminal;
 mod workspace_lifetime;
 mod theme;
 mod transitions;

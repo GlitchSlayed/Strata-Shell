@@ -172,7 +172,7 @@ pub fn remove(path: &Path, expected: &Package) -> Result<(), String> {
     }
     Ok(())
 }
-fn transaction(method: &str, args: glib::Variant, edit: bool) -> Result<Vec<String>, String> {
+pub(crate) fn transaction(method: &str, args: glib::Variant, edit: bool) -> Result<Vec<String>, String> {
     const BUS: &str = "org.freedesktop.PackageKit";
     const ROOT: &str = "/org/freedesktop/PackageKit";
     const TX: &str = "org.freedesktop.PackageKit.Transaction";

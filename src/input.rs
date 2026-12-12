@@ -455,7 +455,7 @@ impl Smallvil {
                     .system
                     .media_key(Action::Backlight(crate::backlight::Change::Step(action.ends_with("-up"))), crate::osd::Control::Brightness)
             }
-            "terminal" => self.launch("kgx"),
+            "terminal" => self.launch_terminal(),
             "settings" => self.launch("strata-settings"),
             "mute" | "volume-mute-quiet" => self.shell.system.media_key(Action::Mute, crate::osd::Control::Speakers),
             "mic-mute" => self.shell.system.media_key(Action::MicMute, crate::osd::Control::Microphone),

@@ -582,25 +582,13 @@ fn command_line_enabled() -> bool {
         .is_some_and(|settings| settings.boolean("disable-command-line"))
 }
 
-fn terminal_argv(exec: &str, exec_arg: &str, command: Vec<String>) -> Option<Vec<String>> {
-    let mut argv = shlex::split(exec)?;
-    if argv.first().is_none_or(String::is_empty) {
-        return None;
-    }
-    argv.extend(shlex::split(exec_arg)?);
-    argv.extend(command);
-    Some(argv)
+fn preferred_terminal(command: Vec<String>) -> Option<Vec<String>> {
+    crate::terminal::command(command)
 }
 
-fn preferred_terminal(command: Vec<String>) -> Option<Vec<String>> {
-    match desktop_settings("org.gnome.desktop.default-applications.terminal") {
-        Some(settings) => terminal_argv(
-            &settings.string("exec"),
-            &settings.string("exec-arg"),
-            command,
-        ),
-        None => terminal_argv("kgx", "--", command),
-    }
+#[cfg(test)]
+fn terminal_argv(exec: &str, exec_arg: &str, command: Vec<String>) -> Option<Vec<String>> {
+    crate::terminal::argv(exec, exec_arg, command)
 }
 
 fn existing_path(line: &str, home: &std::path::Path) -> Option<std::path::PathBuf> {
