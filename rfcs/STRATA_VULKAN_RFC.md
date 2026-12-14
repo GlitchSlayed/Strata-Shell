@@ -97,9 +97,8 @@ Use ash and a validated allocator (gpu-allocator or vk-mem). Smithay supplies co
 
 ### 5.1 Capability tiers
 
-- Primary: Vulkan 1.3 with dynamic rendering and synchronization2 enabled, plus required Linux external-memory and synchronization capabilities.
+- Primary: Vulkan 1.3 Minimum with dynamic rendering and synchronization2 enabled, plus required Linux external-memory and synchronization capabilities.
 - Enhanced: Vulkan 1.4 or extensions for optional improvements such as dynamic rendering local read, only where beneficial.
-- Optional Vulkan 1.2 path: equivalent extensions if maintenance and hardware coverage justify it.
 - GLES: independently selectable fallback; do not require Vulkan loader availability when building GLES-only.
 
 Probe actual features, queue families, external handle types, format/modifier combinations and driver limits. Version alone is insufficient. Log precise reasons for fallback. Select backend at startup; live device-loss recovery is a separate project.
