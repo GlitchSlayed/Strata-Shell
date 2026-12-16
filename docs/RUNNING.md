@@ -12,6 +12,20 @@ sudo apt-get install build-essential pkg-config libadwaita-1-dev libgtk-4-dev \
   libwayland-dev libxkbcommon-dev dbus-daemon
 ```
 
+## Fast local checks
+
+With stable Rust selected and the build dependencies installed, run:
+
+```sh
+./tools/check.sh
+```
+
+This uses a locked, incremental Cargo check for both `strata-shell` and `strata-settings`. It can run without a Wayland or D-Bus session. For a compositor-only check without the GTK4 and libadwaita development packages, run:
+
+```sh
+cargo check --locked --bin strata-shell
+```
+
 ## Nested Wayland session
 
 Use a Linux Wayland desktop with EGL/OpenGL ES and libxkbcommon installed (including `libxkbcommon-dev` for linking). The native renderer needs GBM development headers and libraries (`libgbm-dev` on Debian). Install the GLib/GIO development libraries for D-Bus integration (`libglib2.0-dev` on Debian) and Rust stable (edition 2024). Weston supplies the optional `weston-terminal` demo client.

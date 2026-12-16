@@ -17,9 +17,13 @@ Strata is a Rust 2024 Wayland stacking compositor built on the local Smithay for
 - Preserve idle behavior and damage tracking. Paint changes should invalidate the affected regions, including old bounds when content moves or disappears. Preserve full repair when buffer history is unavailable. For scheduling changes, check that independent outputs keep their own cadence and mirrored connectors finish before a shared buffer is reused.
 - Use the shared config parser and save paths. Preserve defaults for missing fields, legacy Aurora profile migration, atomic updates, and last-known-good behavior on invalid reloads. Settings edits should merge against their baseline through `Config::save_changes` so they preserve unrelated live edits. Use temporary XDG directories for smoke tests that write settings or session data.
 
+## Commit and push
+
+During early solo development, commit verified changes and push them directly to `origin/main`. Start from the latest upstream `main` and preserve any unrelated work.
+
 ## Build and verify
 
-Use stable Rust on Linux. [Building and running Strata](docs/RUNNING.md) lists native dependencies, including the GTK4 and libadwaita 1.4+ development packages for Settings. From the repository root, start with the check for the binary you changed. Run both for shared library changes.
+Use stable Rust on Linux. [Building and running Strata](docs/RUNNING.md) lists native dependencies, including the GTK4 and libadwaita 1.4+ development packages for Settings. Run [`./tools/check.sh`](tools/check.sh) from the repository root to check both binaries after shared library changes. For changes limited to one binary, use its focused check.
 
 ```sh
 cargo +stable check --locked --bin strata-shell
