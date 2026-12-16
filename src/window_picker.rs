@@ -1,4 +1,4 @@
-//! Current-workspace overview previews use each client's surface tree, including obscured windows.
+//! Overview previews use each client's surface tree, including obscured windows.
 use crate::Smallvil;
 use smithay::{
     backend::renderer::{
@@ -471,7 +471,8 @@ impl Smallvil {
             return;
         }
         let strip = crate::app_grid::PageIndicators::workspaces(size, self.shell.parked.len(), self.shell.workspace);
-        let Some(dest) = strip.drop_target(point.0, point.1) else { return; };
+        let Some(dest) = self.shell.workspace_peek_at(size, point)
+            .or_else(|| strip.drop_target(point.0, point.1)) else { return; };
         let from = self.shell.workspace;
         if from == dest || self.shell.sticky.contains(&drag.window) {
             return;
@@ -480,6 +481,57 @@ impl Smallvil {
     }
 }
 impl Tile {
+    /// Project the parked desktop onto the adjacent card without remapping
+    /// any Wayland surface. Keep a small inset inside the rounded cutout, and
+    /// never import a parked window whose tree misses the exposed strip.
+    pub(crate) fn workspace(
+        page: crate::shell_ui::overview::WorkspacePeek,
+        viewport: crate::window_outputs::OutputViewport<'_>,
+        state: &Smallvil,
+    ) -> Option<Self> {
+        let mut layers: Vec<_> = state
+            .space
+            .elements()
+            .rev()
+            .filter(|w| state.shell.sticky.contains(*w))
+            .filter_map(|w| state.space.element_location(w).map(|loc| (w.clone(), loc)))
+            .chain(state.shell.parked[page.index].iter().rev().cloned())
+            .filter(|(w, _)| w.alive())
+            .collect();
+        viewport.project_stack(state, &mut layers);
+        let size = viewport.geometry.size;
+        let (x, y, w, h) = page.bounds;
+        // The largest square inside a quarter-circle starts at (1 - 1/√2)r.
+        let radius = state
+            .shell
+            .theme
+            .window_picker
+            .workspace_radius
+            .clamp(0., w.min(h) as f32 * 0.5);
+        let inset = (radius * (1. - std::f32::consts::FRAC_1_SQRT_2)).ceil() as i32;
+        let rect = Rectangle::new(
+            (x + inset, y + inset).into(),
+            (w - 2 * inset, h - 2 * inset).into(),
+        );
+        let scale = (f64::from(rect.size.w) / f64::from(size.w))
+            .min(f64::from(rect.size.h) / f64::from(size.h));
+        layers.retain(|(window, loc)| {
+            let mut bbox = window.bbox_with_popups();
+            bbox.loc += *loc - window.geometry().loc;
+            bbox.overlaps(Rectangle::from_size(size))
+                && f64::from(rect.loc.x) + f64::from(bbox.loc.x) * scale < f64::from(size.w) + 1.
+                && f64::from(rect.loc.x) + f64::from(bbox.loc.x + bbox.size.w) * scale > -1.
+        });
+        Some(Self {
+            window: layers.first()?.0.clone(),
+            rect,
+            scale,
+            title: String::new(),
+            app_id: String::new(),
+            layers: layers.into(),
+        })
+    }
+
     pub fn thumbnail(window: &Window, mut bounds: Rectangle<i32, Physical>) -> Option<Self> {
         let size = window.geometry().size;
         if size.w <= 0 || size.h <= 0 {

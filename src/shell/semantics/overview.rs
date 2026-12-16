@@ -34,13 +34,33 @@ impl Shell {
                         app.id.trim_end_matches(".desktop") == item.id.trim_end_matches(".desktop")
                     })
                     .map_or(item.id.as_str(), |app| app.name.as_str());
-                Node::new(format!("app-{}", item.id), Role::Button, label, rect)
+                let mut app = Node::new(format!("app-{}", item.id), Role::Button, label, rect);
+                if self.app_running(&item.id) {
+                    let active = self.focused_dash_app.as_ref() == Some(&item.id);
+                    app.description =
+                        Some(if active { "Running, active" } else { "Running" }.into());
+                }
+                app
             };
             node.focused =
                 self.focus.panel == Some(PanelItem::Dash) && self.focus.dash == i as usize;
             dock.children.push(node);
         }
         surfaces.push(dock);
+        for page in self.workspace_peeks(size).into_iter().flatten() {
+            let mut card = Node::new(
+                format!("workspace-peek-{}", page.index),
+                Role::Button,
+                format!("Workspace {}", page.index + 1),
+                page.bounds,
+            );
+            if self.unobstructed_picker() {
+                card.activation = Some(crate::shell_ui::semantics::Activation::Workspace(
+                    page.index,
+                ));
+            }
+            surfaces.push(card);
+        }
         let uncovered = self.focus.panel.is_none()
             && self.focus.banner.is_none()
             && !self.quick_open
@@ -128,5 +148,45 @@ impl Shell {
             }
             surfaces.push(grid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_workspaces_are_clipped_actionable_and_hidden_during_search() {
+        let mut shell = Shell::default();
+        shell.parked.resize_with(3, Vec::new);
+        shell.overview = true;
+        shell.workspace = 1;
+        let size = (1280, 720);
+        let pages = |shell: &Shell| {
+            shell
+                .semantic_surfaces(size)
+                .into_iter()
+                .filter(|node| node.id.starts_with("workspace-peek-"))
+                .collect::<Vec<_>>()
+        };
+        let visible = pages(&shell);
+        assert_eq!(visible.len(), 2);
+        for node in visible {
+            let (x, y, w, h) = node.bounds;
+            assert!(x == 0 || x + w == size.0);
+            let center = (x + w / 2, y + h / 2);
+            let index = shell.workspace_peek_at(size, center).unwrap();
+            assert_eq!(node.name, format!("Workspace {}", index + 1));
+            assert_eq!(
+                node.activation,
+                Some(crate::shell_ui::semantics::Activation::Workspace(index))
+            );
+        }
+        assert_eq!(shell.workspace_peek_at(size, (-1, 300)), None);
+        shell.query = "files".into();
+        assert!(pages(&shell).is_empty());
+        shell.query.clear();
+        shell.grid_open = true;
+        assert!(pages(&shell).is_empty());
     }
 }

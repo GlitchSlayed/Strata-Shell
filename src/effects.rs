@@ -1101,9 +1101,16 @@ impl Blur {
             frame.draw_solid(rect, &[rect], [0., 0., 0., 0.32].into())?;
         }
         if shell.overview && shell.preview {
-            let logical=crate::shell::Shell::preview(shell.logical.0,shell.logical.1);
-            let preview = crate::output_scale::rect(logical,shell.scale);
-            if preview.2 > 0 && preview.3 > 0 {
+            let active = crate::shell::Shell::preview(shell.logical.0, shell.logical.1);
+            for logical in std::iter::once(active).chain(
+                shell
+                    .workspace_peeks
+                    .iter()
+                    .flatten()
+                    .map(|page| page.bounds),
+            ) {
+                let preview = crate::output_scale::rect(logical, shell.scale);
+                if preview.2 <= 0 || preview.3 <= 0 { continue; }
                 let paper = wallpapers.element( (preview.0,preview.1,logical.2,logical.3));
                 let dst = paper.geometry(shell.scale.into());
                 frame.override_default_tex_program(

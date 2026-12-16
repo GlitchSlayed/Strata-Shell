@@ -526,8 +526,8 @@ pub fn init_output(
                 && capture.is_none() && !state.capture.recording();
             let revision = cacheable.then(|| idle::DesktopRevision {
                     shell: state.shell.revision,
-                    // The picker can show a minimized client even when the workspace is empty.
-                    clients: if state.space.elements().len() == 0 && state.shell.tiles.is_empty() { 0 } else { state.client_scene_revision },
+                    // Picker tiles and side cards can display clients on an empty workspace.
+                    clients: if state.space.elements().len() == 0 && !state.shell.overview { 0 } else { state.client_scene_revision },
                     workspace: state.shell.workspace,
                     origin: viewport.geometry.loc,
                     mode: frame_mode,

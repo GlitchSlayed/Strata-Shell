@@ -683,6 +683,14 @@ impl Stage {
                         } else {
                             -1
                         };
+                        // Side cards can appear or disappear at the ends. Crossfade
+                        // only their row; the search entry, dock and panel stay put.
+                        for (left, width) in [(0, x), (x + w, size.w - x - w)] {
+                            if width > 0 && h > 0 {
+                                let edge = Rect::new((left, y).into(), (width, h).into());
+                                paint(&mut frame, old, edge, edge, 1. - p, None)?;
+                            }
+                        }
                         let distance = (p * w as f32).round() as i32;
                         for (texture, shift) in [
                             (old, -direction * distance),

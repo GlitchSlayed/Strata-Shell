@@ -100,6 +100,69 @@ fn draw(mut scene: Scene, expected: Rectangle<i32, Physical>, label: &str) -> Pr
     }
 }
 
+#[test]
+#[ignore = "requires a private Wayland desktop with an actual SHM client"]
+fn parked_client_peeks_only_in_the_exposed_part_of_the_controls_output() {
+    with_desktop(|state, [primary, secondary], sample| {
+        sample(state, None);
+        let window = state.space.elements().next().unwrap().clone();
+        // The generic fixture maps both monitors; the running output session
+        // explicitly designates one of them as the shell-controls display.
+        state.shell_output = Some(primary.clone());
+        state.shell.overview = true;
+        let size = (800, 600);
+        let page = state
+            .shell
+            .workspace_peeks(size)
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap();
+        let left = page.bounds.0 < 0;
+        let near = if left { 640 } else { 0 };
+        let far = if left { 0 } else { 640 };
+        state.set_window_position(&window, (near, 40).into());
+        state.move_window_to_workspace(&window, page.index);
+        state.refresh_picker(size);
+        assert!(state.space.element_location(&window).is_none());
+        assert!(
+            state.shell.tiles.is_empty(),
+            "side cards are not picker targets"
+        );
+        let (scene, _) = snapshot(state, &primary);
+        assert_eq!(scene.tiles.len(), 1);
+        assert_eq!(scene.tiles[0].window, window);
+        let (other, _) = snapshot(state, &secondary);
+        assert!(other.workspace_peeks == [None; 2] && other.tiles.is_empty());
+        // A parked client on the other side of the same desktop, or entirely
+        // on the secondary output, must not be imported for a hidden region.
+        for x in [far, -500] {
+            state.shell.parked[page.index][0].1 = (x, 40).into();
+            let (scene, _) = snapshot(state, &primary);
+            assert!(scene.tiles.is_empty());
+        }
+        state.shell_output = Some(secondary.clone());
+        let near_secondary = if left { -160 } else { -640 };
+        state.shell.parked[page.index][0].1 = (near_secondary, -80).into();
+        let (swapped, _) = snapshot(state, &secondary);
+        assert_eq!(
+            swapped.tiles.len(),
+            1,
+            "project from the negative output origin"
+        );
+        assert_eq!(swapped.scale, 1.25);
+        state.shell_output = Some(primary.clone());
+        state.shell.parked[page.index][0].1 = (near, 40).into();
+        state.switch_workspace(page.index);
+        assert_eq!(
+            state.space.element_location(&window),
+            Some((near, 40).into())
+        );
+        assert!(state.shell.parked[page.index].is_empty());
+        assert_eq!(state.shell.tiles.len(), 1);
+    });
+}
+
 fn wait_frames(state: &mut Smallvil, sample: &mut Sample<'_>, count: u32) -> Client {
     let end = Instant::now() + Duration::from_secs(2);
     loop {

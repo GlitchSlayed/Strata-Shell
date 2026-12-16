@@ -1342,6 +1342,14 @@ impl Smallvil {
                         }
                         return;
                     }
+                    if let Some(index) = self
+                        .shell
+                        .workspace_peek_at((size.w, size.h), (pos.x as i32, pos.y as i32))
+                    {
+                        self.switch_workspace(index);
+                        self.switcher_button = Some(button);
+                        return;
+                    }
                     if !self.shell.grid_open
                         && let Some(index) = crate::app_grid::PageIndicators::workspaces(
                             (size.w, size.h), self.shell.parked.len(), self.shell.workspace

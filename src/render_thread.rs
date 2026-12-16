@@ -57,6 +57,7 @@ pub struct Scene {
     pub fullscreen_backdrop: bool,
     pub neighbor_fullscreen_backdrop: bool,
     pub workspace: usize,
+    pub workspace_peeks: [Option<crate::shell_ui::overview::WorkspacePeek>; 2],
     pub tiles: Vec<crate::window_picker::Tile>,
     pub switcher_art: [Arc<[crate::shell_ui::sprites::Page]>; 2],
     pub switcher_tiles:Vec<crate::window_picker::Tile>,
@@ -201,7 +202,23 @@ impl Scene {
                 clients.capture(window, callbacks);
             }
         }
-        let tiles = if controls { s.tiles.clone() } else { Vec::new() };
+        let workspace_peeks = if overview {
+            s.workspace_peeks(size)
+        } else {
+            [None; 2]
+        };
+        let mut tiles = if controls {
+            s.tiles.clone()
+        } else {
+            Vec::new()
+        };
+        // Side cards stay out of picker selection and caption/close controls.
+        tiles.extend(
+            workspace_peeks
+                .into_iter()
+                .flatten()
+                .filter_map(|page| crate::window_picker::Tile::workspace(page, viewport, state)),
+        );
         for tile in tiles.iter().chain(&switcher_tiles) {
             for window in tile.windows() {
                 clients.capture(window, callbacks);
@@ -230,6 +247,7 @@ impl Scene {
                 .collect(),
             windows,
             workspace: s.workspace,
+            workspace_peeks,
             clients: Some(clients),
             neighbor,
             fullscreen_backdrop,

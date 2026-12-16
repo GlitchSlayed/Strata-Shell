@@ -79,6 +79,7 @@ pub struct Shell {
     pub dash: Vec<crate::dash::Item>,
     pub dash_dirty: bool,
     pub running_app_ids: Vec<String>,
+    pub focused_dash_app: Option<String>,
     pub last_super_tap: Option<u32>,
     pub focus: crate::system_focus::ShellFocus,
     pub capture_ui: Option<crate::capture::Selection>,
@@ -225,6 +226,7 @@ impl Shell {
             dash: crate::dash::favorites(),
             dash_dirty: true,
             running_app_ids: Vec::new(),
+            focused_dash_app: None,
             last_super_tap: None,
             focus: Default::default(),
             capture_ui: None,
@@ -1066,12 +1068,11 @@ impl Shell {
             );
             let (px, py, pw, ph) = layout.preview(width, height);
             if pw > 0 && ph > 0 && !self.grid_open && self.query.trim().is_empty() {
-                crate::theme::cutout(
-                    &mut pixels,
-                    size,
-                    (px, py, pw, ph),
-                    self.theme.window_picker.workspace_radius,
-                );
+                let radius = self.theme.window_picker.workspace_radius;
+                crate::theme::cutout(&mut pixels, size, (px, py, pw, ph), radius);
+                for page in self.workspace_peeks(size).into_iter().flatten() {
+                    crate::theme::cutout(&mut pixels, size, page.bounds, radius);
+                }
             }
             for (index, tile) in self.tiles.iter().enumerate() {
                 let r = tile.rect;
@@ -1241,9 +1242,15 @@ impl Shell {
                     item.map_or("view-app-grid-symbolic", |app| app.icon.as_str()),
                     icon_size as u16, system_theme.foreground,
                 );
-                if item.is_some_and(|app| self.app_running(&app.id)) {
-                    crate::dash::draw_running_dot(&mut pixels, size, center_x,
-                        center_y + icon_size / 2 + 3, system_theme.accent);
+                if let Some(app) = item.filter(|app| self.app_running(&app.id)) {
+                    let marker_y = (center_y + icon_size / 2 + 8).min(layout.dock.end - 3);
+                    crate::dash::draw_indicator(
+                        &mut pixels,
+                        size,
+                        (center_x, marker_y),
+                        slot,
+                        self.focused_dash_app.as_ref() == Some(&app.id),
+                    );
                 }
             }
         }
@@ -2852,6 +2859,32 @@ impl Shell {
             color,
         );
     }
+    pub fn workspace_peeks(
+        &self,
+        size: (i32, i32),
+    ) -> [Option<crate::shell_ui::overview::WorkspacePeek>; 2] {
+        if !self.overview || self.grid_open || !self.query.is_empty() {
+            return [None; 2];
+        }
+        crate::shell_ui::overview::OverviewLayout::new(size.1).peeks(
+            size,
+            self.workspace,
+            self.parked.len(),
+            crate::typography::right_to_left(),
+        )
+    }
+
+    pub fn workspace_peek_at(&self, size: (i32, i32), point: (i32, i32)) -> Option<usize> {
+        if !(0..size.0).contains(&point.0) || !(0..size.1).contains(&point.1) {
+            return None;
+        }
+        self.workspace_peeks(size)
+            .into_iter()
+            .flatten()
+            .find(|page| page.contains(point, self.theme.window_picker.workspace_radius))
+            .map(|page| page.index)
+    }
+
     pub fn preview(width: i32, height: i32) -> (i32, i32, i32, i32) {
         crate::shell_ui::overview::OverviewLayout::new(height).preview(width, height)
     }
@@ -3339,6 +3372,8 @@ impl crate::Smallvil {
         self.close_window_menu();
         self.shell.parked[self.shell.workspace] = windows;
         self.shell.workspace = target;
+        // Empty-to-empty switches still change the side cards and indicators.
+        self.shell.invalidate_overlay();
         for (window, point) in std::mem::take(&mut self.shell.parked[target]) {
             self.space.map_element(window, point, false);
         }
