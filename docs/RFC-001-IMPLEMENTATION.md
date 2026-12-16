@@ -1,0 +1,35 @@
+# RFC 001 implementation record
+
+Baseline commit 3e31538 on main. The [migration](../rfcs/STRATA_VULKAN_RFC.md) and [presentation addendum](../rfcs/STRATA_RFC_001A_PRESENTATION.md) govern this work. The checkout at this revision contains only addendum A. Check upstream for additional specifications before release.
+
+## ADR 001 — Separate dispatch admission from renderer and scanout ownership
+
+Keep one scheduling state per logical output. Dispatch owns client protocol state, shell layout and input. In output_session.rs each accepted worker request has a corresponding FIFO feedback record with a callback boundary and lock epoch. A completion consumes one record. A stale completion cannot acknowledge the new lock epoch. The existing FrameQueue admits one request and permits two after measured pressure for eight recovery samples. This controls dispatch depth only. Preserve the exclusive barrier for lock, capture and offline frames when extracting admission policy.
+
+Host currently couples nested winit and native connectors to EGL creation in presentation.rs. The render worker owns the GLES context, animation clock and buffer-age repair. Keep scene capture and logical output state above the backend boundary. Keep image layouts, per-image repair history and GPU completion below it. KMS page flips in kms/native/flip.rs cover the connector group. GPU completion alone cannot free a scanned-out buffer. Keep acquire readiness, snapshot retention, post-GPU retirement and replacing flips distinct when adding Vulkan. See [rendering ownership](RENDERING.md).
+
+Smithay is vendored at the baseline revision. Its backend_vulkan feature enables ash 0.38 and discovery. The current Strata dependency selects DRM, GBM, winit, Wayland frontend and desktop. The existing Graphics binding returns GLES targets. A successful device probe cannot establish composition support.
+
+## Ordered gates
+
+1. Rebuild the pinned revision, capture nested frame traces and gallery pixels in isolated profiles, record warm and cold variance and inventory native hardware separately.
+2. Extract admission, scene, resource and damage contracts around GLES. Compare identical traces and pixels before changing defaults. Keep a GLES-only build.
+3. Audit upstream implementations and licenses. Bring up ash device selection, allocator, transfers, deterministic offscreen pixels and nested presentation under validation. Verify teardown and explicit fallback reasons.
+4. Exercise SHM and DMA-BUF import, modifier negotiation, external fences, atomic KMS, lifecycle and release under churn. Compare clipping, transforms, fractional scales, cursor, occlusion, scanout and partial repair with GLES.
+5. Integrate per-output deadlines, buffering choices, VRR, feedback and bounded telemetry. Test independent clocks and mirrored retirement, then compare all three policies under pressure and idle.
+6. Migrate a retained shell slice, then remaining components, GPU materials, text, motion and effect graph. Verify local invalidation, accessibility, interruption, settling and filtered damage on both renderers.
+7. Run the RFC section 7 workloads and addendum section 12 matrix. Record measured A/B results, support boundaries, failure recovery and outstanding hardware gaps. Preserve the milestone ownership in addendum section 13.
+
+Each gate requires executed evidence. Device discovery on the development host reports RADV NAVI10 (RX 5700 XT) and llvmpipe, Mesa 26.2.8, API 1.4.354. Native testing requires a dedicated card or VKMS guest.
+
+## Initial nested trace
+
+On Fedora 45 with system Cargo 1.100, build with `cargo build --locked --release --bin strata-shell`. Set XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME and XDG_STATE_HOME to separate directories under a fresh temporary root and GSETTINGS_BACKEND to memory. Reuse this root for three runs of `STRATA_PROFILE_FRAMES="$run.csv" timeout 5 target/release/strata-shell --quick-settings` with distinct run names. The first run starts with empty application caches. The host supplied 60 Hz at scale 1, with 1,024,000 pixels in the initial repair. GLES reported radeonsi NAVI10.
+
+| Run | Submitted | Median render µs | p95 µs | p99 µs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 41 | 285 | 476 | 34923 |
+| 2 | 48 | 206 | 390 | 19744 |
+| 3 | 44 | 287 | 2777 | 99159 |
+
+These are submitted rows of render_us with nearest-rank tails. Each p99 is the sample maximum. The short startup trace includes initial painting and cannot establish a steady-state regression threshold or physical presentation latency.
