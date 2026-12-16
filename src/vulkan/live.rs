@@ -5,7 +5,7 @@ use super::{
     open_device, vk,
 };
 use crate::{
-    client_scene::ShmScene,
+    client_scene::SampledScene,
     output_damage::{DamageHistory, DamageSet, Region},
 };
 use smithay::{
@@ -50,7 +50,7 @@ enum Transfer {
 enum ClientDraw<'a> {
     Prime(&'a super::texture::Source, std::os::fd::OwnedFd),
     Shm(
-        &'a ShmScene,
+        &'a SampledScene,
         Option<(&'a super::texture::Source, std::os::fd::OwnedFd)>,
     ),
 }
@@ -61,7 +61,7 @@ struct ShmUpload {
 }
 
 impl ShmUpload {
-    fn matches(&self, scene: &ShmScene) -> bool {
+    fn matches(&self, scene: &SampledScene) -> bool {
         self.textures.len() == scene.layers.len()
             && self
                 .textures
@@ -93,7 +93,7 @@ struct Output {
     frames: Frames,
     source: Transfer,
     shm: Option<ShmUpload>,
-    shm_stamps: Vec<crate::client_scene::ShmStamp>,
+    layer_stamps: Vec<crate::client_scene::LayerStamp>,
     client_pixels: [i64; 2],
     client_upload: crate::shell_ui::raster_texture::Upload,
     views: Vec<vk::ImageView>,
@@ -362,7 +362,7 @@ impl Presentation {
             device: device.clone(),
             source,
             shm: None,
-            shm_stamps: Vec::new(),
+            layer_stamps: Vec::new(),
             client_pixels: [0; 2],
             client_upload: Default::default(),
             stage,
@@ -450,7 +450,7 @@ impl Presentation {
             // fullscreen upload ring on the desktop after the client exits.
             let output = self.output.as_mut().unwrap();
             output.shm = None;
-            output.shm_stamps.clear();
+            output.layer_stamps.clear();
             &full[..]
         } else {
             dirty
@@ -468,35 +468,8 @@ impl Presentation {
         }
     }
 
-    /// Only an opaque, unscaled, single-layer attachment with an explicit
-    /// acquire may bypass the GLES stage. Reject before touching WSI, so the
-    /// caller can still compose the complete captured desktop on GLES.
-    pub(crate) fn present_client(
-        &mut self,
-        client: &crate::kms::native::Candidate,
-        size: Size<i32, Physical>,
-    ) -> Result<bool, Error> {
-        if !self.sampled || self.expected.is_some() || self.size() != size {
-            return Ok(false);
-        }
-        let Some((attachment, layout)) = client.sampleable(size) else {
-            return Ok(false);
-        };
-        if self
-            .output
-            .as_ref()
-            .is_none_or(|o| o.recreate || o.size != size)
-        {
-            self.resize(size)?;
-        }
-        let Some((source, acquire)) = self.import_prime(attachment, layout)? else {
-            return Ok(false);
-        };
-        self.finish_client(ClientDraw::Prime(&source, acquire), size)
-    }
-
-    // Both the standalone and mixed paths must use the exact committed
-    // attachment's fence. Import failure leaves the fallback scene intact.
+    // Import only with the exact committed attachment's acquire fence.
+    // Import failure leaves the fallback scene intact.
     fn import_prime(
         &self,
         attachment: &smithay::backend::renderer::utils::Buffer,
@@ -542,18 +515,18 @@ impl Presentation {
         Ok(Some((source, acquire)))
     }
 
-    pub(crate) fn present_shm(
+    pub(crate) fn present_client(
         &mut self,
-        scene: &ShmScene,
+        scene: &SampledScene,
         size: Size<i32, Physical>,
     ) -> Result<bool, Error> {
-        if !self.sampled || self.expected.is_some() || self.size() != size {
+        if !self.sampled
+            || self.expected.is_some()
+            || self.size() != size
+            || scene.output_size != size
+        {
             return Ok(false);
         }
-        let limit = self.gpu.limits().max_image_dimension2_d;
-        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.raster.into()), limit) else {
-            return Ok(false);
-        };
         if self
             .output
             .as_ref()
@@ -562,14 +535,21 @@ impl Presentation {
             self.resize(size)?;
         }
         let source;
-        let prime = if let Some((attachment, layout)) = &scene.prime_root {
-            let Some((imported, fd)) = self.import_prime(attachment, layout)? else {
+        let prime = if let Some((root, layout)) = &scene.prime_root {
+            let Some((imported, fd)) = self.import_prime(&root.buffer, layout)? else {
                 return Ok(false);
             };
             source = imported;
+            if scene.layers.is_empty() {
+                return self.finish_client(ClientDraw::Prime(&source, fd), scene);
+            }
             Some((&source, fd))
         } else {
             None
+        };
+        let limit = self.gpu.limits().max_image_dimension2_d;
+        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.raster.into()), limit) else {
+            return Ok(false);
         };
         let output = self.output.as_mut().unwrap();
         if output
@@ -584,7 +564,7 @@ impl Presentation {
             if let Some(old) = output.shm.take() {
                 for texture in old.textures {
                     if let Some(previous) = texture.previous
-                        && let Some(stamp) = output.shm_stamps.get(previous)
+                        && let Some(stamp) = output.layer_stamps.get(previous)
                         && let Some(i) = scene
                             .layers
                             .iter()
@@ -643,23 +623,17 @@ impl Presentation {
                 Err(error) => return Err(error),
             }
         }
-        self.finish_client(ClientDraw::Shm(scene, prime), size)
+        self.finish_client(ClientDraw::Shm(scene, prime), scene)
     }
 
     fn finish_client(
         &mut self,
         client: ClientDraw<'_>,
-        size: Size<i32, Physical>,
+        scene: &SampledScene,
     ) -> Result<bool, Error> {
-        // Only compare successful presentations on this exact output. A
-        // resize, desktop frame or PRIME draw invalidates the SHM baseline.
-        let full = Region::from_size(size);
-        let (changed, next) = match &client {
-            ClientDraw::Prime(..) => (DamageSet::from(full), Vec::new()),
-            ClientDraw::Shm(scene, _) => {
-                scene.changes(&self.output.as_ref().unwrap().shm_stamps, full)
-            }
-        };
+        // Compare only successful presentations on this exact output.
+        let full = Region::from_size(scene.output_size);
+        let (changed, next) = scene.changes(&self.output.as_ref().unwrap().layer_stamps, full);
         let result = self.present_once(changed.as_slice(), Some(client));
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
@@ -672,12 +646,16 @@ impl Presentation {
             return Err(error);
         }
         let output = self.output.as_mut().unwrap();
-        if let Some(upload) = output.shm.as_mut() {
+        if scene.layers.is_empty() {
+            output.shm = None;
+        } else if let Some(upload) = output.shm.as_mut() {
+            // A PRIME root has a damage stamp, but no staged texture.
+            let offset = usize::from(scene.prime_root.is_some());
             for (i, texture) in upload.textures.iter_mut().enumerate() {
-                texture.previous = (i < next.len()).then_some(i);
+                texture.previous = Some(i + offset);
             }
         }
-        output.shm_stamps = next;
+        output.layer_stamps = next;
         if !self.client_active {
             eprintln!("Vulkan sampled fullscreen XRGB client without GLES composition");
             self.client_active = true;
@@ -707,7 +685,7 @@ impl Presentation {
                     if let Some(j) = upload.textures.iter().position(|texture| {
                         texture
                             .previous
-                            .and_then(|p| output.shm_stamps.get(p))
+                            .and_then(|p| output.layer_stamps.get(p))
                             .is_some_and(|stamp| stamp.same_pixels(layer))
                     }) && i != j
                     {
@@ -724,7 +702,7 @@ impl Presentation {
                 {
                     texture.sample = super::sampled_present::shm_sample(layer);
                     texture.upload = if let Some(stamp) =
-                        texture.previous.and_then(|i| output.shm_stamps.get(i))
+                        texture.previous.and_then(|i| output.layer_stamps.get(i))
                     {
                         stamp.upload_region(layer)
                     } else {

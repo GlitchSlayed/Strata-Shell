@@ -691,7 +691,7 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
 fn fullscreen_shm_captures_children_and_rotation_but_rejects_rescale_and_translucent_root() {
-    use crate::client_scene::ShmScene;
+    use crate::client_scene::SampledScene;
     use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
     use smithay::wayland::compositor::get_parent;
     use wayland_client::protocol::{wl_output, wl_subcompositor::WlSubcompositor};
@@ -710,11 +710,11 @@ fn fullscreen_shm_captures_children_and_rotation_but_rejects_rescale_and_translu
             let root = state.compositor_state.surfaces()
                 .find(|s| get_parent(s).is_none()).unwrap();
             let tree = SurfaceTreeSnapshot::capture(root);
-            let candidate = |pixels| ShmScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
+            let candidate = |pixels| SampledScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
             let layers = candidate((64, 64).into()).map_or(0, |scene| scene.layers.len());
             assert_eq!(layers, [1, 2, 1, 1, 0, 1, 0, 1, 0][step], "step {step}");
             assert!(candidate((63, 64).into()).is_none());
-            assert!(ShmScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25).is_none());
+            assert!(SampledScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25).is_none());
             step += 1;
         },
         |s| {
@@ -886,19 +886,33 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
             let scale = f64::from(extent) / 64.;
             let cand = Candidate::surface(root, (64, 64).into(), (extent, extent).into(), scale);
             #[cfg(feature = "vulkan")]
-            if let Some(candidate) = &cand {
+            let sampled = |pixels| {
+                use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
+                crate::client_scene::SampledScene::capture(
+                    root, &SurfaceTreeSnapshot::capture(root), (64, 64).into(), pixels, scale,
+                )
+            };
+            #[cfg(feature = "vulkan")]
+            if cand.is_some() {
                 let pixels = (extent, extent).into();
-                assert_eq!(candidate.sampleable(pixels).is_some(), route == Primary, "{name}");
-                assert!(candidate.sampleable((extent - 1, extent).into()).is_none());
+                let scene = sampled(pixels);
+                assert_eq!(scene.is_some(), route == Primary, "{name}");
+                if let Some(scene) = scene {
+                    assert_eq!(scene.output_size, pixels);
+                    assert!(scene.prime_root.is_some() && scene.layers.is_empty());
+                }
             }
             if mapped == 1 && extent == 80 {
                 for mode in [(79, 79), (79, 80), (80, 79)] {
                     let clipped = Candidate::surface(root, (64, 64).into(), mode.into(), scale);
                     assert_eq!(clipped.is_some(), route == Primary, "{name}, mode {mode:?}");
                     #[cfg(feature = "vulkan")]
-                    if let Some(candidate) = clipped {
-                        assert!(candidate.sampleable(mode.into()).is_some());
-                        assert!(candidate.sampleable((80, 80).into()).is_none());
+                    if clipped.is_some() {
+                        let scene = sampled(mode.into()).expect("clipped PRIME root");
+                        assert_eq!(scene.output_size, mode.into());
+                        assert_ne!(scene.output_size, (80, 80).into());
+                    } else {
+                        assert!(sampled(mode.into()).is_none());
                     }
                 }
                 assert!(

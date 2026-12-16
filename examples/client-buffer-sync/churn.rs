@@ -9,6 +9,7 @@ use smithay::backend::{
     drm::{DrmNode, NodeType},
 };
 use std::os::fd::AsRawFd;
+use wayland_client::Proxy as _;
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1 as fractional,
     viewporter::client::wp_viewporter,
@@ -88,6 +89,10 @@ pub(super) fn run(
     }
     let gbm = GbmDevice::new(card.0.try_clone()?)?;
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
+    let partial = std::env::var("STRATA_TEST_PRIME_DAMAGE").as_deref() == Ok("1");
+    if partial && (w < 1280 || h < 800 || s.surface.version() < 4) {
+        return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
+    }
     let vary_modifiers = std::env::var("STRATA_TEST_MODIFIERS").as_deref() == Ok("1");
     let mut layouts = vec![Modifier::Linear];
     if vary_modifiers {
@@ -132,13 +137,13 @@ pub(super) fn run(
     for point in 1..=36u32 {
         // Same logical window, alternating groups of GPU frames and viewport
         // scaling. Every frame owns a fresh allocation and release point.
-        let (width, height) = if point % 3 == 0 {
+        let (width, height) = if !partial && point % 3 == 0 {
             (w / 2, h / 2)
         } else {
             (w, h)
         };
-        // Three consecutive frames exercise each layout: two direct, then
-        // a genuinely scaled fallback. Never substitute a driver-chosen layout.
+        // Each layout gets three fresh allocations. Only the ordinary test
+        // scales the third one; partial damage needs uninterrupted history.
         let modifier = layouts[((point - 1) / 3) as usize % layouts.len()];
         let bo = gbm.create_buffer_object_with_modifiers::<()>(
             width,
@@ -149,7 +154,17 @@ pub(super) fn run(
         let mut input = GbmBuffer::from_bo(bo, false);
         input.map_mut(0, 0, width, height, |map| {
             let pitch = map.stride() as usize;
-            if point % 3 != 0 {
+            if partial {
+                // The new allocation has the same background, but the patch
+                // in the last visible row and column changes on every commit.
+                scanout::paint(map.buffer_mut(), pitch, (width, height), 0);
+                let pixel = [point as u8, 127, 241 - point as u8, 255];
+                for row in map.buffer_mut().chunks_exact_mut(pitch).skip(771).take(29) {
+                    for px in row[1243 * 4..1280 * 4].chunks_exact_mut(4) {
+                        px.copy_from_slice(&pixel);
+                    }
+                }
+            } else if point % 3 != 0 {
                 // An erroneously stretched last row/column cannot hide in a
                 // solid image. Vary the red channel between successive frames.
                 scanout::paint(map.buffer_mut(), pitch, (width, height), (point % 7) as u8);
@@ -231,8 +246,15 @@ pub(super) fn run(
         }
         binding.set_acquire_point(&acquire, 0, point);
         binding.set_release_point(&release, 0, point);
-        s.surface.damage(0, 0, logical.0 as i32, logical.1 as i32);
-        s.attach(&wire);
+        if partial && point > 1 {
+            s.surface.attach(Some(&wire), 0, 0);
+            s.surface.damage_buffer(1243, 771, 37, 29);
+            s.surface.frame(&q, ());
+            s.surface.commit();
+        } else {
+            s.surface.damage(0, 0, logical.0 as i32, logical.1 as i32);
+            s.attach(&wire);
+        }
         s.queue.roundtrip(&mut s.state)?;
         if s.state.frames != point as usize - 1 || card.point(reader)? >= u64::from(point) {
             return Err("Unsignaled attachment advanced".into());

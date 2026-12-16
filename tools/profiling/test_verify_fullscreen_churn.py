@@ -1,6 +1,8 @@
 import unittest
 
-from verify_fullscreen_churn import check_descriptors, expected_pixels, geometry, mixed_pixels, rotated_pixels
+from verify_fullscreen_churn import (
+    check_descriptors, check_partial, expected_pixels, geometry, mixed_pixels, rotated_pixels,
+)
 
 
 class FullscreenChurn(unittest.TestCase):
@@ -18,6 +20,20 @@ class FullscreenChurn(unittest.TestCase):
         self.assertEqual(clipped.getpixel((111, 88)), (16, 64, 128))
         self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
         self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
+
+    def test_only_bottom_right_prime_patch_changes(self):
+        from PIL import ImageChops
+        delta = ImageChops.difference(expected_pixels(2, True), expected_pixels(3, True))
+        self.assertEqual(delta.getbbox(), (1243, 771, 1280, 800))
+        self.assertEqual(mixed_pixels(3, 210, True).getpixel((1279, 799)), (238, 127, 3))
+        row = {"damage_pixels": "1073", "repair_pixels": "1073"}
+        self.assertTrue(check_partial(row, False))
+        row["repair_pixels"] = "1024000"
+        self.assertFalse(check_partial(row, False))
+        for changed in (0, 1072, 1074, 1024000):
+            row["damage_pixels"] = str(changed)
+            with self.assertRaisesRegex(ValueError, "PRIME damage"):
+                check_partial(row, False)
 
     def test_fractional_raster_preserves_rounding_overhang(self):
         self.assertEqual(geometry(120), ((1280, 800), (1280, 800)))

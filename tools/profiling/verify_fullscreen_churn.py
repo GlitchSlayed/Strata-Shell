@@ -29,14 +29,18 @@ def pattern(stage, size=(1280, 800)):
     return Image.merge("RGB", (red, green, blue))
 
 
-def expected_pixels(point):
+def expected_pixels(point, partial=False):
+    if partial:
+        image = pattern(0)
+        image.paste((241 - point, 127, point), (1243, 771, 1280, 800))
+        return image
     if point % 3 == 0:
         return Image.new("RGB", (1280, 800), (241 - point, 127, point))
     return pattern(point % 7)
 
 
-def mixed_pixels(point, units):
-    expected = expected_pixels(point)
+def mixed_pixels(point, units, partial=False):
+    expected = expected_pixels(point, partial)
     size = (64 * units // 120, 48 * units // 120)
     blue = Image.new("RGB", size, (16, 64, 128))
     red = Image.new("RGBA", size, (255, 0, 0, 128))
@@ -100,7 +104,20 @@ def geometry(units):
     return logical, raster
 
 
+def check_partial(row, mixed):
+    changed = int(row["damage_pixels"])
+    repaired = int(row["repair_pixels"])
+    patch = 37 * 29
+    # At most two 128×96 children at 200%, including old and new footprints.
+    limit = patch + (4 * 128 * 128 if mixed else 0)
+    if not patch <= changed <= limit or not changed <= repaired <= 1280 * 800:
+        raise ValueError(f"Unexpected PRIME damage: {changed} changed, {repaired} repaired")
+    return repaired < 1280 * 800
+
+
 def run(args, disconnect):
+    partial = os.environ.get("STRATA_TEST_PRIME_DAMAGE") == "1"
+    repairs = 0
     counts = []
     sampled = 0
     mixed = os.environ.get("STRATA_TEST_MIXED") == "1"
@@ -117,17 +134,20 @@ def run(args, disconnect):
             if actual != expected:
                 raise ValueError(f"Expected {expected}, got {actual}")
             for point in range(1, 37):
-                divisor = 2 if point % 3 == 0 else 1
+                divisor = 2 if not partial and point % 3 == 0 else 1
                 source = tuple(v // divisor for v in raster)
                 scaled = divisor == 2
                 size = " ".join(map(str, source))
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                pixels(args.capture, point, mixed_pixels(point, args.units) if mixed else expected_pixels(point))
+                expected = mixed_pixels(point, args.units, partial) if mixed else expected_pixels(point, partial)
+                pixels(args.capture, point, expected)
                 submissions = read_submitted(args.trace)
                 routes = [row["view"] for row in submissions]
                 direct = routes[-1] == route if routes else False
+                if partial and direct and point > 1:
+                    repairs += check_partial(submissions[-1], mixed)
                 if direct and mixed:
                     calls = int(submissions[-1]["client_shm_uploads"])
                     volume = int(submissions[-1]["client_shm_upload_bytes"])
@@ -149,6 +169,10 @@ def run(args, disconnect):
                 p.stdin.write("\n")
                 p.stdin.flush()
             else:
+                if partial:
+                    if not repairs:
+                        raise ValueError("No partial PRIME swapchain repairs")
+                    print(f"Partial PRIME repairs: {repairs} of 35 updates")
                 for index in range(4):
                     width, height = raster if index % 2 == 0 else raster[::-1]
                     line = p.stdout.readline().strip()

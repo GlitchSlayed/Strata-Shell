@@ -300,7 +300,7 @@ pub struct OutputView {
 pub struct Desktop {
     pub direct: Option<crate::kms::native::Candidate>,
     #[cfg(feature = "vulkan")]
-    pub sampled_shm: Option<crate::client_scene::ShmScene>,
+    pub sampled_client: Option<crate::client_scene::SampledScene>,
     pub scene: Scene,
     pub buffer: Option<MemoryRenderBuffer>,
     pub transitions: Option<Transitions>,
@@ -685,18 +685,15 @@ impl Render {
         if let crate::presentation::Graphics::Vulkan(vulkan) = &mut self.backend
             && scene.osd.is_none() && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
-            && let Some(route) = (match (&desktop.direct, &desktop.sampled_shm) {
-                (Some(client), _) if vulkan.present_client(client, size)? => Some("vulkan-fullscreen-client"),
-                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some(if shm.prime_root.is_some() {
-                    "vulkan-fullscreen-mixed"
-                } else if shm.layers.len() == 1 {
-                    "vulkan-fullscreen-shm"
-                } else {
-                    "vulkan-fullscreen-shm-tree"
-                }),
-                _ => None,
-            })
+            && let Some(client) = &desktop.sampled_client
+            && vulkan.present_client(client, size)?
         {
+            let route = match (client.prime_root.is_some(), client.layers.len()) {
+                (true, 0) => "vulkan-fullscreen-client",
+                (true, _) => "vulkan-fullscreen-mixed",
+                (false, 1) => "vulkan-fullscreen-shm",
+                (false, _) => "vulkan-fullscreen-shm-tree",
+            };
             let client_pixels = vulkan.client_pixels();
             let uploads = crate::profiling::FrameUploads {
                 client_shm: vulkan.client_upload(),

@@ -1,4 +1,4 @@
-//! Texture eligibility, damage and upload lifetime for a captured SHM tree.
+//! Eligibility, damage and upload lifetime for a captured fullscreen tree.
 //! Only metadata from successful presentations survives on the output worker.
 use super::{ClientScene, Coverage, SurfaceTreeSnapshot, Window, physical_bounds};
 use smithay::backend::allocator::{Buffer as _, Fourcc, Modifier, dmabuf::Dmabuf};
@@ -12,7 +12,7 @@ use smithay::{
     wayland::shm::with_buffer_contents,
 };
 
-pub(crate) struct ShmLayer {
+pub(crate) struct SampledLayer {
     pub buffer: Buffer,
     pub surface: Id,
     pub damage: DamageSnapshot<i32, BufferCoords>,
@@ -27,7 +27,7 @@ pub(crate) struct ShmLayer {
 /// A presented layer's footprint and timeline, without an attachment or SHM
 /// pointer. Holding this across frames must not postpone wl_buffer.release.
 #[derive(Clone)]
-pub(crate) struct ShmStamp {
+pub(crate) struct LayerStamp {
     surface: Id,
     attachment: Id,
     commit: CommitCounter,
@@ -39,11 +39,11 @@ pub(crate) struct ShmStamp {
     bounds: Rectangle<i32, Physical>,
 }
 
-impl ShmStamp {
+impl LayerStamp {
     /// Changing only the destination, viewport, orientation or opacity does
     /// not alter texels. An attachment identity alone is insufficient because
     /// a client may damage and recommit the same SHM buffer.
-    pub(crate) fn same_pixels(&self, layer: &ShmLayer) -> bool {
+    pub(crate) fn same_pixels(&self, layer: &SampledLayer) -> bool {
         self.surface == layer.surface
             && self.attachment == Id::from_wayland_resource(&*layer.buffer)
             && self.commit == layer.damage.current_commit()
@@ -54,7 +54,10 @@ impl ShmStamp {
     /// Preserve unchanged raster texels, including areas not currently
     /// selected by the viewport. Destination damage and raw image damage
     /// occupy different coordinate spaces and must not be interchanged.
-    pub(crate) fn upload_region(&self, layer: &ShmLayer) -> Option<Rectangle<i32, BufferCoords>> {
+    pub(crate) fn upload_region(
+        &self,
+        layer: &SampledLayer,
+    ) -> Option<Rectangle<i32, BufferCoords>> {
         if self.same_pixels(layer) {
             return None;
         }
@@ -84,16 +87,17 @@ impl ShmStamp {
 
 mod damage;
 
-/// A bounded SHM stack in paint order. With a PRIME root all SHM layers
-/// are overlays. Otherwise the first SHM layer is itself the opaque root.
+/// An optional PRIME root followed by the SHM stack in paint order.
+/// Without PRIME, the first SHM layer is the opaque root.
 /// The original scene remains intact in case the worker must fall back.
-pub(crate) struct ShmScene {
-    pub prime_root: Option<(Buffer, Dmabuf)>,
-    pub layers: Vec<ShmLayer>,
+pub(crate) struct SampledScene {
+    pub output_size: Size<i32, Physical>,
+    pub prime_root: Option<(SampledLayer, Dmabuf)>,
+    pub layers: Vec<SampledLayer>,
 }
 
 /// Full device- and plane-specific checks remain on the rendering worker.
-pub(crate) fn sampleable_layout(layout: &Dmabuf) -> bool {
+fn sampleable_layout(layout: &Dmabuf) -> bool {
     layout.flags().is_empty()
         && layout.format().code == Fourcc::Xrgb8888
         && layout.format().modifier != Modifier::Invalid
@@ -102,19 +106,19 @@ pub(crate) fn sampleable_layout(layout: &Dmabuf) -> bool {
 }
 
 impl ClientScene {
-    pub(crate) fn fullscreen_shm(
+    pub(crate) fn fullscreen_sampled(
         &self,
         window: &Window,
         location: Point<i32, Logical>,
         logical: Size<i32, Logical>,
         pixels: Size<i32, Physical>,
         scale: f64,
-    ) -> Option<ShmScene> {
+    ) -> Option<SampledScene> {
         let content = self.0.get(window)?;
         if location != content.geometry_origin || !content.popups.is_empty() {
             return None;
         }
-        ShmScene::capture(
+        SampledScene::capture(
             window.toplevel()?.wl_surface(),
             &content.root,
             logical,
@@ -124,7 +128,7 @@ impl ClientScene {
     }
 }
 
-impl ShmScene {
+impl SampledScene {
     pub(crate) fn capture(
         root: &WlSurface,
         tree: &SurfaceTreeSnapshot,
@@ -172,37 +176,34 @@ impl ShmScene {
             {
                 return None;
             }
-            if primary && let Ok(layout) = smithay::wayland::dmabuf::get_dmabuf(view.buffer) {
-                // Keep plain PRIME frames on the direct candidate path. An
-                // external root currently uses an untransformed full image.
-                if layers.is_empty()
-                    || !sampleable_layout(layout)
+            let prime = primary
+                .then(|| smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok())
+                .flatten();
+            let opaque = if let Some(layout) = prime {
+                if !sampleable_layout(layout)
                     || view.transform != Transform::Normal
                     || source != Rectangle::from_size(view.dimensions)
                     || layout.size() != view.dimensions
                 {
                     return None;
                 }
-                layers.reverse();
-                return Some(Self {
-                    prime_root: Some((view.buffer.clone(), layout.clone())),
-                    layers,
-                });
-            }
-            let opaque = with_buffer_contents(view.buffer, |_, _, info| {
-                let xrgb = info.format == Format::Xrgb8888;
-                ((xrgb || (!primary && info.format == Format::Argb8888))
-                    && (info.width, info.height) == view.dimensions.into())
-                .then_some(xrgb)
-            })
-            .ok()??;
+                true
+            } else {
+                with_buffer_contents(view.buffer, |_, _, info| {
+                    let xrgb = info.format == Format::Xrgb8888;
+                    ((xrgb || (!primary && info.format == Format::Argb8888))
+                        && (info.width, info.height) == view.dimensions.into())
+                    .then_some(xrgb)
+                })
+                .ok()??
+            };
             // Only an unattenuated XRGB layer proves coverage. Unknown or
             // translucent regions, even a one-pixel gap, preserve the layer
             // below. Always retain the opaque root as the replacement pass.
             if !primary && opaque && view.opacity == 1.0 {
                 coverage.add(bounds);
             }
-            layers.push(ShmLayer {
+            let layer = SampledLayer {
                 buffer: view.buffer.clone(),
                 surface: Id::from_wayland_resource(surface),
                 damage: view.damage.clone(),
@@ -212,11 +213,21 @@ impl ShmScene {
                 transform: view.transform,
                 opacity: view.opacity,
                 bounds,
-            });
+            };
+            if let Some(layout) = prime {
+                layers.reverse();
+                return Some(Self {
+                    output_size: pixels,
+                    prime_root: Some((layer, layout.clone())),
+                    layers,
+                });
+            }
+            layers.push(layer);
             if primary {
                 // The opaque root completely occludes all lower siblings.
                 layers.reverse();
                 return Some(Self {
+                    output_size: pixels,
                     prime_root: None,
                     layers,
                 });

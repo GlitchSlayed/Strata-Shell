@@ -1,11 +1,11 @@
 //! Project changes against both visible stacks. A child's draw index is not
 //! its identity: a hidden sibling can enter or leave the list at any time.
-use super::{Id, ShmLayer, ShmScene, ShmStamp};
+use super::{Id, LayerStamp, SampledLayer, SampledScene};
 use crate::output_damage::{DamageSet, Region};
 use smithay::backend::renderer::element::surface::aligned_damage;
 
-impl From<&ShmLayer> for ShmStamp {
-    fn from(layer: &ShmLayer) -> Self {
+impl From<&SampledLayer> for LayerStamp {
+    fn from(layer: &SampledLayer) -> Self {
         Self {
             surface: layer.surface.clone(),
             attachment: Id::from_wayland_resource(&*layer.buffer),
@@ -27,7 +27,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn mark(&mut self, stack: &[ShmStamp], index: usize, rect: Region, output: Region) {
+    fn mark(&mut self, stack: &[LayerStamp], index: usize, rect: Region, output: Region) {
         let Some(clip) = rect.intersection(output) else {
             return;
         };
@@ -49,7 +49,7 @@ impl Projection {
         }
     }
 
-    fn remap(old: &[ShmStamp], new: &[ShmStamp], output: Region) -> Self {
+    fn remap(old: &[LayerStamp], new: &[LayerStamp], output: Region) -> Self {
         let mut result = Self::default();
         // Both stacks are bounded by the upload layer cap. No retained
         // surface or lookup map is needed to match identities across frames.
@@ -77,19 +77,25 @@ impl Projection {
     }
 }
 
-impl ShmScene {
+impl SampledScene {
     pub(crate) fn changes(
         &self,
-        previous: &[ShmStamp],
+        previous: &[LayerStamp],
         output: Region,
-    ) -> (DamageSet, Vec<ShmStamp>) {
-        let next: Vec<_> = self.layers.iter().map(ShmStamp::from).collect();
-        // PRIME contents can change independently of all overlay stamps.
-        if self.prime_root.is_some() || previous.is_empty() {
+    ) -> (DamageSet, Vec<LayerStamp>) {
+        // PRIME and SHM share the same surface damage contract. Only the
+        // upload cache below the compositor needs to distinguish their storage.
+        let layers = self
+            .prime_root
+            .iter()
+            .map(|(root, _)| root)
+            .chain(&self.layers);
+        let next: Vec<_> = layers.clone().map(LayerStamp::from).collect();
+        if previous.is_empty() {
             return (output.into(), next);
         }
         let mut result = Projection::remap(previous, &next, output);
-        for (index, (layer, stamp)) in self.layers.iter().zip(&next).enumerate() {
+        for (index, (layer, stamp)) in layers.zip(&next).enumerate() {
             // Inserted or moved footprints were already handled above.
             let Some(old) = previous.iter().find(|old| stamp.same_mapping(old)) else {
                 continue;
@@ -119,8 +125,8 @@ mod tests {
     use super::*;
     use smithay::utils::{Physical, Point, Rectangle, Transform};
 
-    fn stamp(x: i32, y: i32, w: i32, h: i32) -> ShmStamp {
-        ShmStamp {
+    fn stamp(x: i32, y: i32, w: i32, h: i32) -> LayerStamp {
+        LayerStamp {
             surface: Id::new(),
             attachment: Id::new(),
             commit: Default::default(),
@@ -152,7 +158,7 @@ mod tests {
     /// A software visibility signature: enumerate the exact contributors at
     /// a pixel, front-to-back, until the first fully opaque texel.
     fn signature(
-        stack: &[ShmStamp],
+        stack: &[LayerStamp],
         pixel: Point<i32, Physical>,
     ) -> Vec<(Id, i32, i32, bool, f32)> {
         let mut result = Vec::new();

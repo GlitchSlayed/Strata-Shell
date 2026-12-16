@@ -68,7 +68,7 @@ pub(super) struct LayerTexture {
 /// Map destination edges to the underlying raster, not to the cropped
 /// viewport. A rotation is inverted for texture lookup; a reflection is its
 /// own inverse. Keep negative origins intact so clipping preserves UV phase.
-pub(super) fn shm_sample(layer: &crate::client_scene::ShmLayer) -> Sample {
+pub(super) fn shm_sample(layer: &crate::client_scene::SampledLayer) -> Sample {
     use smithay::utils::{Buffer, Point};
     let mapping = if layer.transform.flipped() {
         layer.transform

@@ -562,17 +562,17 @@ pub fn init_output(
             {
                 scene.windows.first()
             } else { None };
-            let direct = eligible.and_then(|(win, loc)| {
+            let direct = eligible.filter(|_| allow_scanout).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
-            let sampled_shm = eligible.filter(|_| allow_sample && direct.is_none()).and_then(|(win, loc)| {
-                scene.clients.as_ref()?.fullscreen_shm(win, *loc, logical, size, scale)
+            let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
+                scene.clients.as_ref()?.fullscreen_sampled(win, *loc, logical, size, scale)
             });
             Content::Desktop(Box::new(Desktop {
                 direct,
                 #[cfg(feature = "vulkan")]
-                sampled_shm,
+                sampled_client,
                 scene,
                 buffer,
                 transitions: update,
