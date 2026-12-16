@@ -878,11 +878,13 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
             }
             if mapped == 1 && extent == 80 {
                 for mode in [(79, 79), (79, 80), (80, 79)] {
-                    assert_eq!(
-                        Candidate::surface(root, (64, 64).into(), mode.into(), scale).is_some(),
-                        route == Primary,
-                        "{name}, mode {mode:?}"
-                    );
+                    let clipped = Candidate::surface(root, (64, 64).into(), mode.into(), scale);
+                    assert_eq!(clipped.is_some(), route == Primary, "{name}, mode {mode:?}");
+                    #[cfg(feature = "vulkan")]
+                    if let Some(candidate) = clipped {
+                        assert!(candidate.sampleable(mode.into()).is_some());
+                        assert!(candidate.sampleable((80, 80).into()).is_none());
+                    }
                 }
                 assert!(
                     Candidate::surface(root, (64, 64).into(), (78, 80).into(), scale).is_none()

@@ -195,3 +195,9 @@ Nested sampled presentation now accepts a single opaque XRGB8888 SHM attachment 
 The worker copies each row under Smithay’s protected pool access. Offsets, padding, checked size arithmetic and the unused X byte are handled before WSI acquisition. A per-image cap of 32 MiB bounds the two staging slots and one sampled image. Allocation is lazy. The image survives successive uploads; returning to GLES drops the upload resources and forces full repair.
 
 The [nested pixel fixture](RUNNING.md#vulkan-composition-check) checked a PRIME gradient, three XRGB gradients stored at offset 32 with 64 bytes of row padding and zero X bytes, then an ARGB replacement. On RADV NAVI10 each of GLES, Vulkan blit and sampled presentation matched all 5,120,000 RGB pixels per run. Frame traces required the expected route for every source, so a silent GLES fallback could not pass as direct sampling.
+
+### ADR 014 — Clip fractional fullscreen raster overhang at 1:1
+
+A fullscreen PRIME candidate now retains the precise output size used to prove coverage. Its image can include extra rows or columns produced by rounding the logical configure up. The Vulkan sampler uses the true image extent and clips the normalized UV endpoints to the visible physical size. A second output size cannot reuse the first output’s eligibility. Buffers that genuinely need scaling still take the compositor route.
+
+The five-scale [nested fixture](RUNNING.md#vulkan-composition-check) now fills full-size frames with an X/Y gradient instead of a solid. Before and after the change, every pixel matched the same top-left 1280×800 reference across 200 frames on RADV NAVI10. The 1281×801 and 1281×802 images at 150% and 175% no longer need GLES just to trim the overhang. Direct Vulkan draws went from 81 to 135; the 65 half-size controls used GLES. All five fresh clients verified their 36 releases. This is a route and correctness comparison, not a performance result.

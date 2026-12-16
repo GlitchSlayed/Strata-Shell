@@ -68,16 +68,24 @@ pub(super) fn run(
             [Modifier::Linear].into_iter(),
         )?;
         let mut input = GbmBuffer::from_bo(bo, false);
-        let pixel = [point as u8, 127, 241 - point as u8, 255];
-        let row = pixel.repeat(width as usize);
         input.map_mut(0, 0, width, height, |map| {
             let pitch = map.stride() as usize;
-            for dst in map
-                .buffer_mut()
-                .chunks_exact_mut(pitch)
-                .take(height as usize)
-            {
-                dst[..row.len()].copy_from_slice(&row);
+            if point % 3 != 0 {
+                // An erroneously stretched last row/column cannot hide in a
+                // solid image. Vary the red channel between successive frames.
+                scanout::paint(map.buffer_mut(), pitch, (width, height), (point % 7) as u8);
+            } else {
+                // A genuinely scaled control remains uniform so this test does
+                // not encode a driver-specific reconstruction filter.
+                let pixel = [point as u8, 127, 241 - point as u8, 255];
+                let row = pixel.repeat(width as usize);
+                for dst in map
+                    .buffer_mut()
+                    .chunks_exact_mut(pitch)
+                    .take(height as usize)
+                {
+                    dst[..row.len()].copy_from_slice(&row);
+                }
             }
         })?;
         let layout = input.export()?;

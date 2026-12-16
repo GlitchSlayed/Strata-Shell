@@ -183,7 +183,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 
 Add `--render-node /dev/dri/renderD128` after `--client-pixels` to test a fullscreen Wayland client with explicit synchronization before the client-tree checks. The fixture compares five spatial gradients on one surface: a PRIME image, three padded XRGB8888 SHM replacements and an ARGB8888 SHM fallback. It checks every RGB pixel and requires a new submitted frame on the expected route for each image. A second client alternates full and half-size PRIME allocations at the same logical size. The test verifies host pixels, the selected route and release points, disconnects one client while mapped, and reports the test compositor’s descriptor range after warm-up.
 
-To check the client's actual Wayland preferred scale, viewport sizing, GPU route and pixel coverage on five independently configured desktops (100%, 125%, 150%, 175% and 200%):
+To check the client's actual Wayland preferred scale, viewport sizing, GPU route and pixel coverage on five independently configured desktops (100%, 125%, 150%, 175% and 200%), run the following. Full-resolution PRIME gradients must be sampled at 1:1, trimming only the rounded right and bottom overhang. Half-resolution controls must use GLES.
 
 ```sh
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-scales --render-node /dev/dri/renderD128

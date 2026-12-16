@@ -102,16 +102,23 @@ impl Sampled {
             .len()
             .checked_sub(TEXTURE_STRIDE)
             .ok_or("missing sample instance")?;
-        // Unlike the GL framebuffer, a normal Wayland DMA-BUF starts at the top.
-        let (source, origin, dy) = if let Some(client) = client {
-            (client, [0., 0.], [0., 1.])
+        // Wayland buffers start at the top. With fractional output scale the
+        // configured logical width can imply an extra physical column or row.
+        // Preserve the 1:1 texel phase, cutting only the right/bottom overhang.
+        let (source, origin, dx, dy) = if let Some(client) = client {
+            if client.extent.width < extent.width || client.extent.height < extent.height {
+                return Err("fullscreen image cannot cover the output".into());
+            }
+            let u = extent.width as f32 / client.extent.width as f32;
+            let v = extent.height as f32 / client.extent.height as f32;
+            (client, [0., 0.], [u, 0.], [0., v])
         } else {
-            (&self.source, [0., 1.], [0., -1.])
+            (&self.source, [0., 1.], [1., 0.], [0., -1.])
         };
         Sample {
             bounds: area,
             origin,
-            dx: [1., 0.],
+            dx,
             dy,
             opacity: 1.,
         }

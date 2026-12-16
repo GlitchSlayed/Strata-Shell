@@ -434,8 +434,8 @@ impl Presentation {
             self.resize(size)?;
         }
         let extent = vk::Extent2D {
-            width: size.w as u32,
-            height: size.h as u32,
+            width: layout.width(),
+            height: layout.height(),
         };
         let source = match super::texture::Source::from_dmabuf(
             &self.gpu,

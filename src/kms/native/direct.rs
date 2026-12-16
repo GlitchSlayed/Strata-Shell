@@ -27,6 +27,8 @@ use std::{cell::Cell, collections::VecDeque, io, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
+    #[cfg(feature = "vulkan")]
+    output_size: Size<i32, Physical>,
     pub(super) primary: Layer,
     pub(super) overlay: Option<Layer>,
 }
@@ -125,12 +127,14 @@ impl Layer {
 }
 impl Candidate {
     /// Reuse the existing dispatch-side fullscreen coverage proof for Vulkan
-    /// sampling. No overlay, scaling, fractional overhang or implicit layout.
+    /// sampling. Retain the exact output extent used for that proof: an
+    /// integer raster may overhang it, but must never be stretched to fit.
     #[cfg(feature = "vulkan")]
     pub(crate) fn sampleable(&self, size: Size<i32, Physical>) -> Option<(&Buffer, &Dmabuf)> {
         let b = &self.primary.layout;
         (self.overlay.is_none()
-            && self.primary.geometry.destination == Rectangle::from_size(size)
+            && self.output_size == size
+            && self.primary.geometry.destination.contains_rect(Rectangle::from_size(size))
             && b.format().code == Fourcc::Xrgb8888
             && b.format().modifier == smithay::backend::allocator::Modifier::Linear
             && b.num_planes() == 1
@@ -254,7 +258,12 @@ impl Candidate {
         }
         let overlay =
             overlay_layer(root, root_view.offset, Rectangle::from_size(pixels), scale).ok()?;
-        Some(Self { primary, overlay })
+        Some(Self {
+            #[cfg(feature = "vulkan")]
+            output_size: pixels,
+            primary,
+            overlay,
+        })
     }
     pub(super) fn unchanged(&self, other: &Self) -> bool {
         self.primary.unchanged(&other.primary)

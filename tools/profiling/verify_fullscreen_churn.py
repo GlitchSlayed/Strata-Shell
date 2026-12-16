@@ -15,9 +15,23 @@ def read_route(trace):
                 if row["submitted"] == "1" and row["origin"] == "dispatch"]
 
 
+def pattern(stage):
+    # Independent RGB oracle for client-buffer-sync/scanout.rs::paint.
+    width, height = 1280, 800
+    red = Image.new("L", (width, height), 41 + 27 * stage)
+    green = Image.frombytes("L", red.size, bytes(x % 239 for x in range(width)) * height)
+    blue = Image.frombytes("L", red.size, b"".join(bytes([y % 251]) * width for y in range(height)))
+    return Image.merge("RGB", (red, green, blue))
+
+
+def expected_pixels(point):
+    if point % 3 == 0:
+        return Image.new("RGB", (1280, 800), (241 - point, 127, point))
+    return pattern(point % 7)
+
+
 def pixels(capture, point):
-    color = (241 - point, 127, point)
-    expected = Image.new("RGB", (1280, 800), color)
+    expected = expected_pixels(point)
     deadline = time.monotonic() + 4
     while True:
         data = subprocess.check_output(["bash", capture], timeout=5)
@@ -28,7 +42,7 @@ def pixels(capture, point):
         if not bounds:
             return
         if time.monotonic() >= deadline:
-            raise ValueError(f"Frame {point}: wrong RGB at {bounds}, wanted {color}")
+            raise ValueError(f"Frame {point}: wrong RGB at {bounds}")
         time.sleep(0.05)
 
 
@@ -52,8 +66,8 @@ def check_descriptors(counts):
 
 def geometry(units):
     # Fullscreen configure rounds up to logical pixels. Rendering that logical
-    # size may add a raster row or column. An overhang may not use the direct
-    # full-image sampler because it would rescale a different source area.
+    # size may add raster rows or columns. The sampler must clip the extra
+    # texels at the output boundary, not stretch the entire image to fit.
     logical = tuple((pixels * 120 + units - 1) // units for pixels in (1280, 800))
     raster = tuple((v * units + 60) // 120 for v in logical)
     return logical, raster
@@ -61,6 +75,7 @@ def geometry(units):
 
 def run(args, disconnect):
     counts = []
+    sampled = 0
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
@@ -75,15 +90,17 @@ def run(args, disconnect):
             for point in range(1, 37):
                 divisor = 2 if point % 3 == 0 else 1
                 source = tuple(v // divisor for v in raster)
-                scaled = source != (1280, 800)
+                scaled = divisor == 2
                 size = " ".join(map(str, source))
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
                 pixels(args.capture, point)
                 routes = read_route(args.trace)
-                if len(routes) <= before or (routes[-1] == "vulkan-fullscreen-client") == scaled:
+                direct = routes[-1] == "vulkan-fullscreen-client" if routes else False
+                if len(routes) <= before or direct == scaled or routes[-1] == "vulkan-fullscreen-shm":
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")
+                sampled += int(direct)
                 before = len(routes)
                 counts.append(descriptors(args.pid))
                 if disconnect and point == 4:
@@ -99,7 +116,7 @@ def run(args, disconnect):
         finally:
             if p.poll() is None:
                 p.terminate()
-    return counts
+    return counts, sampled
 
 
 if __name__ == "__main__":
@@ -109,8 +126,9 @@ if __name__ == "__main__":
     parser.add_argument("pid", type=int)
     parser.add_argument("--units", type=int, choices=(120, 150, 180, 210, 240), default=120)
     args = parser.parse_args()
-    run(args, disconnect=True)
-    counts = run(args, disconnect=False)
+    _, interrupted = run(args, disconnect=True)
+    counts, complete = run(args, disconnect=False)
+    print(f"Fullscreen routes: {interrupted + complete} sampled, {40 - interrupted - complete} composed")
     low, high = check_descriptors(counts)
     print(f"Compositor descriptor range after warm-up: {low} to {high}")
     print(f"Verified 40 fullscreen frames at {args.units / 1.2:.0f}%, 36 ordered releases and a fresh client after disconnect")

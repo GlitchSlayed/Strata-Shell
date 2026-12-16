@@ -48,6 +48,7 @@ enum Backing {
 }
 
 pub(super) struct Source {
+    pub extent: vk::Extent2D,
     device: Device,
     backing: Backing,
     view: vk::ImageView,
@@ -107,7 +108,7 @@ impl Source {
                     })?);
             device.bind_image_memory(source.image, memory.memory(), memory.offset())?;
         }
-        Self::with_backing(device, Backing::Staged(source), false)
+        Self::with_backing(device, Backing::Staged(source), false, size)
     }
 
     pub fn from_dmabuf(
@@ -122,15 +123,26 @@ impl Source {
         }
         let opaque = buffer.format().code == Fourcc::Xrgb8888;
         let image = Imported::new(gpu, device, buffer, vk::ImageUsageFlags::SAMPLED)?;
-        Self::with_backing(device, Backing::Imported { image, family }, opaque)
+        Self::with_backing(
+            device,
+            Backing::Imported { image, family },
+            opaque,
+            expected,
+        )
     }
 
-    fn with_backing(device: &Device, backing: Backing, opaque: bool) -> Result<Self, Error> {
+    fn with_backing(
+        device: &Device,
+        backing: Backing,
+        opaque: bool,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Error> {
         let image = match &backing {
             Backing::Staged(upload) => upload.image,
             Backing::Imported { image, .. } => image.image,
         };
         let mut source = Self {
+            extent,
             device: device.clone(),
             backing,
             view: vk::ImageView::null(),

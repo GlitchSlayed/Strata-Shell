@@ -1,9 +1,16 @@
 import unittest
 
-from verify_fullscreen_churn import check_descriptors, geometry
+from verify_fullscreen_churn import check_descriptors, expected_pixels, geometry
 
 
 class FullscreenChurn(unittest.TestCase):
+    def test_spatial_oracle_distinguishes_the_final_physical_row_and_column(self):
+        image = expected_pixels(1)
+        self.assertEqual(image.getpixel((1279, 799)), (68, 84, 46))
+        self.assertNotEqual(image.getpixel((1278, 799)), image.getpixel((1279, 799)))
+        self.assertNotEqual(image.getpixel((1279, 798)), image.getpixel((1279, 799)))
+        self.assertEqual(expected_pixels(3).getcolors(), [(1280 * 800, (238, 127, 3))])
+
     def test_fractional_raster_preserves_rounding_overhang(self):
         self.assertEqual(geometry(120), ((1280, 800), (1280, 800)))
         self.assertEqual(geometry(150), ((1024, 640), (1280, 800)))
