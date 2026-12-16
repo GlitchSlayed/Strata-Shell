@@ -141,6 +141,8 @@ pub struct SurfaceBufferView<'a> {
     pub transform: Transform,
     /// Multiplier applied to the premultiplied color and alpha channels.
     pub opacity: f32,
+    /// Damage of the committed raster, independent of later attachments.
+    pub damage: &'a DamageSnapshot<i32, BufferCoords>,
 }
 
 struct SurfaceNode {
@@ -240,6 +242,7 @@ impl SurfaceTreeSnapshot {
                 ),
                 transform: content.buffer_transform,
                 opacity: content.alpha_multiplier,
+                damage: &content.damage,
             }
         })
     }

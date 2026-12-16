@@ -30,11 +30,107 @@ pub(crate) fn physical_bounds(
 #[cfg(feature = "vulkan")]
 pub(crate) struct ShmLayer {
     pub buffer: smithay::backend::renderer::utils::Buffer,
+    pub surface: smithay::backend::renderer::element::Id,
+    pub damage: smithay::backend::renderer::utils::DamageSnapshot<i32, smithay::utils::Buffer>,
+    pub opaque: bool,
     pub raster: Size<i32, smithay::utils::Buffer>,
     pub source: Rectangle<i32, smithay::utils::Buffer>,
     pub transform: smithay::utils::Transform,
     pub opacity: f32,
     pub bounds: Rectangle<i32, Physical>,
+}
+
+/// A presented layer's footprint and timeline, without an attachment or SHM
+/// pointer. Holding this across frames must not postpone wl_buffer.release.
+#[cfg(feature = "vulkan")]
+#[derive(Clone)]
+pub(crate) struct ShmStamp {
+    surface: smithay::backend::renderer::element::Id,
+    attachment: smithay::backend::renderer::element::Id,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+    raster: Size<i32, smithay::utils::Buffer>,
+    source: Rectangle<i32, smithay::utils::Buffer>,
+    transform: smithay::utils::Transform,
+    opacity: f32,
+    opaque: bool,
+    bounds: Rectangle<i32, Physical>,
+}
+
+#[cfg(feature = "vulkan")]
+impl ShmStamp {
+    fn same_mapping(&self, old: &Self) -> bool {
+        self.surface == old.surface
+            && self.raster == old.raster
+            && self.source == old.source
+            && self.transform == old.transform
+            && self.opacity == old.opacity
+            && self.opaque == old.opaque
+            && self.bounds == old.bounds
+    }
+}
+
+#[cfg(feature = "vulkan")]
+impl ShmScene {
+    pub(crate) fn changes(
+        &self,
+        previous: &[ShmStamp],
+        output: Rectangle<i32, Physical>,
+    ) -> (crate::output_damage::DamageSet, Vec<ShmStamp>) {
+        use smithay::backend::renderer::element::{Id, surface::aligned_damage};
+        let mut next = Vec::with_capacity(self.layers.len());
+        let mut damage = crate::output_damage::DamageSet::default();
+        let mut mark = |bounds: Rectangle<i32, Physical>| {
+            if let Some(clipped) = output.intersection(bounds) {
+                damage.add(clipped);
+            }
+        };
+        for (index, layer) in self.layers.iter().enumerate() {
+            let stamp = ShmStamp {
+                surface: layer.surface.clone(),
+                attachment: Id::from_wayland_resource(&*layer.buffer),
+                commit: layer.damage.current_commit(),
+                raster: layer.raster,
+                source: layer.source,
+                transform: layer.transform,
+                opacity: layer.opacity,
+                opaque: layer.opaque,
+                bounds: layer.bounds,
+            };
+            let prior = previous.get(index);
+            if let Some(old) = prior.filter(|old| stamp.same_mapping(old)) {
+                // A new attachment with no damage history is not evidence
+                // that the old composite is valid. Fall back conservatively.
+                if stamp.commit == old.commit {
+                    if stamp.attachment != old.attachment {
+                        mark(stamp.bounds);
+                    }
+                } else if let Some(changes) = layer.damage.damage_since(Some(old.commit)) {
+                    for rect in changes.iter() {
+                        if let Some(mut changed) =
+                            aligned_damage(*rect, stamp.source, stamp.transform)
+                        {
+                            changed.loc += stamp.bounds.loc;
+                            mark(changed);
+                        }
+                    }
+                } else {
+                    mark(stamp.bounds);
+                }
+            } else {
+                // This also handles insertion, removal and restacking. A
+                // layer that changes position damages both footprints.
+                if let Some(old) = prior {
+                    mark(old.bounds);
+                }
+                mark(stamp.bounds);
+            }
+            next.push(stamp);
+        }
+        for old in previous.iter().skip(next.len()) {
+            mark(old.bounds);
+        }
+        (damage, next)
+    }
 }
 
 /// A fullscreen SHM root followed by its visible children in paint order.
@@ -119,16 +215,18 @@ impl ShmScene {
             {
                 return None;
             }
-            let eligible = with_buffer_contents(view.buffer, |_, _, info| {
-                (info.format == Format::Xrgb8888 || (!primary && info.format == Format::Argb8888))
-                    && (info.width, info.height) == view.dimensions.into()
+            let opaque = with_buffer_contents(view.buffer, |_, _, info| {
+                let xrgb = info.format == Format::Xrgb8888;
+                ((xrgb || (!primary && info.format == Format::Argb8888))
+                    && (info.width, info.height) == view.dimensions.into())
+                .then_some(xrgb)
             })
-            .ok()?;
-            if !eligible {
-                return None;
-            }
+            .ok()??;
             layers.push(ShmLayer {
                 buffer: view.buffer.clone(),
+                surface: smithay::backend::renderer::element::Id::from_wayland_resource(surface),
+                damage: view.damage.clone(),
+                opaque,
                 raster: view.dimensions,
                 source,
                 transform: view.transform,

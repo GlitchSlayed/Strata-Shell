@@ -167,7 +167,7 @@ pub(super) fn positions(session: &mut Session) -> Result<()> {
     Ok(())
 }
 
-fn patched_tile(
+pub(super) fn patched_tile(
     session: &Session,
     color: u32,
     patch_color: u32,

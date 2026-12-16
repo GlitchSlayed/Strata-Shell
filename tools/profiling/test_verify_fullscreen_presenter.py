@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from verify_fullscreen_presenter import check_route, expected_frame, pattern, verify
+from verify_fullscreen_presenter import check_damage, check_route, expected_frame, pattern, verify
 
 
 def png(image):
@@ -58,6 +58,28 @@ class FullscreenPresenter(unittest.TestCase):
         self.assertEqual(expected_frame(18).getpixel((0, 0))[1:], (5, 9))
         self.assertEqual(expected_frame(18).getpixel((1279, 799))[1:], (89, 55))
         self.assertEqual(expected_frame(19).getcolors(), [(1280 * 800, (33, 164, 89))])
+
+    def test_child_moves_repair_old_and_new_areas(self):
+        old = expected_frame(21)
+        new = expected_frame(22)
+        self.assertEqual(old.getpixel((32, 16)), (16, 64, 128))
+        self.assertEqual(new.getpixel((32, 16)), pattern(6).getpixel((32, 16)))
+        self.assertEqual(new.getpixel((208, 16)), (16, 64, 128))
+        self.assertTrue(check_damage(22, 24576, 36864))
+        self.assertFalse(check_damage(22, 24576, 1280 * 800))
+        with self.assertRaises(ValueError):
+            check_damage(22, 12288, 24576)
+
+    def test_partial_patch_preserves_area_through_quarter_turn(self):
+        self.assertEqual(expected_frame(31).getpixel((91, 122)), (119, 238, 136))
+        self.assertEqual(expected_frame(32).getpixel((178, 122)), (119, 238, 136))
+        self.assertEqual(expected_frame(33).getpixel((178, 122)), (238, 82, 153))
+        self.assertTrue(check_damage(31, 96, 96))
+        self.assertTrue(check_damage(33, 96, 16384))
+        with self.assertRaises(ValueError):
+            check_damage(33, 96, 95)
+        with self.assertRaises(ValueError):
+            check_damage(33, 1280 * 800, 1280 * 800)
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

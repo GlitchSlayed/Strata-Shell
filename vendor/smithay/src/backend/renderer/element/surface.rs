@@ -394,9 +394,10 @@ fn opaque_sample_range(
     (first, end)
 }
 
-// At one texel per physical pixel the two transformed edges give the exact
-// destination footprint, including for reflected quarter turns.
-fn aligned_damage(
+/// At one texel per physical pixel the two transformed edges give the exact
+/// destination footprint, including for reflected quarter turns. The result
+/// is relative to the destination origin and excludes texels outside the crop.
+pub fn aligned_damage(
     damage: Rectangle<i32, BufferCoords>,
     source: Rectangle<i32, BufferCoords>,
     transform: Transform,

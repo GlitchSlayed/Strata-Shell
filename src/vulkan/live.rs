@@ -90,6 +90,8 @@ struct Output {
     frames: Frames,
     source: Transfer,
     shm: Option<ShmUpload>,
+    shm_stamps: Vec<crate::client_scene::ShmStamp>,
+    client_pixels: [i64; 2],
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     size: Size<i32, Physical>,
@@ -356,6 +358,8 @@ impl Presentation {
             device: device.clone(),
             source,
             shm: None,
+            shm_stamps: Vec::new(),
+            client_pixels: [0; 2],
             stage,
             size,
             frames,
@@ -417,6 +421,10 @@ impl Presentation {
         Ok((&mut self.renderer, fb))
     }
 
+    pub(crate) fn client_pixels(&self) -> [i64; 2] {
+        self.output.as_ref().map_or([0; 2], |o| o.client_pixels)
+    }
+
     pub(crate) fn client_active(&self) -> bool {
         self.client_active
     }
@@ -428,7 +436,9 @@ impl Presentation {
         let dirty = if std::mem::take(&mut self.client_active) {
             // The last direct draw retired synchronously. Don't strand a
             // fullscreen upload ring on the desktop after the client exits.
-            self.output.as_mut().unwrap().shm = None;
+            let output = self.output.as_mut().unwrap();
+            output.shm = None;
+            output.shm_stamps.clear();
             &full[..]
         } else {
             dirty
@@ -581,10 +591,16 @@ impl Presentation {
         client: ClientDraw<'_>,
         size: Size<i32, Physical>,
     ) -> Result<bool, Error> {
-        // Full repair on both entry and exit, irrespective of old swapchain
-        // ages. The caller retains the protocol attachment until the command
-        // fence has retired, so this synchronous path needs no release export.
-        let result = self.present_once(&[Region::from_size(size)], Some(client));
+        // Only compare successful presentations on this exact output. A
+        // resize, desktop frame or PRIME draw invalidates the SHM baseline.
+        let full = Region::from_size(size);
+        let (changed, next) = match &client {
+            ClientDraw::Prime(..) => (DamageSet::from(full), Vec::new()),
+            ClientDraw::Shm(scene) => {
+                scene.changes(&self.output.as_ref().unwrap().shm_stamps, full)
+            }
+        };
+        let result = self.present_once(changed.as_slice(), Some(client));
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
                 return Ok(false);
@@ -595,6 +611,7 @@ impl Presentation {
             }
             return Err(error);
         }
+        self.output.as_mut().unwrap().shm_stamps = next;
         if !self.client_active {
             eprintln!("Vulkan sampled fullscreen XRGB client without GLES composition");
             self.client_active = true;
@@ -699,6 +716,9 @@ impl Presentation {
             let repair = output
                 .history
                 .repair(&changed, age, Region::from_size(output.size));
+            if client.is_some() {
+                output.client_pixels = [changed.pixels(), repair.pixels()];
+            }
             let image = output.images[index as usize];
             let done = output.presented[index as usize];
             let layer = vk::ImageSubresourceLayers::default()

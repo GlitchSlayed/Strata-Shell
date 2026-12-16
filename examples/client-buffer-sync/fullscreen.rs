@@ -134,9 +134,74 @@ pub(super) fn run(
         println!("fullscreen {source} {w} {h}");
         std::io::stdout().flush()?;
         std::io::stdin().read_line(&mut String::new())?;
+        if stage == 20 {
+            damage(s, (w, h))?;
+        }
         next.destroy();
     }
 
+    Ok(())
+}
+
+/// Commit child-only changes over an unchanged root. A stale swapchain age
+/// will leave trails at old positions or lose one of the small patches.
+fn damage(s: &mut Session, (w, h): (u32, u32)) -> Result<()> {
+    let q = s.queue.handle();
+    let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 4..=5, ())?;
+    let subs: wl_subcompositor::WlSubcompositor = s.globals.bind(&q, 1..=1, ())?;
+    let child = comp.create_surface(&q, ());
+    let role = subs.get_subsurface(&child, &s.surface, &q, ());
+    let blue = tree::solid(s, 128, 96, 0xff104080)?;
+    let first = tree::patched_tile(s, 0xff104080, 0xff77ee88, (4, 4, 12, 8))?;
+    let second = tree::patched_tile(s, 0xff104080, 0xffee5299, (4, 4, 12, 8))?;
+    for stage in 21..=34 {
+        match stage {
+            21..=27 => {
+                role.set_position(32 + (stage - 21) * 176, 16);
+                if stage == 21 {
+                    child.attach(Some(&blue), 0, 0);
+                    child.damage_buffer(0, 0, 128, 96);
+                    child.commit();
+                }
+            }
+            28 => role.set_position(w as i32 - 70, h as i32 - 60),
+            29 => role.set_position(w as i32 + 10, 7),
+            30 => role.set_position(87, 118),
+            31 | 33 => {
+                child.attach(Some(if stage == 31 { &first } else { &second }), 0, 0);
+                child.damage_buffer(4, 4, 12, 8);
+                child.commit();
+            }
+            32 => {
+                child.set_buffer_transform(wl_output::Transform::_90);
+                child.commit();
+            }
+            34 => {
+                role.destroy();
+                child.destroy();
+            }
+            _ => unreachable!(),
+        }
+        let previous = s.state.frames;
+        s.surface.frame(&q, ());
+        s.surface.commit();
+        s.until("child-only SHM frame", |state| {
+            Ok(state.frames == previous + 1)
+        })?;
+        let source = if matches!(stage, 29 | 34) {
+            "shm"
+        } else {
+            "tree"
+        };
+        println!("fullscreen {source} {w} {h}");
+        std::io::stdout().flush()?;
+        if std::io::stdin().read_line(&mut String::new())? == 0 {
+            return Err("missing SHM damage confirmation".into());
+        }
+    }
+    blue.destroy();
+    first.destroy();
+    second.destroy();
     Ok(())
 }
 

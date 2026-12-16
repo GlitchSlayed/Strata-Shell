@@ -1,5 +1,6 @@
 """Check a real fullscreen PRIME client, then its SHM replacement, on a private host."""
 import argparse
+import csv
 import io
 import subprocess
 import time
@@ -10,7 +11,40 @@ from PIL import Image, ImageChops
 from verify_fullscreen_churn import pattern, read_route
 
 
+def child_damage_frame(stage):
+    image = pattern(20 % 7)
+    if stage in (29, 34):
+        return image
+    tile = Image.new("RGB", (128, 96), (16, 64, 128))
+    if stage >= 31:
+        color = (238, 82, 153) if stage == 33 else (119, 238, 136)
+        tile.paste(color, (4, 4, 16, 12))
+    if stage >= 32:
+        tile = tile.transpose(Image.Transpose.ROTATE_270)
+    position = (87, 118)
+    if stage <= 27:
+        position = (32 + 176 * (stage - 21), 16)
+    elif stage == 28:
+        position = (1210, 740)
+    image.paste(tile, position)
+    return image
+
+
+def check_damage(stage, damage, repair):
+    expected = {
+        21: 128 * 96, 28: 128 * 96 + 70 * 60, 29: 70 * 60,
+        30: 128 * 96, 31: 12 * 8, 32: 128 * 128, 33: 12 * 8, 34: 96 * 128,
+    }.get(stage, 2 * 128 * 96)
+    if damage != expected:
+        raise ValueError(f"Stage {stage}: damaged {damage}, expected {expected}")
+    if not 0 < damage <= repair <= 1280 * 800:
+        raise ValueError(f"Stage {stage}: invalid damage and repair: {damage}, {repair}")
+    return repair < 1280 * 800
+
+
 def expected_frame(stage):
+    if stage >= 21:
+        return child_damage_frame(stage)
     if 10 <= stage <= 17:
         orientation = (
             None, Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_180,
@@ -81,6 +115,8 @@ def main(args):
         try:
             sources = ("prime", "shm", "shm", "shm", "tree", "tree", "tree", "shm",
                        "tree", "argb") + ("shm",) * 9 + ("resized", "shm")
+            sources += ("tree",) * 8 + ("shm",) + ("tree",) * 4 + ("shm",)
+            partial = 0
             for stage, source in enumerate(sources):
                 expected = f"fullscreen {source} 1280 800"
                 for line in process.stdout:
@@ -93,8 +129,18 @@ def main(args):
                     raise RuntimeError(f"Client exited before {source}")
                 verify(args.capture, stage)
                 before = check_route(args.mode, source, read_route(args.trace), before)
+                if stage >= 21 and args.mode == "sampled":
+                    with args.trace.open(newline="") as stream:
+                        submitted = [row for row in csv.DictReader(stream)
+                                     if row["origin"] == "dispatch" and row["submitted"] == "1"]
+                    row = submitted[before - 1]
+                    partial += check_damage(stage, int(row["damage_pixels"]), int(row["repair_pixels"]))
                 process.stdin.write("\n")
                 process.stdin.flush()
+            if args.mode == "sampled":
+                if not partial:
+                    raise RuntimeError("No partial SHM swapchain repair was observed")
+                print(f"Verified {partial}/14 partial repairs for SHM-only changes")
             if process.wait(timeout=8):
                 raise RuntimeError("Fullscreen client release check failed")
         finally:
