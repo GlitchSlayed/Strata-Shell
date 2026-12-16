@@ -1,0 +1,169 @@
+//! Vulkan startup checks. No Wayland globals are advertised by this probe.
+use smithay::{
+    backend::{
+        drm::DrmNode,
+        vulkan::{Instance, PhysicalDevice, version::Version},
+    },
+    reexports::ash::{ext, khr, vk},
+};
+use std::{ffi::OsString, path::Path};
+
+type Error = Box<dyn std::error::Error>;
+
+pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
+    let node = args
+        .next()
+        .map(|path| DrmNode::from_path(Path::new(&path)))
+        .transpose()?;
+    if args.next().is_some() {
+        return Err("Usage: strata-shell --check-vulkan [DRM_NODE]".into());
+    }
+    let instance = Instance::new(Version::VERSION_1_3, None)?;
+    if instance.api_version() < Version::VERSION_1_3 {
+        return Err(format!("Vulkan loader only supports {}", instance.api_version()).into());
+    }
+    let mut ready = false;
+    for gpu in PhysicalDevice::enumerate(&instance)? {
+        let primary = gpu.primary_node().ok().flatten();
+        let render = gpu.render_node().ok().flatten();
+        println!(
+            "{} API {} primary={primary:?} render={render:?}",
+            gpu.name(),
+            gpu.api_version()
+        );
+        if node.is_some() && node != primary && node != render {
+            println!("  rejected: DRM node mismatch");
+            continue;
+        }
+        match probe(&gpu) {
+            Ok(()) => ready = true,
+            Err(error) => println!("  rejected: {error}"),
+        }
+    }
+    if !ready {
+        return Err("no matching Vulkan device passed the Linux interop probe".into());
+    }
+    Ok(())
+}
+
+fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
+    if gpu.api_version() < Version::VERSION_1_3 {
+        return Err("Vulkan 1.3 required".into());
+    }
+    let instance = gpu.instance().handle();
+    let physical = gpu.handle();
+    let mut features = vk::PhysicalDeviceVulkan13Features::default();
+    // The physical handle belongs to this instance, and the feature chain lives through the query.
+    let queues = unsafe {
+        instance.get_physical_device_features2(
+            physical,
+            &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
+        );
+        instance.get_physical_device_queue_family_properties(physical)
+    };
+    if features.dynamic_rendering == 0 || features.synchronization2 == 0 {
+        return Err(format!(
+            "dynamicRendering={} synchronization2={}",
+            features.dynamic_rendering, features.synchronization2
+        )
+        .into());
+    }
+    let family = queues
+        .iter()
+        .position(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .ok_or("no graphics queue")? as u32;
+    let extensions = [
+        khr::external_memory_fd::NAME,
+        ext::external_memory_dma_buf::NAME,
+        ext::image_drm_format_modifier::NAME,
+        khr::external_semaphore_fd::NAME,
+        ext::queue_family_foreign::NAME,
+    ];
+    for name in extensions {
+        if !gpu.has_device_extension(name) {
+            return Err(format!("missing {}", name.to_string_lossy()).into());
+        }
+    }
+    let sync_fd = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
+    let mut semaphore = vk::ExternalSemaphoreProperties::default();
+    // Query binary semaphore payloads for Linux sync_file exchange.
+    unsafe {
+        instance.get_physical_device_external_semaphore_properties(
+            physical,
+            &vk::PhysicalDeviceExternalSemaphoreInfo::default().handle_type(sync_fd),
+            &mut semaphore,
+        );
+    }
+    let required = vk::ExternalSemaphoreFeatureFlags::IMPORTABLE
+        | vk::ExternalSemaphoreFeatureFlags::EXPORTABLE;
+    if !semaphore.external_semaphore_features.contains(required) {
+        return Err("SYNC_FD semaphore import and export required".into());
+    }
+    let format = vk::Format::B8G8R8A8_UNORM;
+    let mut imports = 0;
+    let mut exports = 0;
+    for modifier in gpu.get_format_modifier_properties(format)? {
+        let id = modifier.drm_format_modifier;
+        let sampled = external_image(gpu, format, id, vk::ImageUsageFlags::SAMPLED)?;
+        let target = external_image(gpu, format, id, vk::ImageUsageFlags::COLOR_ATTACHMENT)?;
+        imports += usize::from(sampled.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE));
+        exports += usize::from(target.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE));
+    }
+    println!(
+        "  graphics family {family}, max 2D {}, BGRA8 modifiers: {imports} sampled imports, {exports} color exports",
+        gpu.limits().max_image_dimension2_d
+    );
+    if imports == 0 || exports == 0 {
+        return Err("insufficient BGRA8 DMA-BUF support".into());
+    }
+    let queue = [vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(family)
+        .queue_priorities(&[1.0])];
+    let names = extensions.map(|name| name.as_ptr());
+    let mut enabled = vk::PhysicalDeviceVulkan13Features::default()
+        .dynamic_rendering(true)
+        .synchronization2(true);
+    let info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queue)
+        .enabled_extension_names(&names)
+        .push_next(&mut enabled);
+    // No work is submitted and the probe owns all device resources.
+    unsafe {
+        let device = instance.create_device(physical, &info, None)?;
+        device.destroy_device(None);
+    }
+    println!("  logical device created with dynamic rendering and synchronization2");
+    Ok(())
+}
+
+fn external_image(
+    gpu: &PhysicalDevice,
+    format: vk::Format,
+    modifier: u64,
+    usage: vk::ImageUsageFlags,
+) -> Result<vk::ExternalMemoryFeatureFlags, vk::Result> {
+    let mut drm = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+        .drm_format_modifier(modifier)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+    let mut handle = vk::PhysicalDeviceExternalImageFormatInfo::default()
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let input = vk::PhysicalDeviceImageFormatInfo2::default()
+        .format(format)
+        .ty(vk::ImageType::TYPE_2D)
+        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+        .usage(usage)
+        .push_next(&mut drm)
+        .push_next(&mut handle);
+    let mut external = vk::ExternalImageFormatProperties::default();
+    let mut output = vk::ImageFormatProperties2::default().push_next(&mut external);
+    // Both extension chains remain valid until the synchronous query returns.
+    match unsafe {
+        gpu.instance()
+            .handle()
+            .get_physical_device_image_format_properties2(gpu.handle(), &input, &mut output)
+    } {
+        Ok(()) => Ok(external.external_memory_properties.external_memory_features),
+        Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => Ok(vk::ExternalMemoryFeatureFlags::empty()),
+        Err(error) => Err(error),
+    }
+}

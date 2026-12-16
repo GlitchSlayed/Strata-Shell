@@ -33,3 +33,9 @@ On Fedora 45 with system Cargo 1.100, build with `cargo build --locked --release
 | 3 | 44 | 287 | 2777 | 99159 |
 
 These are submitted rows of render_us with nearest-rank tails. Each p99 is the sample maximum. The short startup trace includes initial painting and cannot establish a steady-state regression threshold or physical presentation latency.
+
+## Vulkan device bring-up
+
+Build with `cargo build --locked --release --features vulkan --bin strata-shell` and run `target/release/strata-shell --check-vulkan` with an optional DRM primary or render node path. Set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LOADER_DEBUG=layer` to confirm validation was inserted. This command exits after device creation and destruction. Normal sessions still use GLES.
+
+Smithay supplies the instance and DRM identity. The probe requests Vulkan 1.3, tests graphics queue availability, dynamic rendering, synchronization2, external semaphore sync FD exchange and individual BGRA8 modifier usage queries. On Fedora 45 validation loaded for RADV NAVI10 and llvmpipe with no reported validation errors. RADV reported five sampled import and five color export candidates, llvmpipe one each. Both AMD node paths matched. Forcing the software ICD with the AMD primary node returned failure. Actual buffer exchange, image rendering and scanout require separate tests before publishing any of these candidates to clients.

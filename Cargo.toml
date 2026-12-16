@@ -40,6 +40,7 @@ relm4 = { version = "0.10", default-features = false, optional = true }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 
 [features]
+vulkan = ["smithay/backend_vulkan"]
 settings-app = ["dep:adw","dep:roxmltree","dep:relm4"]
 
 [[bin]]
