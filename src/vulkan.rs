@@ -9,6 +9,7 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod atlas;
 mod client;
 mod dmabuf;
 #[cfg(test)]
@@ -141,6 +142,8 @@ fn run_probe(
         }
         offscreen::verify(gpu, device, family, &[None; 4])?;
         offscreen::verify_controls(gpu, device, family)?;
+        offscreen::verify_atlas(gpu, device, family,false)?;
+        println!("  verified 15 × 96x64 icon atlas frames, including 5 moves without image uploads");
         println!("  verified 5 × 96x64 BGRA8 rounded control batches at 100%, 125%, 150%, 175% and 200%");
         println!(
             "  verified 4 × 96x64 BGRA8 frames: sampled crop, clipping, opacity and synchronized readback"

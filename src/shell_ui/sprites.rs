@@ -45,7 +45,7 @@ pub struct Sprite {
 }
 
 impl Sprite {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "vulkan"))]
     pub(crate) fn paint(&self, target: &mut Raster) {
         self.image.paint(target, self.bounds.loc.into());
     }
@@ -87,6 +87,18 @@ fn area(bounds: Rect) -> i64 {
 }
 
 impl Page {
+    /// Vulkan reads the same immutable RGBA allocation as GLES. A position-only
+    /// update replaces the regions, not the texels.
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn pixels(&self) -> smithay::backend::renderer::element::memory::MemoryBuffer {
+        self.buffer.memory()
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn placements(&self) -> impl ExactSizeIterator<Item = &AtlasRegion> {
+        self.regions.iter().map(|p| &p.region)
+    }
+
     fn prepare(&self, renderer: &mut GlesRenderer) -> Result<PreparedPage<'_>, GlesError> {
         Ok(PreparedPage {
             texture: self.buffer.import_texture(renderer)?,

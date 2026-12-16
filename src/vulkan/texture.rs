@@ -29,6 +29,7 @@ struct Uploaded {
     device: Device,
     allocator: Allocator,
     memory: Option<Allocation>,
+    format: vk::Format,
     image: vk::Image,
     extent: vk::Extent3D,
 }
@@ -76,10 +77,10 @@ impl Drop for Source {
 
 fn supports_linear(gpu: &PhysicalDevice, backing: &Backing) -> bool {
     let features = match backing {
-        Backing::Staged(_) => {
+        Backing::Staged(upload) => {
             let mut props = vk::FormatProperties2::default();
             // SAFETY: same physical device, core format, no pNext chain.
-            unsafe { gpu.get_format_properties(FORMAT, &mut props) };
+            unsafe { gpu.get_format_properties(upload.format, &mut props) };
             props.format_properties.optimal_tiling_features
         }
         Backing::Imported { image, .. } => image.tiling_features,
@@ -107,11 +108,25 @@ fn sampler(device: &Device, linear: bool) -> Result<vk::Sampler, Error> {
 
 impl Source {
     pub fn new(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D) -> Result<Self, Error> {
+        Self::staged(gpu, device, size, FORMAT)
+    }
+
+    pub fn rgba(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D) -> Result<Self, Error> {
+        Self::staged(gpu, device, size, vk::Format::R8G8B8A8_UNORM)
+    }
+
+    fn staged(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        size: vk::Extent2D,
+        format: vk::Format,
+    ) -> Result<Self, Error> {
         let allocator = super::allocator(gpu, device)?;
         let mut source = Box::new(Uploaded {
             device: device.clone(),
             allocator,
             memory: None,
+            format,
             extent: vk::Extent3D {
                 width: size.width,
                 height: size.height,
@@ -121,7 +136,7 @@ impl Source {
         });
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
-            .format(FORMAT)
+            .format(format)
             .extent(source.extent)
             .mip_levels(1)
             .array_layers(1)
@@ -134,7 +149,7 @@ impl Source {
                 source
                     .memory
                     .insert(source.allocator.allocate(&AllocationCreateDesc {
-                        name: "sampled BGRA",
+                        name: "sampled shell or client image",
                         requirements: device.get_image_memory_requirements(source.image),
                         location: MemoryLocation::GpuOnly,
                         linear: false,
@@ -183,7 +198,7 @@ impl Source {
         linear: bool,
     ) -> Result<Self, Error> {
         let (image, format) = match &backing {
-            Backing::Staged(upload) => (upload.image, FORMAT),
+            Backing::Staged(upload) => (upload.image, upload.format),
             Backing::Imported { image, .. } => (image.image, image.format),
         };
         let mut source = Self {

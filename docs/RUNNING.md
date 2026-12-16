@@ -143,6 +143,8 @@ Build with `cargo build --locked --features vulkan --bin strata-shell`. On a sof
 
 The composition probe also compares five instanced rounded shapes against the shell raster at 100%, 125%, 150%, 175% and 200%. It covers clipped white dash indicators, overlapping translucent fills and inset borders. See [ADR 050](RFC-001-IMPLEMENTATION.md#adr-050--batch-rounded-fills-and-borders-without-changing-solid-quads) for the blend rounding check.
 
+The probe also draws 15 multi-page icon scenes. The validation script below includes the real caption-glyph variant, which needs a usable sans-serif font. Both sequences move existing assets and then replace their contents at five scales. Moves must not reupload the atlas. See [ADR 051](RFC-001-IMPLEMENTATION.md#adr-051--share-the-switchers-immutable-icon-and-glyph-pages-with-vulkan).
+
 This opt-in check does not test Linux external memory or semaphore support. Use `--check-vulkan` for the full interop probe, or `--check-vulkan --dmabuf DRM_NODE` for the GBM round trip. Neither the default probe nor the live presenter falls back to composition-only checks.
 
 To run the synthetic scene and the retained Wayland SHM replacement fixture with synchronization validation, point `VK_DRIVER_FILES` at one ICD manifest, for example:

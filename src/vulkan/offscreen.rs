@@ -15,6 +15,7 @@ use smithay::{
 use std::os::fd::OwnedFd;
 
 mod controls;
+mod sprites;
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 pub(super) const SIZE: vk::Extent3D = vk::Extent3D {
@@ -61,6 +62,7 @@ pub(super) struct Scene {
     solids: Pipeline,
     textures: Pipeline,
     controls: Option<Pipeline>,
+    sprites: Option<super::atlas::Batch>,
     source: Source,
 }
 
@@ -78,6 +80,7 @@ impl Scene {
         Ok(Self {
             solids: Pipeline::solid(device, format)?,
             controls: None,
+            sprites: None,
             textures: Pipeline::sampled(device, format, source.layout, super::quad::Blend::Over)?,
             source,
         })
@@ -165,7 +168,7 @@ pub(super) fn verify(
         device,
         family,
         source,
-        clients.len(),
+        Fixture::Texture(clients.len()),
         |frame, dst, _| {
             let seed = (frame as u8).wrapping_mul(67);
             let client = clients[frame];
@@ -204,11 +207,30 @@ pub(super) fn verify(
             }
             Ok(Prepared::Staged {
                 color: client.map(|(_, color)| color),
-                controls: None,
                 seed,
             })
         },
         |_| Ok(()),
+    )
+}
+
+enum Fixture {
+    Texture(usize),
+    Controls,
+    Atlas(Vec<sprites::Frame>),
+}
+
+pub(super) fn verify_atlas(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    glyphs: bool,
+) -> Result<(), Error> {
+    verify_shell(
+        gpu,
+        device,
+        family,
+        Fixture::Atlas(sprites::frames(glyphs)?),
     )
 }
 
@@ -217,13 +239,22 @@ pub(super) fn verify_controls(
     device: &Device,
     family: u32,
 ) -> Result<(), Error> {
+    verify_shell(gpu, device, family, Fixture::Controls)
+}
+
+fn verify_shell(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    fixture: Fixture,
+) -> Result<(), Error> {
     let source = Source::new(gpu, device, EXTENT)?;
     verify_frames(
         gpu,
         device,
         family,
         source,
-        controls::SCALES.len(),
+        fixture,
         |frame, dst, _| {
             let seed = (frame as u8).wrapping_mul(67);
             for (i, pixel) in dst.chunks_exact_mut(4).enumerate() {
@@ -233,11 +264,7 @@ pub(super) fn verify_controls(
                     seed,
                 ));
             }
-            Ok(Prepared::Staged {
-                color: None,
-                controls: Some(controls::SCALES[frame]),
-                seed,
-            })
+            Ok(Prepared::Staged { color: None, seed })
         },
         |_| Ok(()),
     )
@@ -249,15 +276,8 @@ const EXTENT: vk::Extent2D = vk::Extent2D {
 };
 
 enum Prepared {
-    Staged {
-        color: Option<[u8; 4]>,
-        seed: u8,
-        controls: Option<f64>,
-    },
-    Imported {
-        seed: u8,
-        acquire: Option<OwnedFd>,
-    },
+    Staged { color: Option<[u8; 4]>, seed: u8 },
+    Imported { seed: u8, acquire: Option<OwnedFd> },
 }
 
 pub(super) fn verify_imported(
@@ -273,7 +293,7 @@ pub(super) fn verify_imported(
         device,
         family,
         source,
-        4,
+        Fixture::Texture(4),
         |frame, _, release| {
             let (seed, acquire) = produce(frame, release)?;
             Ok(Prepared::Imported { seed, acquire })
@@ -306,7 +326,7 @@ pub(super) fn verify_explicit(
         device,
         family,
         source,
-        1,
+        Fixture::Texture(1),
         |_, _, _| {
             Ok(Prepared::Imported {
                 seed,
@@ -326,7 +346,7 @@ fn verify_frames(
     device: &Device,
     family: u32,
     source: Source,
-    count: usize,
+    fixture: Fixture,
     mut prepare_pixels: impl FnMut(usize, &mut [u8], Option<OwnedFd>) -> Result<Prepared, Error>,
     mut submitted: impl FnMut(Option<&OwnedFd>) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -392,28 +412,48 @@ fn verify_frames(
         |view| unsafe { device.destroy_image_view(view, None) },
     );
     let mut scene = Scene::with_source(device, FORMAT, source)?;
-    let mut frames =
-        super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
+    let base_bytes = BYTES as usize + INSTANCE_BYTES;
+    let (count, extra) = match &fixture {
+        Fixture::Texture(count) => (*count, 0),
+        Fixture::Controls => {
+            scene.controls = Some(Pipeline::rounded(device, FORMAT)?);
+            (controls::SCALES.len(), 0)
+        }
+        Fixture::Atlas(items) => {
+            scene.sprites = Some(super::atlas::Batch::default());
+            (items.len(), sprites::capacity(items)?)
+        }
+    };
+    let capacity = base_bytes
+        .checked_add(extra)
+        .ok_or("frame upload size overflow")?;
+    let mut frames = super::frames::Frames::new(gpu, device, family, capacity)?;
     let mut release = None;
     for frame in 0..count {
         let slot = frames.begin()?;
-        let dst = prepare(slot.mapped()?, EXTENT);
+        let dst = prepare(&mut slot.mapped()?[..base_bytes], EXTENT);
         let prepared = prepare_pixels(frame, dst, release.take())?;
-        let controls = if let Prepared::Staged {
-            controls: Some(scale),
-            seed,
-            ..
-        } = &prepared
-        {
-            if scene.controls.is_none() {
-                scene.controls = Some(Pipeline::rounded(device, FORMAT)?);
+        let controls =
+            if let (Fixture::Controls, Prepared::Staged { seed, .. }) = (&fixture, &prepared) {
+                let scale = controls::SCALES[frame];
+                controls::pack(slot.mapped()?, scale);
+                Some(controls::expected(scale, *seed))
+            } else {
+                None
+            };
+        if let (Fixture::Atlas(items), Some(batch)) = (&fixture, &mut scene.sprites) {
+            let job = &items[frame];
+            // This verifier waits on the previous submission before replacing
+            // the batch, so no in-flight command can lose its descriptor set.
+            *batch = batch.stage(gpu, device, EXTENT, &job.pages, slot.mapped()?, base_bytes)?;
+            if (batch.uploaded == 0) != job.moved {
+                return Err(format!(
+                    "unexpected {} uploaded atlas bytes at frame {frame}",
+                    batch.uploaded
+                )
+                .into());
             }
-            controls::pack(slot.mapped()?, *scale);
-            Some(controls::expected(*scale, *seed))
-        } else {
-            scene.controls = None;
-            None
-        };
+        }
         record(
             device,
             &scene,
@@ -424,7 +464,7 @@ fn verify_frames(
             slot.staging,
         );
         let (client, seed) = match prepared {
-            Prepared::Staged { color, seed, .. } => {
+            Prepared::Staged { color, seed } => {
                 slot.submit(
                     device,
                     unsafe { device.get_device_queue(family, 0) },
@@ -466,6 +506,8 @@ fn verify_frames(
                     continue;
                 }
                 (expected, u8::from(expected != pattern(x, y, seed)))
+            } else if let Fixture::Atlas(items) = &fixture {
+                items[frame].pixels[index]
             } else {
                 reference(x, y, client, seed)
             };
@@ -549,6 +591,9 @@ pub(super) fn render(
 ) -> vk::ImageMemoryBarrier2<'static> {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
     scene.source.prepare(cmd, staging);
+    if let Some(sprites) = &scene.sprites {
+        sprites.prepare(cmd, staging);
+    }
     let transition = vk::ImageMemoryBarrier2::default()
         .image(image)
         .subresource_range(COLOR)
@@ -604,6 +649,8 @@ pub(super) fn render(
                 offset + CONTROL_OFFSET as u64,
                 controls::COUNT as u32,
             );
+        } else if let Some(sprites) = &scene.sprites {
+            sprites.draw(&scene.textures, cmd, extent, clip, staging);
         } else {
             scene
                 .solids
