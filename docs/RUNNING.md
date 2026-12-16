@@ -164,7 +164,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/check-vulkan-nested.sh
 ```
 
-With `--bridge`, the script checks both blit and sampled presentation, including partial repairs, translucent pixels and swapchain replacement. To run SHM and DRM timeline clients against the default backend and a second Strata desktop using sampled presentation:
+With `--bridge`, the script checks both blit and sampled presentation, including partial repairs, translucent pixels and swapchain replacement. The sampled check repeats this sequence for each explicit ARGB8888 layout shared by EGL and Vulkan that GBM can allocate and GLES can bind. It prints the modifier and plane count for each run. Unavailable producer layouts are reported as skipped; an import or pixel-check failure fails the test. To run SHM and DRM timeline clients against the default backend and a second Strata desktop using sampled presentation:
 
 ```sh
 cargo build --locked --example client-buffer-sync
@@ -187,4 +187,4 @@ Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vend
 
 ### Experimental nested Vulkan presentation
 
-In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This uses a Vulkan blit. Replace `--vulkan-present` with `--vulkan-sampled-present` to draw the same shared image directly into a swapchain color attachment using a textured quad. Both use GLES for composition and Vulkan for presentation. It requires a shared render node, a renderable linear ARGB8888 GBM buffer, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Unsupported configurations report an error. Omit the flag to use the default GLES path. Neither option supports native KMS.
+In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This uses a Vulkan blit. Replace `--vulkan-present` with `--vulkan-sampled-present` to draw the same shared image directly into a swapchain color attachment using a textured quad. Both use GLES for composition and Vulkan for presentation. Both require a shared render node, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Blit requires a linear ARGB8888 GBM buffer. Sampled presentation prefers linear but can also use explicit non-linear layouts that EGL can render to and Vulkan can sample. Unsupported configurations report an error. Omit the flag to use the default GLES path. Neither option supports native KMS.

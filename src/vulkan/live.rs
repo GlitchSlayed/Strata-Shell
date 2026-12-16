@@ -6,7 +6,7 @@ use crate::output_damage::{DamageHistory, DamageSet, Region};
 use smithay::{
     backend::{
         allocator::{
-            Fourcc, Modifier,
+            Buffer, Fourcc, Modifier,
             dmabuf::{AsDmabuf, Dmabuf},
             gbm::{GbmBuffer, GbmDevice},
         },
@@ -38,6 +38,7 @@ pub(crate) struct Presentation {
     expected: Option<Vec<u8>>,
     partial_checks: usize,
     sampled: bool,
+    modifiers: Vec<Modifier>,
     pub renderer: GlesRenderer,
     gbm: GbmDevice<File>,
     family: u32,
@@ -114,10 +115,16 @@ impl Presentation {
                 let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
                 let (device, family) =
                     open_device(&gpu, Some(&surface), super::Probe::LinuxInterop)?;
-                Ok((renderer, LogicalDevice(device), family, open()?))
+                let device = LogicalDevice(device);
+                let modifiers = if sampled {
+                    super::modifiers::sampled(&gpu, &renderer)?
+                } else {
+                    vec![Modifier::Linear]
+                };
+                Ok((renderer, device, family, open()?, modifiers))
             };
             match prepare() {
-                Ok((renderer, device, family, gbm)) => {
+                Ok((renderer, device, family, gbm, modifiers)) => {
                     eprintln!(
                         "Nested Vulkan presentation on {} with GLES composition via {}",
                         gpu.name(),
@@ -128,6 +135,7 @@ impl Presentation {
                         expected: verify.then(Vec::new),
                         partial_checks: 0,
                         sampled,
+                        modifiers,
                         renderer,
                         device,
                         family,
@@ -148,8 +156,54 @@ impl Presentation {
         <(i32, i32)>::from(self.surface.host.window().surface_size()).into()
     }
 
-    fn resize(&mut self, size: Size<i32, Physical>) -> Result<(), Error> {
+    fn allocate_stage(
+        &mut self,
+        extent: vk::Extent2D,
+        modifier: Modifier,
+    ) -> Result<Dmabuf, Error> {
+        let bo = self.gbm.create_buffer_object_with_modifiers::<()>(
+            extent.width,
+            extent.height,
+            Fourcc::Argb8888,
+            [modifier].into_iter(),
+        )?;
+        let mut stage = GbmBuffer::from_bo(bo, false).export()?;
+        if stage.format().modifier != modifier {
+            return Err("GBM returned a different modifier than requested".into());
+        }
+        drop(self.renderer.bind(&mut stage)?);
+        Ok(stage)
+    }
+
+    // Once the producer can render to an advertised layout, an import or
+    // pipeline failure is an error, not a reason to skip verification.
+    fn import_stage(
+        &self,
+        stage: &Dmabuf,
+        format: vk::Format,
+        extent: vk::Extent2D,
+    ) -> Result<Transfer, Error> {
         let device = &self.device.0;
+        Ok(if self.sampled {
+            Transfer::Sampled(Box::new(super::sampled_present::Sampled::new(
+                &self.gpu,
+                device,
+                self.family,
+                stage.clone(),
+                format,
+                extent,
+            )?))
+        } else {
+            Transfer::Blit(Imported::new(
+                &self.gpu,
+                device,
+                stage.clone(),
+                vk::ImageUsageFlags::TRANSFER_SRC,
+            )?)
+        })
+    }
+
+    fn resize(&mut self, size: Size<i32, Physical>) -> Result<(), Error> {
         let width = u32::try_from(size.w)?;
         let height = u32::try_from(size.h)?;
         let mut usage = if self.sampled {
@@ -191,31 +245,25 @@ impl Presentation {
         if info.image_extent.width != width || info.image_extent.height != height {
             return Err("unsupported nested extent".into());
         }
-        let bo = self.gbm.create_buffer_object_with_modifiers::<()>(
-            width,
-            height,
-            Fourcc::Argb8888,
-            [Modifier::Linear].into_iter(),
-        )?;
-        let mut stage = GbmBuffer::from_bo(bo, false).export()?;
-        drop(self.renderer.bind(&mut stage)?);
-        let source = if self.sampled {
-            Transfer::Sampled(Box::new(super::sampled_present::Sampled::new(
-                &self.gpu,
-                device,
-                self.family,
-                stage.clone(),
-                info.image_format,
-                info.image_extent,
-            )?))
-        } else {
-            Transfer::Blit(Imported::new(
-                &self.gpu,
-                device,
-                stage.clone(),
-                vk::ImageUsageFlags::TRANSFER_SRC,
-            )?)
-        };
+        // EGL and Vulkan queries are only an upper bound. GBM can still
+        // reject a layout at a particular size. Never silently use implicit.
+        let mut selected = None;
+        for index in 0..self.modifiers.len() {
+            let modifier = self.modifiers[index];
+            match self.allocate_stage(info.image_extent, modifier) {
+                Ok(stage) => {
+                    selected = Some(stage);
+                    break;
+                }
+                Err(error) => eprintln!(
+                    "Rejected internal ARGB8888 modifier {:#018x}: {error}",
+                    u64::from(modifier)
+                ),
+            }
+        }
+        let stage = selected.ok_or("no usable shared composition layout")?;
+        let source = self.import_stage(&stage, info.image_format, info.image_extent)?;
+        let device = &self.device.0;
         let api = khr::swapchain::Device::new(self.gpu.instance().handle(), device);
         let capacity = if let Some(expected) = &mut self.expected {
             let bytes = (width as usize)
@@ -538,6 +586,50 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
     let instance = nested::instance()?;
     let surface = nested::Surface::new(&instance)?;
     let mut presenter = Presentation::create(&instance, surface, true, sampled)?;
+    let size = presenter.size();
+    let selected = presenter.output.as_ref().unwrap().stage.format().modifier;
+    verify_frames(&mut presenter)?;
+    // Stage-only probes exercise layouts which are not the normal preference.
+    // Do not put a fallback in this loop: each reported layout must really run.
+    for modifier in presenter.modifiers.clone() {
+        if modifier == selected {
+            continue;
+        }
+        let extent = vk::Extent2D {
+            width: size.w as u32,
+            height: size.h as u32,
+        };
+        let stage = match presenter.allocate_stage(extent, modifier) {
+            Ok(stage) => stage,
+            Err(error) => {
+                eprintln!(
+                    "Skipped unallocatable ARGB8888 modifier {:#018x}: {error}",
+                    u64::from(modifier)
+                );
+                continue;
+            }
+        };
+        let source = presenter.import_stage(&stage, vk::Format::B8G8R8A8_UNORM, extent)?;
+        // Every verified frame waits for its command fence. The swapchain can
+        // still be presenting, but has no outstanding reads of this stage.
+        let output = presenter.output.as_mut().unwrap();
+        output.source = source;
+        output.stage = stage;
+        presenter.modifiers = vec![modifier];
+        presenter.partial_checks = 0;
+        verify_frames(&mut presenter)?;
+    }
+    Ok(())
+}
+
+fn verify_frames(presenter: &mut Presentation) -> Result<(), Error> {
+    let sampled = presenter.sampled;
+    let stage = &presenter.output.as_ref().unwrap().stage;
+    eprintln!(
+        "Checking ARGB8888 stage {:#018x} ({} planes)",
+        u64::from(stage.format().modifier),
+        stage.num_planes()
+    );
     let size = presenter.size();
     if size.w < 180 || size.h < 100 {
         return Err("bridge test surface too small".into());
