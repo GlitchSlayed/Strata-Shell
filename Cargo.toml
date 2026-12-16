@@ -6,6 +6,8 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"], optional = true }
+scopeguard = { version = "1", optional = true }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
@@ -40,7 +42,7 @@ relm4 = { version = "0.10", default-features = false, optional = true }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 
 [features]
-vulkan = ["smithay/backend_vulkan"]
+vulkan = ["smithay/backend_vulkan", "dep:gpu-allocator", "dep:scopeguard"]
 settings-app = ["dep:adw","dep:roxmltree","dep:relm4"]
 
 [[bin]]

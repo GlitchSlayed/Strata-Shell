@@ -36,6 +36,24 @@ These are submitted rows of render_us with nearest-rank tails. Each p99 is the s
 
 ## Vulkan device bring-up
 
-Build with `cargo build --locked --release --features vulkan --bin strata-shell` and run `target/release/strata-shell --check-vulkan` with an optional DRM primary or render node path. Set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LOADER_DEBUG=layer` to confirm validation was inserted. This command exits after device creation and destruction. Normal sessions still use GLES.
+Build with `cargo build --locked --release --features vulkan --bin strata-shell` and run `target/release/strata-shell --check-vulkan` with an optional DRM primary or render node path. Set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LOADER_DEBUG=layer` to confirm validation was inserted. The probe renders offscreen and exits after readback and device destruction. Normal sessions still use GLES.
 
-Smithay supplies the instance and DRM identity. The probe requests Vulkan 1.3, tests graphics queue availability, dynamic rendering, synchronization2, external semaphore sync FD exchange and individual BGRA8 modifier usage queries. On Fedora 45 validation loaded for RADV NAVI10 and llvmpipe with no reported validation errors. RADV reported five sampled import and five color export candidates, llvmpipe one each. Both AMD node paths matched. Forcing the software ICD with the AMD primary node returned failure. Actual buffer exchange, image rendering and scanout require separate tests before publishing any of these candidates to clients.
+Smithay supplies the instance and DRM identity. The probe requests Vulkan 1.3, tests graphics queue availability, dynamic rendering, synchronization2, external semaphore sync FD exchange and individual BGRA8 modifier usage queries. On Fedora 45 validation loaded for RADV NAVI10 and llvmpipe with no reported validation errors. RADV reported five sampled import and five color export candidates, llvmpipe one each. Both AMD node paths matched. Forcing the software ICD with the AMD primary node returned failure. Actual client buffer exchange, surface composition and scanout require separate tests before publishing any of these candidates to clients.
+
+### Offscreen verification
+
+The Vulkan feature uses gpu-allocator 0.28 with dedicated color and readback allocations for this startup check. A graphics command pool records dynamic rendering, an asymmetric red clear on blue, synchronization2 transitions and a tightly packed image copy. A submission fence protects host reads and teardown. The check compares all 6,144 BGRA8 pixels, including alpha.
+
+Run the probe separately for each ICD to avoid one successful device masking failures on another. With Khronos validation installed, run the following on Fedora x86-64.
+
+```sh
+export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+export VK_LOADER_DEBUG=layer
+for driver in radeon lvp; do
+    VK_DRIVER_FILES="/usr/share/vulkan/icd.d/${driver}_icd.x86_64.json" \
+        target/release/strata-shell --check-vulkan || exit 1
+done
+```
+
+Both RADV and llvmpipe passed the pixel comparison. Loader traces confirmed the validation layer was inserted for each device. Neither run reported a validation error or synchronization hazard.

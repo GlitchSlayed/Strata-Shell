@@ -8,6 +8,8 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod offscreen;
+
 type Error = Box<dyn std::error::Error>;
 
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
@@ -127,12 +129,11 @@ fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
         .queue_create_infos(&queue)
         .enabled_extension_names(&names)
         .push_next(&mut enabled);
-    // No work is submitted and the probe owns all device resources.
-    unsafe {
-        let device = instance.create_device(physical, &info, None)?;
-        device.destroy_device(None);
-    }
-    println!("  logical device created with dynamic rendering and synchronization2");
+    // The guard outlives all resources and the fence wait in the offscreen pass.
+    let device = unsafe { instance.create_device(physical, &info, None)? };
+    let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
+    offscreen::verify(gpu, &device, family)?;
+    println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
     Ok(())
 }
 
