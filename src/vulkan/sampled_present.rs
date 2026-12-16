@@ -50,6 +50,7 @@ impl Sampled {
         slot: &mut Slot,
         image: vk::Image,
         view: vk::ImageView,
+        client: Option<&Source>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
@@ -63,11 +64,17 @@ impl Sampled {
             .len()
             .checked_sub(TEXTURE_STRIDE)
             .ok_or("missing sample instance")?;
+        // Unlike the GL framebuffer, a normal Wayland DMA-BUF starts at the top.
+        let (source, origin, dy) = if let Some(client) = client {
+            (client, [0., 0.], [0., 1.])
+        } else {
+            (&self.source, [0., 1.], [0., -1.])
+        };
         Sample {
             bounds: area,
-            origin: [0., 1.],
+            origin,
             dx: [1., 0.],
-            dy: [0., -1.],
+            dy,
             opacity: 1.,
         }
         .pack(&mut data[offset..], extent);
@@ -98,7 +105,7 @@ impl Sampled {
                 color: vk::ClearColorValue { float32: [0.; 4] },
             })
             .store_op(vk::AttachmentStoreOp::STORE);
-        self.source.prepare(cmd, slot.staging);
+        source.prepare(cmd, slot.staging);
         unsafe {
             device.cmd_pipeline_barrier2(
                 cmd,
@@ -111,7 +118,7 @@ impl Sampled {
                     .layer_count(1)
                     .color_attachments(&[attachment]),
             );
-            self.pipeline.bind_source(cmd, self.source.set);
+            self.pipeline.bind_source(cmd, source.set);
             for region in repair {
                 let clip = vk::Rect2D::default()
                     .offset(vk::Offset2D {
@@ -127,7 +134,7 @@ impl Sampled {
             }
             device.cmd_end_rendering(cmd);
         }
-        self.source.release(cmd);
+        source.release(cmd);
         Ok(dest
             .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
             .new_layout(Layout::PRESENT_SRC_KHR)

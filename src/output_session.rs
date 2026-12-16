@@ -256,6 +256,8 @@ pub fn init_output(
     let native_lookahead = matches!(&host, Host::Kms(..))
         && std::env::var_os("STRATA_PROFILE_KMS_SERIAL").as_deref() != Some(std::ffi::OsStr::new("1"));
     let allow_scanout = matches!(&host, Host::Kms(..)) && std::env::var_os("STRATA_PROFILE_KMS_COMPOSE_ONLY").as_deref() != Some(std::ffi::OsStr::new("1"));
+    let allow_sample = cfg!(feature = "vulkan") && matches!(&host, Host::Nested(..))
+        && std::env::args_os().any(|arg| arg == "--vulkan-sampled-present");
     let window_host = host.clone();
     let window_output = output.clone();
     let mut redraw = move |state: &mut Smallvil| {
@@ -550,7 +552,7 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
-            let direct = if allow_scanout && fullscreen
+            let direct = if (allow_scanout || allow_sample) && fullscreen
                 && scene.shell_layer_empty && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && !view.color.active() && scene.cycle_border.is_none() && scene.focus_border.is_none()

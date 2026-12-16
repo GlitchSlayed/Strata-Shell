@@ -124,6 +124,20 @@ impl Layer {
     }
 }
 impl Candidate {
+    /// Reuse the existing dispatch-side fullscreen coverage proof for Vulkan
+    /// sampling. No overlay, scaling, fractional overhang or implicit layout.
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn sampleable(&self, size: Size<i32, Physical>) -> Option<(&Buffer, &Dmabuf)> {
+        let b = &self.primary.layout;
+        (self.overlay.is_none()
+            && self.primary.geometry.destination == Rectangle::from_size(size)
+            && b.format().code == Fourcc::Xrgb8888
+            && b.format().modifier == smithay::backend::allocator::Modifier::Linear
+            && b.num_planes() == 1
+            && b.offsets().next() == Some(0))
+        .then_some((&self.primary.attachment, b))
+    }
+
     pub(crate) fn has_overlay(&self) -> bool {
         self.overlay.is_some()
     }

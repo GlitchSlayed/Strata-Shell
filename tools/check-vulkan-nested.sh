@@ -17,13 +17,15 @@ fi
 client=
 node=
 pixels=no
-if [[ $# == 1 && $1 == --client-pixels && $bridge == no ]]; then
+if [[ ${1:-} == --client-pixels && $bridge == no ]]; then
     pixels=yes
+    shift
     command -v weston-screenshooter >/dev/null || { echo 'Missing weston-screenshooter' >&2; exit 2; }
     python3 -B -c 'from PIL import Image, ImageChops'
-elif (( $# )); then
+fi
+if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge] [--render-node /dev/dri/renderD…] | --client-pixels" >&2
+        echo "Usage: $0 [--bridge | --client-pixels] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
@@ -134,6 +136,16 @@ CAPTURE
         child=$!
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
+        if [[ -n $node ]]; then
+            if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode"; then
+                tail -n 30 "$log" >&2
+                exit 1
+            fi
+            if [[ $mode == sampled ]] && ! grep -q 'Vulkan sampled fullscreen XRGB client without GLES composition' "$log"; then
+                echo 'Fullscreen pixels matched but Vulkan client sampling was not exercised.' >&2
+                exit 1
+            fi
+        fi
         for suite in precommit-child stack; do
             if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
                 --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \

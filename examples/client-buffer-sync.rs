@@ -188,6 +188,7 @@ impl Session {
         &mut self,
         path: &std::ffi::OsStr,
         render_node: bool,
+        fullscreen: bool,
         manager: &manager::WpLinuxDrmSyncobjManagerV1,
     ) -> Result<()> {
         use smithay::backend::drm::{DrmNode, NodeType};
@@ -198,6 +199,15 @@ impl Session {
         let q = self.queue.handle();
         let dma: dma::ZwpLinuxDmabufV1 = self.globals.bind(&q, 3..=3, ())?;
         let mut storage = None;
+        let (w, h) = if fullscreen {
+            let (w, h) = self.state.size;
+            if !render_node || w == 0 || h == 0 || w > 8192 || h > 8192 {
+                return Err("Expected bounded fullscreen dimensions and a render node".into());
+            }
+            (w, h)
+        } else {
+            (64, 64)
+        };
         let (fd, offset, pitch) = if render_node {
             use smithay::backend::allocator::{
                 Modifier,
@@ -209,15 +219,20 @@ impl Session {
             }
             let gbm = GbmDevice::new(card.0.try_clone()?)?;
             let bo = gbm.create_buffer_object_with_modifiers::<()>(
-                64,
-                64,
+                w,
+                h,
                 DrmFourcc::Xrgb8888,
                 [Modifier::Linear].into_iter(),
             )?;
             let mut input = GbmBuffer::from_bo(bo, false);
-            input.map_mut(0, 0, 64, 64, |map| {
-                for pixel in map.buffer_mut().chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+            input.map_mut(0, 0, w, h, |map| {
+                if fullscreen {
+                    let stride = map.stride() as usize;
+                    scanout::paint(map.buffer_mut(), stride, (w, h), 0);
+                } else {
+                    for pixel in map.buffer_mut().chunks_exact_mut(4) {
+                        pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+                    }
                 }
             })?;
             let layout = input.export()?;
@@ -246,8 +261,8 @@ impl Session {
         let params = dma.create_params(&q, ());
         params.add(fd.as_fd(), 0, offset, pitch, 0, 0);
         let buffer = params.create_immed(
-            64,
-            64,
+            w as i32,
+            h as i32,
             DrmFourcc::Xrgb8888 as u32,
             params::Flags::empty(),
             &q,
@@ -273,6 +288,11 @@ impl Session {
         }
         card.syncobj_timeline_signal(&[producer], &[1])?;
         self.until("first DMA-BUF frame", |s| Ok(s.frames == 1))?;
+        if fullscreen {
+            println!("fullscreen prime {w} {h}");
+            std::io::stdout().flush()?;
+            std::io::stdin().read_line(&mut String::new())?;
+        }
         // A second attachment of the same wl_buffer has its own release point.
         binding.set_acquire_point(&acquire, 0, 1);
         binding.set_release_point(&release, 0, 2);
@@ -280,6 +300,36 @@ impl Session {
         self.until("second frame and first release", |s| {
             Ok(s.frames == 2 && card.point(reader)? == 1)
         })?;
+        binding.destroy();
+        if fullscreen {
+            // Changing source type on the same fullscreen surface must restore
+            // the composed stage, not replay the previous PRIME image.
+            let shm: wl_shm::WlShm = self.globals.bind(&q, 1..=1, ())?;
+            let mut pixels = tempfile::tempfile()?;
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            scanout::paint(&mut data, w as usize * 4, (w, h), 1);
+            pixels.write_all(&data)?;
+            let pool = shm.create_pool(pixels.as_fd(), data.len() as i32, &q, ());
+            let fallback = pool.create_buffer(
+                0,
+                w as i32,
+                h as i32,
+                (w * 4) as i32,
+                wl_shm::Format::Xrgb8888,
+                &q,
+                (),
+            );
+            pool.destroy();
+            self.surface.damage(0, 0, w as i32, h as i32);
+            self.attach(&fallback);
+            self.until("SHM fallback and second release", |s| {
+                Ok(s.frames == 3 && card.point(reader)? == 2)
+            })?;
+            println!("fullscreen shm {w} {h}");
+            std::io::stdout().flush()?;
+            std::io::stdin().read_line(&mut String::new())?;
+            fallback.destroy();
+        }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.until("second release", |_| Ok(card.point(reader)? >= 2))?;
@@ -301,7 +351,6 @@ impl Session {
             return Err("Acquire timeline unexpectedly advanced".into());
         }
         pending.destroy();
-        binding.destroy();
         buffer.destroy();
         acquire.destroy();
         release.destroy();
@@ -326,13 +375,15 @@ fn main() -> Result<()> {
         Some(
             "--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
         ) => None,
-        Some("--render-node") => Some(args.next().ok_or("Expected a DRM render node")?),
+        Some("--render-node" | "--fullscreen-render-node") => {
+            Some(args.next().ok_or("Expected a DRM render node")?)
+        }
         Some("--card" | "--scanout-card" | "--scanout-cadence" | "--overlay-card") => {
             Some(args.next().ok_or("Expected a DRM primary-node path")?)
         }
         _ => {
             return Err(
-                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
+                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
                     .into(),
             );
         }
@@ -362,7 +413,9 @@ fn main() -> Result<()> {
     top.set_title("Strata buffer synchronization test".into());
     if matches!(
         mode,
-        Some("--scanout-card" | "--scanout-cadence" | "--overlay-card")
+        Some(
+            "--scanout-card" | "--scanout-cadence" | "--overlay-card" | "--fullscreen-render-node"
+        )
     ) {
         top.set_fullscreen(None);
     }
@@ -394,7 +447,8 @@ fn main() -> Result<()> {
     } else if let Some(card) = card {
         session.timelines(
             &card,
-            mode == Some("--render-node"),
+            matches!(mode, Some("--render-node" | "--fullscreen-render-node")),
+            mode == Some("--fullscreen-render-node"),
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         )?;
     } else {

@@ -649,7 +649,7 @@ impl Render {
             Content::Lock(surface, update, temperature) => {
                 self.prepared_clients = Default::default();
                 let draw = update != crate::session_lock::LockUpdate::Unchanged || self.last.is_some()
-                    || matches!(&self.backend, crate::presentation::Graphics::Kms(b) if b.client_active());
+                    || self.backend.client_active();
                 if self.last.is_some() || update == crate::session_lock::LockUpdate::Full {
                     self.images.suspend();
                     if let Some(blur) = &mut self.blur { blur.release_filter_workspace(); }
@@ -679,6 +679,35 @@ impl Render {
         if let Some(next) = desktop.transitions.take() {
             self.transitions = next;
         }
+        #[cfg(feature = "vulkan")]
+        if let crate::presentation::Graphics::Vulkan(vulkan) = &mut self.backend
+            && let Some(client) = &desktop.direct
+            && scene.osd.is_none() && !self.force_full_composition
+            && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
+            && vulkan.present_client(client, size)?
+        {
+            // Returning to shell composition must not reuse the retained GLES
+            // picture or its damage history from before this client frame.
+            self.discard_desktop();
+            self.prepared_clients = Default::default();
+            if let Some(blur) = &mut self.blur { blur.clear_previews(); }
+            let mut done = Done::default();
+            done.callback_clock = self.backend.submitted_clock();
+            if track_windows {
+                done.windows = scene.windows.first().map(|(window, _)|
+                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+            }
+            if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
+                let pixels = i64::from(size.w) * i64::from(size.h);
+                if let Err(error) = trace.record(origin, "vulkan-fullscreen-client",
+                    self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
+                    [start, start, start, start], [pixels, pixels], &[], Default::default(), Default::default()) {
+                    eprintln!("Could not write Vulkan fullscreen trace: {error}");
+                    self.stop_trace();
+                }
+            }
+            return Ok(done);
+        }
         if let crate::presentation::Graphics::Kms(native) = &mut self.backend {
             if let Some(client) = &desktop.direct
                 && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
@@ -701,7 +730,7 @@ impl Render {
                     self.banner_underlay_texture = Default::default();
                     if track_windows {
                         done.windows = scene.windows.first().map(|(window, _)|
-                            crate::frame_callbacks::visibility::PresentedWindows::Scanout(window.clone()));
+                            crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
                     }
                     self.animate = false;
                     self.osd_deadline = None;

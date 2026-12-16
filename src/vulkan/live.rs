@@ -39,6 +39,7 @@ pub(crate) struct Presentation {
     partial_checks: usize,
     sampled: bool,
     modifiers: Vec<Modifier>,
+    client_active: bool,
     pub renderer: GlesRenderer,
     gbm: GbmDevice<File>,
     family: u32,
@@ -136,6 +137,7 @@ impl Presentation {
                         partial_checks: 0,
                         sampled,
                         modifiers,
+                        client_active: false,
                         renderer,
                         device,
                         family,
@@ -355,28 +357,128 @@ impl Presentation {
         Ok((&mut self.renderer, fb))
     }
 
+    pub(crate) fn client_active(&self) -> bool {
+        self.client_active
+    }
+
     pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
-        match self.present_once(dirty) {
+        // A client frame replaced the whole swapchain image. Never trust
+        // desktop damage from before it, even when returning to a lock layer.
+        let full = [Region::from_size(self.output.as_ref().unwrap().size)];
+        let dirty = if std::mem::take(&mut self.client_active) {
+            &full[..]
+        } else {
+            dirty
+        };
+        match self.present_once(dirty, None) {
             Err(error)
                 if error.downcast_ref::<vk::Result>()
                     == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) =>
             {
                 // Retry only once. The new image has no history and receives a full repair.
                 self.resize(self.output.as_ref().unwrap().size)?;
-                self.present_once(dirty)
+                self.present_once(dirty, None)
             }
             result => result,
         }
     }
 
-    fn present_once(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    /// Only an opaque, unscaled, single-layer attachment with an explicit
+    /// acquire may bypass the GLES stage. Reject before touching WSI, so the
+    /// caller can still compose the complete captured desktop on GLES.
+    pub(crate) fn present_client(
+        &mut self,
+        client: &crate::kms::native::Candidate,
+        size: Size<i32, Physical>,
+    ) -> Result<bool, Error> {
+        if !self.sampled || self.expected.is_some() || self.size() != size {
+            return Ok(false);
+        }
+        let Some((attachment, layout)) = client.sampleable(size) else {
+            return Ok(false);
+        };
+        let acquire = match attachment.export_acquire_sync_file() {
+            Ok(Some(fd)) => fd,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                // Re-enter the existing synchronized GLES renderer with the
+                // original attachment; never sample without the required wait.
+                eprintln!("Vulkan acquire export unavailable, using GLES: {error}");
+                return Ok(false);
+            }
+        };
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|o| o.recreate || o.size != size)
+        {
+            self.resize(size)?;
+        }
+        let extent = vk::Extent2D {
+            width: size.w as u32,
+            height: size.h as u32,
+        };
+        let source = match super::texture::Source::from_dmabuf(
+            &self.gpu,
+            &self.device.0,
+            self.family,
+            layout.clone(),
+            extent,
+        ) {
+            Ok(source) => source,
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<vk::Result>().copied(),
+                    None | Some(
+                        vk::Result::ERROR_FORMAT_NOT_SUPPORTED
+                            | vk::Result::ERROR_INVALID_EXTERNAL_HANDLE
+                    )
+                ) =>
+            {
+                eprintln!("Vulkan client import unavailable, using GLES: {error}");
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        // Full repair on both entry and exit, irrespective of old swapchain
+        // ages. The caller retains the protocol attachment until the command
+        // fence has retired, so this synchronous path needs no release export.
+        let result = self.present_once(&[Region::from_size(size)], Some((&source, acquire)));
+        if let Err(error) = result {
+            if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) {
+                self.output.as_mut().unwrap().recreate = true;
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if !self.client_active {
+            eprintln!("Vulkan sampled fullscreen XRGB client without GLES composition");
+            self.client_active = true;
+        }
+        Ok(true)
+    }
+
+    fn present_once(
+        &mut self,
+        dirty: &[Region],
+        client: Option<(&super::texture::Source, std::os::fd::OwnedFd)>,
+    ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
-        let mut target = self.renderer.bind(&mut output.stage)?;
-        let sync = self
-            .renderer
-            .render(&mut target, output.size, Transform::Flipped180)?
-            .finish()?;
+        let (client, acquire) = if let Some((source, fd)) = client {
+            (Some(source), Some(fd))
+        } else {
+            let mut target = self.renderer.bind(&mut output.stage)?;
+            let sync = self
+                .renderer
+                .render(&mut target, output.size, Transform::Flipped180)?
+                .finish()?;
+            let fd = sync.export();
+            if fd.is_none() {
+                sync.wait()?;
+            }
+            (None, fd)
+        };
         let slot = output.frames.begin()?;
         let cmd = slot.cmd;
         let mut waits = vec![
@@ -384,10 +486,10 @@ impl Presentation {
                 .semaphore(slot.acquired)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         ];
-        // The imported EGL fence protects the stage. The WSI semaphore separately
+        // The imported fence protects the stage or the client. WSI separately
         // protects the acquired destination image.
         unsafe {
-            if let Some(fd) = sync.export() {
+            if let Some(fd) = acquire {
                 let api =
                     khr::external_semaphore_fd::Device::new(self.gpu.instance().handle(), device);
                 api.import_semaphore_fd(
@@ -403,8 +505,6 @@ impl Presentation {
                         .semaphore(output.producer)
                         .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
                 );
-            } else {
-                sync.wait()?;
             }
             let (index, suboptimal) = output.api.acquire_next_image(
                 output.chain,
@@ -432,6 +532,7 @@ impl Presentation {
                     slot,
                     image,
                     output.views[index as usize],
+                    client,
                     age.is_some(),
                     repair.as_slice(),
                 )?,
@@ -549,7 +650,7 @@ impl Presentation {
                     .swapchains(&[output.chain])
                     .image_indices(&[index]),
             );
-            // GLES can write the shared stage again only after Vulkan relinquishes ownership.
+            // Keep the sampled attachment and all imported views until reads retire.
             slot.wait(device)?;
             if let Some(expected) = &self.expected {
                 let actual = slot

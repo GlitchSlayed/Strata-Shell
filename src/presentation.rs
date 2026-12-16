@@ -122,6 +122,14 @@ pub(crate) enum Graphics {
     Kms(Box<native::Graphics>),
 }
 impl Graphics {
+    pub(crate) fn client_active(&self) -> bool {
+        match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(presenter) => presenter.client_active(),
+            Self::Kms(native) => native.client_active(),
+            Self::Nested(_) => false,
+        }
+    }
     pub(crate) fn submitted_clock(&self) -> crate::output_timing::CallbackClock {
         use crate::output_timing::CallbackClock;
         match self {

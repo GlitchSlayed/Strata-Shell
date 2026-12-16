@@ -797,6 +797,12 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
                 .unwrap();
             let scale = f64::from(extent) / 64.;
             let cand = Candidate::surface(root, (64, 64).into(), (extent, extent).into(), scale);
+            #[cfg(feature = "vulkan")]
+            if let Some(candidate) = &cand {
+                let pixels = (extent, extent).into();
+                assert_eq!(candidate.sampleable(pixels).is_some(), route == Primary, "{name}");
+                assert!(candidate.sampleable((extent - 1, extent).into()).is_none());
+            }
             if mapped == 1 && extent == 80 {
                 for mode in [(79, 79), (79, 80), (80, 79)] {
                     assert_eq!(
