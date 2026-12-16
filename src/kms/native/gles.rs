@@ -9,7 +9,7 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf, gbm::GbmDevice},
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, ExportMem, Frame, Offscreen, Renderer,
+            Bind, ExportMem, Frame, Renderer,
             gles::{GlesRenderer, GlesTarget, GlesTexture},
         },
     },
@@ -23,16 +23,18 @@ use std::{fs::File, path::Path, sync::Arc, time::{Duration, Instant}};
 const OUTPUT_FORMAT: Fourcc = Fourcc::Xbgr8888;
 
 mod transfer;
+mod composition;
+use composition::Composition;
 use transfer::{Transfer, TransferPolicy};
 
 pub(crate) struct Graphics {
     submitted: Option<Submitted>,
     pub(crate) renderer: GlesRenderer,
     pub(crate) software_renderer: bool,
-    stage: GlesTexture,
+    // Restore the original CRTCs before dropping any imported target.
     scanout: Scanout,
+    composition: Composition,
     transfer_policy: TransferPolicy,
-    transfer: Transfer,
     history: DamageHistory,
     populated: [bool; 2],
     trace: Trace,
@@ -95,26 +97,21 @@ impl Graphics {
         let software = crate::presentation::check_renderer(&mut renderer)?;
         let force_gles = std::env::var_os("STRATA_PROFILE_KMS_GLES").as_deref()
             == Some(std::ffi::OsStr::new("1"));
-        let mut scanout = Scanout::new(output)?;
-        let size = scanout.output.mode.size;
-        let stage = renderer.create_buffer(OUTPUT_FORMAT, (size.w, size.h).into())?;
         let transfer_policy = TransferPolicy::new(software, force_gles);
-        let transfer = transfer_policy.prepare(&mut renderer, &stage, &mut scanout.slots)?;
-        match transfer {
-            Transfer::Readback(_) if software => eprintln!("KMS presentation: software GLES readback"),
-            Transfer::Readback(_) => eprintln!("KMS presentation: GLES readback"),
-            Transfer::Gpu(_) => eprintln!("KMS presentation: GLES to scanout DMA-BUF"),
-        }
+        let (composition, slots) = Composition::prepare(
+            &output, &mut renderer, transfer_policy, output.mode.size.into(), None,
+        )?;
+        let scanout = Scanout::with_slots(output, slots)?;
+        composition.log(software);
         let trace = Trace::open(&scanout.output);
         let mut gpu=Self {
             submitted: None,
             software_renderer: software,
             trace,
             renderer,
-            stage,
             scanout,
+            composition,
             transfer_policy,
-            transfer,
             history: Default::default(),
             populated: [false; 2],
         };
@@ -155,24 +152,10 @@ impl Graphics {
             return Ok(());
         }
         let size = (mode.width as u32, mode.height as u32);
-        let mut slots = [Slot::allocate(output, size)?, Slot::allocate(output, size)?];
-        let stage = self
-            .renderer
-            .create_buffer(OUTPUT_FORMAT, (mode.width, mode.height).into())?;
-        // Start with a black primary even if a trial expires while the session is locked.
-        let mut transfer = self.transfer_policy.prepare(&mut self.renderer, &stage, &mut slots)?;
-        match &mut transfer {
-            Transfer::Readback(_) => {
-                output.card.map_dumb_buffer(&mut slots[0].storage)?.fill(0);
-            }
-            Transfer::Gpu(buffers) => {
-                let mut fb = self.renderer.bind(&mut buffers[0])?;
-                let size=(mode.width,mode.height).into();
-                let mut pass=self.renderer.render(&mut fb,size,Transform::Normal)?;
-                pass.clear([0.,0.,0.,1.].into(), &[Region::from_size(size)])?;
-                pass.finish()?.wait()?;
-            }
-        };
+        let (composition, slots) = Composition::prepare(
+            output, &mut self.renderer, self.transfer_policy,
+            (mode.width, mode.height), Some(index),
+        )?;
         let mut req = output.request_size(slots[0].framebuffer, size)?;
         if let Some((index, _)) = self
             .scanout
@@ -190,8 +173,8 @@ impl Graphics {
         self.scanout.rejected_overlay = None;
         self.history = Default::default();
         self.populated = [false; 2];
-        self.transfer = transfer;
-        self.stage = stage;
+        composition.log(self.software_renderer);
+        self.composition = composition;
         self.scanout.slots = slots;
         Ok(())
     }
@@ -199,7 +182,7 @@ impl Graphics {
         self.scanout.output.current_mode().size
     }
     pub(crate) fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>), Error> {
-        let fb = self.renderer.bind(&mut self.stage)?;
+        let fb = self.composition.bind(&mut self.renderer)?;
         Ok((&mut self.renderer, fb))
     }
     pub(crate) fn refresh_policy_changed(&self, requested: Option<bool>) -> bool {
@@ -273,12 +256,21 @@ impl Graphics {
         whole: Region,
         repair: &[Region],
     ) -> Result<Option<std::os::fd::OwnedFd>, Error> {
-        let buffers = match &mut self.transfer {
+        let pass_fence = self.scanout.output.heads.iter()
+            .all(|head| head.props.contains_key("IN_FENCE_FD"));
+        let (stage, transfer) = match &mut self.composition {
+            #[cfg(feature = "vulkan")]
+            Composition::Vulkan(output) => return output.submit(
+                &mut self.renderer, slot, self.populated[slot], repair, pass_fence,
+            ),
+            Composition::Gles { stage, transfer } => (stage, transfer),
+        };
+        let buffers = match transfer {
             Transfer::Gpu(buffers) => buffers,
             Transfer::Readback(shared) => {
                 read_slot(
                     &mut self.renderer,
-                    &mut self.stage,
+                    stage,
                     &mut self.scanout.slots[slot],
                     shared.as_ref().map(|buffers| &buffers[slot]),
                     whole.size.h,
@@ -290,15 +282,8 @@ impl Graphics {
         let error: Error = match self.renderer.bind(&mut buffers[slot]) {
             Ok(mut target) => {
                 let sync =
-                    copy_to_scanout(&mut self.renderer, &mut target, &self.stage, whole, repair)?;
-                let fence = self
-                    .scanout
-                    .output
-                    .heads
-                    .iter()
-                    .all(|head| head.props.contains_key("IN_FENCE_FD"))
-                    .then(|| sync.export())
-                    .flatten();
+                    copy_to_scanout(&mut self.renderer, &mut target, stage, whole, repair)?;
+                let fence = pass_fence.then(|| sync.export()).flatten();
                 if fence.is_none() {
                     sync.wait()?;
                 }
@@ -314,7 +299,7 @@ impl Graphics {
         // retired. The original repair therefore still describes the work due.
         read_slot(
             &mut self.renderer,
-            &mut self.stage,
+            stage,
             &mut self.scanout.slots[slot],
             Some(&buffers[slot]),
             whole.size.h,
@@ -323,7 +308,7 @@ impl Graphics {
         .map_err(|read| {
             format!("Scanout DMA-BUF bind failed ({error}). Readback failed ({read})")
         })?;
-        self.transfer = Transfer::Readback(Some(buffers.clone()));
+        *transfer = Transfer::Readback(Some(buffers.clone()));
         eprintln!("Scanout DMA-BUF bind failed ({error}). Using GLES readback for these slots");
         Ok(None)
     }
@@ -351,10 +336,7 @@ impl Graphics {
             events: std::mem::take(&mut self.scanout.events),
             trace: std::mem::take(&mut self.trace),
             tests: self.scanout.take_plane_counts(),
-            route: match self.transfer {
-                Transfer::Gpu(_) => "dmabuf",
-                Transfer::Readback(_) => "readback",
-            },
+            route: self.composition.route(),
         })
     }
 
@@ -415,8 +397,9 @@ fn read_slot(
     if repair.is_empty() {
         return Ok(());
     }
-    let pitch = slot.storage.pitch() as usize;
-    let mut dst = slot.card.map_dumb_buffer(&mut slot.storage)?;
+    let storage = slot.storage.as_mut().ok_or("cannot map a PRIME slot as dumb storage")?;
+    let pitch = storage.pitch() as usize;
+    let mut dst = slot.card.map_dumb_buffer(storage)?;
     transfer::write_slot(shared, || {
         Ok(read_pixels(renderer, stage, height, pitch, &mut dst, repair)?)
     })

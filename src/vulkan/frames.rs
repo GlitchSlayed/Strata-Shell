@@ -74,6 +74,13 @@ impl Frames {
         Ok(frames)
     }
 
+    pub fn retire(&mut self) -> Result<(), Error> {
+        for slot in &mut self.slots {
+            slot.wait(&self.device)?;
+        }
+        Ok(())
+    }
+
     pub fn begin(&mut self) -> Result<&mut Slot, Error> {
         let count = self.slots.len();
         let slot = &mut self.slots[self.next];

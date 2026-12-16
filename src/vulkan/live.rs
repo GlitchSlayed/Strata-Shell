@@ -1,6 +1,7 @@
 //! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
 use super::{
-    Error, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested, open_device, vk,
+    Error, LogicalDevice, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested,
+    open_device, vk,
 };
 use crate::output_damage::{DamageHistory, DamageSet, Region};
 use smithay::{
@@ -20,13 +21,6 @@ use std::{
     fs::File,
     os::fd::{AsRawFd, IntoRawFd},
 };
-
-struct LogicalDevice(Device);
-impl Drop for LogicalDevice {
-    fn drop(&mut self) {
-        unsafe { self.0.destroy_device(None) }
-    }
-}
 
 // Field order keeps the physical device's instance alive through device and surface destruction.
 pub(crate) struct Presentation {

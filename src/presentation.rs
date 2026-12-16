@@ -1,5 +1,7 @@
 //! Presentation choices shared by the shell event loop and its render worker.
 mod program_cache;
+mod selection;
+pub(crate) use selection::Selection;
 use crate::kms::native;
 use smithay::{
     backend::{
@@ -86,9 +88,11 @@ impl Host {
             Self::Nested(host) => {
                 #[cfg(feature = "vulkan")]
                 {
-                    let sampled = std::env::args_os().any(|arg| arg == "--vulkan-sampled-present");
-                    if sampled || std::env::args_os().any(|arg| arg == "--vulkan-present") {
-                        return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(host, sampled)?)));
+                    let choice = Selection::current()?;
+                    if matches!(choice, Selection::Blit | Selection::Sampled) {
+                        return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(
+                            host, choice == Selection::Sampled,
+                        )?)));
                     }
                 }
                 let create = |version| {

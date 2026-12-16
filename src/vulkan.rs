@@ -23,10 +23,18 @@ mod offscreen;
 mod quad;
 mod sampled_present;
 mod scanout;
+pub(crate) use scanout::NativeOutput;
 mod texture;
 mod upload;
 
 type Error = Box<dyn std::error::Error>;
+
+struct LogicalDevice(smithay::reexports::ash::Device);
+impl Drop for LogicalDevice {
+    fn drop(&mut self) {
+        unsafe { self.0.destroy_device(None) }
+    }
+}
 
 fn allocator(
     gpu: &PhysicalDevice,

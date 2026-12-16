@@ -17,7 +17,10 @@ use smithay::{
             gbm::{GbmBuffer, GbmDevice},
         },
         egl::{EGLContext, EGLDisplay},
-        renderer::{Bind, Frame, Renderer},
+        renderer::{
+            Bind, Frame, Renderer,
+            gles::{GlesRenderer, GlesTarget},
+        },
     },
     reexports::ash::Device,
     utils::Transform,
@@ -129,6 +132,203 @@ impl OutputPair {
     }
 }
 
+// The stage can be written again only after Vulkan finishes sampling it.
+// Its command fence is independent of a sync_file handed to one or more
+// CRTCs, and of the much later flip that retires the output slot.
+pub(crate) struct NativeOutput {
+    pair: OutputPair,
+    stage: Dmabuf,
+    slots: [GbmBuffer; 2],
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    device: super::LogicalDevice,
+    gpu: PhysicalDevice,
+}
+
+impl NativeOutput {
+    pub(crate) fn new(
+        path: &std::path::Path,
+        renderer: &mut GlesRenderer,
+        size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    ) -> Result<Self, Error> {
+        Self::for_primary(super::DrmNode::from_path(path)?, renderer, size)
+    }
+    fn for_primary(
+        primary: super::DrmNode,
+        renderer: &mut GlesRenderer,
+        size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    ) -> Result<Self, Error> {
+        let instance = super::Instance::new(super::Version::VERSION_1_3, None)?;
+        let gpu = PhysicalDevice::enumerate(&instance)?
+            .find(|gpu| gpu.primary_node().ok().flatten() == Some(primary))
+            .ok_or("no Vulkan GPU matches the selected primary DRM node")?;
+        let path = gpu
+            .render_node()?
+            .and_then(|node| node.dev_path())
+            .ok_or("matched GPU has no render node")?;
+        let gbm = GbmDevice::new(File::options().read(true).write(true).open(path)?)?;
+        let (device, family) = super::open_device(&gpu, None, super::Probe::LinuxInterop)?;
+        let device = super::LogicalDevice(device);
+        let extent = vk::Extent2D {
+            width: size.w.try_into()?,
+            height: size.h.try_into()?,
+        };
+        let slots = allocate_outputs(&gbm, extent)?;
+        let mut failures = Vec::new();
+        for modifier in super::modifiers::sampled(&gpu, renderer)? {
+            let stage = match super::modifiers::allocate_stage(&gbm, renderer, extent, modifier) {
+                Ok(stage) => stage,
+                Err(e) => {
+                    failures.push(format!("{:#018x}: {e}", u64::from(modifier)));
+                    continue;
+                }
+            };
+            let pair = OutputPair::new(
+                &gpu,
+                &device.0,
+                family,
+                stage.clone(),
+                [slots[0].export()?, slots[1].export()?],
+            )?;
+            let mut output = Self {
+                pair,
+                stage,
+                slots,
+                size,
+                device,
+                gpu,
+            };
+            // Clear the first output before it can become visible, including
+            // during a mode preview whose first real scene may be a lock screen.
+            output.black(renderer)?;
+            return Ok(output);
+        }
+        Err(format!(
+            "no usable EGL stage for native Vulkan: {}",
+            failures.join(", ")
+        )
+        .into())
+    }
+    pub(crate) fn layouts(&self) -> Result<[Dmabuf; 2], Error> {
+        Ok([self.slots[0].export()?, self.slots[1].export()?])
+    }
+    pub(crate) fn name(&self) -> &str {
+        self.gpu.name()
+    }
+    pub(crate) fn bind<'a>(
+        &'a mut self,
+        renderer: &mut GlesRenderer,
+    ) -> Result<GlesTarget<'a>, Error> {
+        self.pair.frames.retire()?;
+        Ok(renderer.bind(&mut self.stage)?)
+    }
+    fn black(&mut self, renderer: &mut GlesRenderer) -> Result<(), Error> {
+        let size = self.size;
+        let whole = Region::from_size(size);
+        {
+            let mut fb = self.bind(renderer)?;
+            let mut pass = renderer.render(&mut fb, size, Transform::Flipped180)?;
+            pass.clear([0., 0., 0., 1.].into(), &[whole])?;
+            drop(pass.finish()?);
+        }
+        self.submit(renderer, 0, false, &[whole], false)?;
+        Ok(())
+    }
+    pub(crate) fn submit(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        index: usize,
+        preserved: bool,
+        repair: &[Region],
+        pass_fence: bool,
+    ) -> Result<Option<OwnedFd>, Error> {
+        let mut fb = renderer.bind(&mut self.stage)?;
+        let sync = renderer
+            .render(&mut fb, self.size, Transform::Flipped180)?
+            .finish()?;
+        let acquire = sync.export();
+        if acquire.is_none() {
+            sync.wait()?;
+        }
+        let release =
+            self.pair
+                .submit(&self.gpu, &self.device.0, index, preserved, repair, acquire)?;
+        if pass_fence {
+            return Ok(release);
+        }
+        super::dmabuf::wait_release(release)?;
+        Ok(None)
+    }
+}
+
+fn allocate_outputs(gbm: &GbmDevice<File>, extent: vk::Extent2D) -> Result<[GbmBuffer; 2], Error> {
+    let allocate = || -> Result<_, Error> {
+        let bo = gbm.create_buffer_object_with_modifiers::<()>(
+            extent.width,
+            extent.height,
+            Fourcc::Xrgb8888,
+            [Modifier::Linear].into_iter(),
+        )?;
+        let buffer = GbmBuffer::from_bo(bo, false);
+        if buffer.format().modifier != Modifier::Linear {
+            return Err("Vulkan scanout requires explicit linear slots".into());
+        }
+        Ok(buffer)
+    };
+    Ok([allocate()?, allocate()?])
+}
+
+fn verify_native(gpu: &PhysicalDevice, renderer: &mut GlesRenderer) -> Result<(), Error> {
+    // Identify the physical card by Vulkan metadata alone. This path never
+    // opens that card or requests DRM master.
+    let Some(primary) = gpu.primary_node()? else {
+        println!("  skipped native Vulkan selection: no primary DRM node");
+        return Ok(());
+    };
+    let size = (163, 127).into();
+    let mut output = NativeOutput::for_primary(primary, renderer, size)?;
+    let layouts = output.layouts()?;
+    if layouts
+        .iter()
+        .any(|b| b.format().modifier != Modifier::Linear || b.format().code != Fourcc::Xrgb8888)
+    {
+        return Err("unexpected scanout format".into());
+    }
+    let whole = Region::from_size(size);
+    let check = |buffer: &GbmBuffer, rgb: [u8; 3]| -> Result<(), Error> {
+        let matches = buffer.map(0, 0, size.w as u32, size.h as u32, |map| {
+            (0..size.h as usize).all(|y| {
+                (0..size.w as usize).all(|x| {
+                    let index = y * map.stride() as usize + 4 * x;
+                    map.buffer()[index..index + 3] == rgb
+                })
+            })
+        })?;
+        if !matches {
+            return Err("native Vulkan output initialization or handoff mismatch".into());
+        }
+        Ok(())
+    };
+    check(&output.slots[0], [0; 3])?;
+    for i in 0..12 {
+        let index = (i + 1) % 2;
+        let value = (i * 17 + 3) as u8;
+        {
+            let mut fb = output.bind(renderer)?;
+            let mut pass = renderer.render(&mut fb, size, Transform::Flipped180)?;
+            pass.clear([f32::from(value) / 255., 1., 0., 1.].into(), &[whole])?;
+            drop(pass.finish()?);
+        }
+        let release = output.submit(renderer, index, i >= 2, &[whole], i % 3 != 0)?;
+        super::dmabuf::wait_release(release)?;
+        check(&output.slots[index], [0, 255, value])?;
+    }
+    println!(
+        "  verified native Vulkan selection and 12 shared output handoffs on {} without modesetting",
+        output.name()
+    );
+    Ok(())
+}
+
 /// Exercise the external output route without opening a primary node. GBM maps
 /// are a pixel oracle only; this test is not evidence of an atomic page flip.
 pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
@@ -146,19 +346,6 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
     let gbm = open()?;
     let display = unsafe { EGLDisplay::new(open()?)? };
     let mut renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
-    let allocate = || -> Result<_, Error> {
-        let bo = gbm.create_buffer_object_with_modifiers::<()>(
-            W,
-            H,
-            Fourcc::Xrgb8888,
-            [Modifier::Linear].into_iter(),
-        )?;
-        let buffer = GbmBuffer::from_bo(bo, false);
-        if buffer.format().modifier != Modifier::Linear {
-            return Err("GBM output check requires explicit linear slots".into());
-        }
-        Ok(buffer)
-    };
     let extent = vk::Extent2D {
         width: W,
         height: H,
@@ -178,7 +365,7 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
                     continue;
                 }
             };
-        let slots = [allocate()?, allocate()?];
+        let slots = allocate_outputs(&gbm, extent)?;
         let mut targets = OutputPair::new(
             gpu,
             device,
@@ -256,5 +443,5 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
     if checked == 0 {
         return Err("no usable shared DMA-BUF output stage".into());
     }
-    Ok(())
+    verify_native(gpu, &mut renderer)
 }
