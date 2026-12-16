@@ -137,6 +137,20 @@ The README screenshots were captured on December 7, 2026, from a nested Weston s
 
 The [build workflow](../.github/workflows/ci.yml) includes the shell and Settings tests, GLES 2 and 3 framebuffer checks, and profiler tests. For physical GPU and display testing, see the [renderer validation instructions](../tools/profiling/README.md).
 
+### Vulkan composition check
+
+Build with `cargo build --locked --features vulkan --bin strata-shell`. On a software Vulkan device or a host without a render node, run `target/debug/strata-shell --check-vulkan --composition` to check offscreen drawing and readback. Under a Wayland host, `--check-vulkan --nested --composition` also exercises FIFO presentation. Both require Vulkan 1.3, dynamic rendering and synchronization2.
+
+This opt-in check does not test Linux external memory or semaphore support. Use `--check-vulkan` for the full interop probe, or `--check-vulkan --dmabuf DRM_NODE` for the GBM round trip. Neither the default probe nor the live presenter falls back to composition-only checks.
+
+To run the synthetic scene and the retained Wayland SHM replacement fixture with synchronization validation, point `VK_DRIVER_FILES` at one ICD manifest, for example:
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json dbus-run-session -- ./tools/check-vulkan.sh
+```
+
+The validation layers must be installed. The script checks that the loader inserted the Khronos device layer and fails on validation errors or synchronization hazards. Adjust the filename for your distribution.
+
 ## Provenance
 
 Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.

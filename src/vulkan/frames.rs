@@ -2,7 +2,7 @@
 use super::{Error, PhysicalDevice, vk};
 use gpu_allocator::{
     MemoryLocation,
-    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
+    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::Device;
@@ -32,14 +32,7 @@ impl Frames {
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
-        let allocator = Allocator::new(&AllocatorCreateDesc {
-            instance: gpu.instance().handle().clone(),
-            device: device.clone(),
-            physical_device: gpu.handle(),
-            debug_settings: Default::default(),
-            buffer_device_address: false,
-            allocation_sizes: Default::default(),
-        })?;
+        let allocator = super::allocator(gpu, device)?;
         let mut frames = Self {
             device: device.clone(),
             allocator,

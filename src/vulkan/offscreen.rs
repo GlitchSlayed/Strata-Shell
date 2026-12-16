@@ -1,9 +1,10 @@
 //! Deterministic dynamic-rendering and host-readback check for the selected graphics queue.
-use super::solid::{self, Quad, Solids};
+use super::quad::{Pipeline, SOLID_STRIDE, Sample, Solid, TEXTURE_STRIDE};
+use super::texture::Source;
 use super::{Error, PhysicalDevice, upload, vk};
 use gpu_allocator::{
     MemoryLocation,
-    vulkan::{AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
+    vulkan::{AllocationCreateDesc, AllocationScheme},
 };
 use scopeguard::guard;
 use smithay::reexports::ash::Device;
@@ -27,8 +28,8 @@ const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-const QUADS: [Quad; 2] = [
-    Quad {
+const QUADS: [Solid; 2] = [
+    Solid {
         bounds: vk::Rect2D {
             offset: vk::Offset2D { x: 4, y: 5 },
             extent: vk::Extent2D {
@@ -38,7 +39,7 @@ const QUADS: [Quad; 2] = [
         },
         rgba: [1., 0., 0., 1.],
     },
-    Quad {
+    Solid {
         bounds: vk::Rect2D {
             offset: vk::Offset2D { x: 31, y: 16 },
             extent: vk::Extent2D {
@@ -49,12 +50,98 @@ const QUADS: [Quad; 2] = [
         rgba: [0., 128. / 255., 0., 128. / 255.],
     },
 ];
-pub(super) const INSTANCE_BYTES: usize = QUADS.len() * solid::STRIDE;
+const SOLID_BYTES: usize = QUADS.len() * SOLID_STRIDE;
+pub(super) const INSTANCE_BYTES: usize = SOLID_BYTES + 2 * TEXTURE_STRIDE;
+
+pub(super) struct Scene {
+    solids: Pipeline,
+    textures: Pipeline,
+    source: Source,
+}
+
+impl Scene {
+    pub fn new(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        format: vk::Format,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Error> {
+        let source = Source::new(gpu, device, extent)?;
+        Ok(Self {
+            solids: Pipeline::solid(device, format)?,
+            textures: Pipeline::sampled(device, format, source.layout)?,
+            source,
+        })
+    }
+}
 
 pub(super) fn prepare(bytes: &mut [u8], extent: vk::Extent2D) -> &mut [u8] {
     let (pixels, instances) = bytes.split_at_mut(bytes.len() - INSTANCE_BYTES);
-    solid::pack(instances, extent, &QUADS);
+    let (solids, textures) = instances.split_at_mut(SOLID_BYTES);
+    for (dst, quad) in solids.chunks_exact_mut(SOLID_STRIDE).zip(&QUADS) {
+        quad.pack(dst, extent);
+    }
+    let (background, overlay) = textures.split_at_mut(TEXTURE_STRIDE);
+    Sample {
+        bounds: vk::Rect2D::default().extent(extent),
+        origin: [0., 0.],
+        dx: [1., 0.],
+        dy: [0., 1.],
+        opacity: 1.,
+    }
+    .pack(background, extent);
+    // Rotate a 15x14 crop clockwise and double it. Scissoring removes the
+    // first six destination columns without shifting the source coordinates.
+    let width = extent.width as f32;
+    let height = extent.height as f32;
+    Sample {
+        bounds: vk::Rect2D {
+            offset: vk::Offset2D { x: 7, y: 21 },
+            extent: vk::Extent2D {
+                width: 28,
+                height: 30,
+            },
+        },
+        origin: [4. / width, 17. / height],
+        dx: [0., -14. / height],
+        dy: [15. / width, 0.],
+        opacity: 0.5,
+    }
+    .pack(overlay, extent);
     pixels
+}
+
+pub(super) fn pattern(x: usize, y: usize, seed: u8) -> [u8; 4] {
+    let x = x as u8;
+    let y = y as u8;
+    let mut bgra = [x.wrapping_mul(2), y.wrapping_mul(3), x ^ y ^ seed, 255];
+    if seed & 1 != 0 {
+        // Premultiplied ARGB. The other frames exercise XRGB alpha repair.
+        bgra = bgra.map(|c| c.div_ceil(2));
+    }
+    bgra
+}
+
+fn reference(x: usize, y: usize, client: Option<[u8; 4]>, seed: u8) -> ([u8; 4], u8) {
+    let source = |x, y| client.unwrap_or_else(|| pattern(x, y, seed));
+    let mut color = if (31..52).contains(&x) && (16..28).contains(&y) {
+        [0, 128, 127, 255]
+    } else if (13..70).contains(&x) && (9..40).contains(&y) {
+        [0, 0, 255, 255]
+    } else {
+        source(x, y)
+    };
+    if (13..35).contains(&x) && (21..51).contains(&y) {
+        let src = source(4 + (y - 21) / 2, 16 - (x - 7) / 2);
+        for (dst, channel) in color.iter_mut().zip(src) {
+            // Premultiplied source-over at half opacity, rounded to UNORM8.
+            let sum = u32::from(channel) * 255 + u32::from(*dst) * (510 - u32::from(src[3]));
+            *dst = ((sum + 255) / 510) as u8;
+        }
+        // Fixed-function blending can round the half-opacity source first.
+        return (color, 1);
+    }
+    (color, 0)
 }
 
 pub(super) fn verify(
@@ -63,14 +150,7 @@ pub(super) fn verify(
     family: u32,
     clients: &[Option<(&WlBuffer, [u8; 4])>],
 ) -> Result<(), Error> {
-    let allocator = Allocator::new(&AllocatorCreateDesc {
-        instance: gpu.instance().handle().clone(),
-        device: device.clone(),
-        physical_device: gpu.handle(),
-        debug_settings: Default::default(),
-        buffer_device_address: false,
-        allocation_sizes: Default::default(),
-    })?;
+    let allocator = super::allocator(gpu, device)?;
     let image_info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(FORMAT)
@@ -78,11 +158,7 @@ pub(super) fn verify(
         .mip_levels(1)
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
-        .usage(
-            vk::ImageUsageFlags::COLOR_ATTACHMENT
-                | vk::ImageUsageFlags::TRANSFER_SRC
-                | vk::ImageUsageFlags::TRANSFER_DST,
-        );
+        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC);
     let buffer_info = vk::BufferCreateInfo::default()
         .size(BYTES)
         .usage(vk::BufferUsageFlags::TRANSFER_DST);
@@ -135,18 +211,17 @@ pub(super) fn verify(
         unsafe { device.create_image_view(&view_info, None)? },
         |view| unsafe { device.destroy_image_view(view, None) },
     );
-    let solids = Solids::new(device, FORMAT)?;
+    let extent = vk::Extent2D {
+        width: SIZE.width,
+        height: SIZE.height,
+    };
+    let scene = Scene::new(gpu, device, FORMAT, extent)?;
     let mut frames =
         super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
-    for &client in clients {
+    for (frame, &client) in clients.iter().enumerate() {
+        let seed = (frame as u8).wrapping_mul(67);
         let slot = frames.begin()?;
-        let dst = prepare(
-            slot.mapped()?,
-            vk::Extent2D {
-                width: SIZE.width,
-                height: SIZE.height,
-            },
-        );
+        let dst = prepare(slot.mapped()?, extent);
         if let Some((buffer, _)) = client {
             with_buffer_contents(buffer, |ptr, len, data| {
                 if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
@@ -160,19 +235,29 @@ pub(super) fn verify(
                 height: SIZE.height as i32,
                 offset: 4,
                 stride: SIZE.width as i32 * 4 + 8,
-                format: Format::Xrgb8888,
+                format: if seed & 1 == 0 {
+                    Format::Xrgb8888
+                } else {
+                    Format::Argb8888
+                },
             };
             let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
-            for row in pool[4..].chunks_exact_mut(data.stride as usize) {
-                for pixel in row[..SIZE.width as usize * 4].chunks_exact_mut(4) {
-                    pixel[0] = 255;
+            for (y, row) in pool[4..].chunks_exact_mut(data.stride as usize).enumerate() {
+                for (x, pixel) in row[..SIZE.width as usize * 4]
+                    .chunks_exact_mut(4)
+                    .enumerate()
+                {
+                    pixel.copy_from_slice(&pattern(x, y, seed));
+                    if data.format == Format::Xrgb8888 {
+                        pixel[3] = 0;
+                    }
                 }
             }
             unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
         }
         record(
             device,
-            &solids,
+            &scene,
             slot.cmd,
             *image,
             *view,
@@ -204,14 +289,12 @@ pub(super) fn verify(
         for (index, pixel) in pixels[..BYTES as usize].chunks_exact(4).enumerate() {
             let x = index % SIZE.width as usize;
             let y = index / SIZE.width as usize;
-            let expected = if (31..52).contains(&x) && (16..28).contains(&y) {
-                [0, 128, 127, 255]
-            } else if (13..70).contains(&x) && (9..40).contains(&y) {
-                [0, 0, 255, 255]
-            } else {
-                client.map_or([255, 0, 0, 255], |(_, color)| color)
-            };
-            if pixel != expected {
+            let (expected, tolerance) = reference(x, y, client.map(|(_, color)| color), seed);
+            if pixel
+                .iter()
+                .zip(expected)
+                .any(|(&actual, expected)| actual.abs_diff(expected) > tolerance)
+            {
                 return Err(format!("pixel ({x},{y}) expected {expected:?}, got {pixel:?}").into());
             }
         }
@@ -221,7 +304,7 @@ pub(super) fn verify(
 
 fn record(
     device: &Device,
-    solids: &Solids,
+    scene: &Scene,
     cmd: vk::CommandBuffer,
     image: vk::Image,
     view: vk::ImageView,
@@ -236,10 +319,9 @@ fn record(
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1),
         );
-    upload_image(device, cmd, staging, image, SIZE);
     let transition = render(
         device,
-        solids,
+        scene,
         staging,
         cmd,
         image,
@@ -276,7 +358,7 @@ fn record(
 
 pub(super) fn render(
     device: &Device,
-    solids: &Solids,
+    scene: &Scene,
     staging: vk::Buffer,
     cmd: vk::CommandBuffer,
     image: vk::Image,
@@ -284,22 +366,25 @@ pub(super) fn render(
     extent: vk::Extent2D,
 ) -> vk::ImageMemoryBarrier2<'static> {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+    scene.source.upload(cmd, staging);
     let transition = vk::ImageMemoryBarrier2::default()
         .image(image)
         .subresource_range(COLOR)
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
     let begin = transition
-        .old_layout(Layout::TRANSFER_DST_OPTIMAL)
-        .src_stage_mask(Stage::COPY)
-        .src_access_mask(Access::TRANSFER_WRITE)
+        .old_layout(Layout::UNDEFINED)
+        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
         .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
         .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE | Access::COLOR_ATTACHMENT_READ);
     let attachment = vk::RenderingAttachmentInfo::default()
         .image_view(view)
         .image_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(vk::AttachmentLoadOp::LOAD)
+        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .clear_value(vk::ClearValue {
+            color: vk::ClearColorValue { float32: [0.; 4] },
+        })
         .store_op(vk::AttachmentStoreOp::STORE);
     let area = vk::Rect2D::default().extent(extent);
     let clip = vk::Rect2D {
@@ -322,13 +407,23 @@ pub(super) fn render(
                 .layer_count(1)
                 .color_attachments(&[attachment]),
         );
-        solids.draw(
+        let offset = u64::from(extent.width) * u64::from(extent.height) * 4;
+        let background = offset + SOLID_BYTES as u64;
+        scene.textures.bind_source(cmd, scene.source.set);
+        scene
+            .textures
+            .draw(cmd, extent, area, staging, background, 1);
+        scene
+            .solids
+            .draw(cmd, extent, clip, staging, offset, QUADS.len() as u32);
+        scene.textures.bind_source(cmd, scene.source.set);
+        scene.textures.draw(
             cmd,
             extent,
             clip,
             staging,
-            u64::from(extent.width) * u64::from(extent.height) * 4,
-            QUADS.len() as u32,
+            background + TEXTURE_STRIDE as u64,
+            1,
         );
         device.cmd_end_rendering(cmd);
     }
@@ -338,43 +433,64 @@ pub(super) fn render(
         .src_access_mask(Access::COLOR_ATTACHMENT_WRITE)
 }
 
-pub(super) fn upload_image(
-    device: &Device,
-    cmd: vk::CommandBuffer,
-    staging: vk::Buffer,
-    image: vk::Image,
-    size: vk::Extent3D,
-) {
-    use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
-    let region = vk::BufferImageCopy::default()
-        .image_extent(size)
-        .image_subresource(
-            vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_keeps_crop_coordinates_when_clipped() {
+        // The left edge is clipped from x=7 to 13. At x=13 the crop starts
+        // on source row 13, not 16. Each texel covers two destination pixels.
+        assert_eq!(reference(12, 21, None, 0), ([24, 63, 25, 255], 0));
+        assert_eq!(reference(13, 21, None, 0), ([4, 20, 132, 255], 1));
+        assert_eq!(reference(14, 22, None, 0), ([4, 20, 132, 255], 1));
+        assert_eq!(reference(31, 21, None, 0), ([4, 70, 64, 255], 1));
+        assert_eq!(reference(35, 21, None, 0), ([0, 128, 127, 255], 0));
+        assert_eq!(reference(34, 50, None, 0), ([52, 80, 17, 255], 1));
+        assert_eq!(reference(34, 51, None, 0), ([68, 153, 17, 255], 0));
+    }
+
+    #[test]
+    fn alternating_uploads_change_each_reused_slot() {
+        let samples = [0, 67, 134, 201].map(|seed| pattern(82, 57, seed));
+        assert_eq!(samples.map(|pixel| pixel[3]), [255, 128, 255, 128]);
+        assert_ne!(samples[0], samples[2]);
+        assert_ne!(samples[1], samples[3]);
+        for pixel in samples {
+            assert!(pixel[..3].iter().all(|&c| c <= pixel[3]));
+        }
+    }
+
+    #[test]
+    fn opacity_scales_premultiplied_color_and_alpha_once() {
+        let argb = Some([20, 40, 80, 128]);
+        assert_eq!(reference(12, 21, argb, 0), ([20, 40, 80, 128], 0));
+        assert_eq!(reference(13, 21, argb, 0), ([10, 20, 231, 255], 1));
+        assert_eq!(reference(31, 21, argb, 0), ([10, 116, 135, 255], 1));
+        assert_eq!(reference(34, 50, argb, 0), ([25, 50, 100, 160], 1));
+    }
+
+    #[test]
+    fn instance_records_do_not_overwrite_shm_bytes() {
+        let extent = vk::Extent2D {
+            width: 96,
+            height: 64,
+        };
+        let mut slot = vec![0xa5; BYTES as usize + INSTANCE_BYTES];
+        let pixels = prepare(&mut slot, extent);
+        assert_eq!(pixels.len(), BYTES as usize);
+        assert!(pixels.iter().all(|&byte| byte == 0xa5));
+        let tex = &slot[BYTES as usize + SOLID_BYTES..];
+        let read = |i: usize| f32::from_ne_bytes(tex[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!([read(0), read(1), read(2), read(3)], [-1., -1., 1., 1.]);
+        assert_eq!(read(10), 1.);
+        assert_eq!(
+            [read(16), read(17), read(18), read(19)],
+            [4. / 96., 17. / 64., 0., -14. / 64.]
         );
-    let upload = vk::ImageMemoryBarrier2::default()
-        .image(image)
-        .subresource_range(COLOR)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .src_stage_mask(Stage::COPY)
-        .new_layout(Layout::TRANSFER_DST_OPTIMAL)
-        .dst_stage_mask(Stage::COPY)
-        .dst_access_mask(Access::TRANSFER_WRITE);
-    // Host writes are flushed before queue submission. The staging buffer stays
-    // bound until the submission fence protects both the transfer and readback.
-    unsafe {
-        device.cmd_pipeline_barrier2(
-            cmd,
-            &vk::DependencyInfo::default().image_memory_barriers(&[upload]),
-        );
-        device.cmd_copy_buffer_to_image(
-            cmd,
-            staging,
-            image,
-            Layout::TRANSFER_DST_OPTIMAL,
-            &[region],
+        assert_eq!(
+            [read(20), read(21), read(22), read(23)],
+            [15. / 96., 0., 0.5, 0.]
         );
     }
 }

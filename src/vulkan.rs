@@ -1,4 +1,5 @@
 //! Vulkan startup checks. No Wayland globals are advertised by this probe.
+use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use smithay::{
     backend::{
         drm::DrmNode,
@@ -14,10 +15,32 @@ mod live;
 pub(crate) use live::Presentation;
 mod nested;
 mod offscreen;
-mod solid;
+mod quad;
+mod texture;
 mod upload;
 
 type Error = Box<dyn std::error::Error>;
+
+fn allocator(
+    gpu: &PhysicalDevice,
+    device: &smithay::reexports::ash::Device,
+) -> Result<Allocator, Error> {
+    Ok(Allocator::new(&AllocatorCreateDesc {
+        instance: gpu.instance().handle().clone(),
+        device: device.clone(),
+        physical_device: gpu.handle(),
+        debug_settings: Default::default(),
+        buffer_device_address: false,
+        allocation_sizes: Default::default(),
+    })?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Composition,
+    LinuxInterop,
+    DmaBuf,
+}
 
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let mut args = args.by_ref().peekable();
@@ -28,14 +51,27 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         return live::verify();
     }
     let nested = args.next_if(|arg| arg == "--nested").is_some();
-    let dma = args.next_if(|arg| arg == "--dmabuf").is_some();
-    let node = args
-        .next()
+    let probe = if args.next_if(|arg| arg == "--composition").is_some() {
+        Probe::Composition
+    } else if args.next_if(|arg| arg == "--dmabuf").is_some() {
+        Probe::DmaBuf
+    } else {
+        Probe::LinuxInterop
+    };
+    let path = args.next();
+    if args.next().is_some()
+        || path
+            .as_ref()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"--"))
+    {
+        return Err(
+            "Usage: strata-shell --check-vulkan [--nested] [--composition | --dmabuf] [DRM_NODE]"
+                .into(),
+        );
+    }
+    let node = path
         .map(|path| DrmNode::from_path(Path::new(&path)))
         .transpose()?;
-    if args.next().is_some() {
-        return Err("Usage: strata-shell --check-vulkan [--nested] [--dmabuf] [DRM_NODE]".into());
-    }
     let instance = if nested {
         nested::instance()?
     } else {
@@ -60,25 +96,35 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             println!("  rejected: DRM node mismatch");
             continue;
         }
-        match probe(&gpu, surface.as_ref(), dma) {
+        match run_probe(&gpu, surface.as_ref(), probe) {
             Ok(()) if nested => return Ok(()),
             Ok(()) => ready = true,
             Err(error) => println!("  rejected: {error}"),
         }
     }
     if !ready {
-        return Err("no matching Vulkan device passed the Linux interop probe".into());
+        return Err(match probe {
+            Probe::Composition => "no matching Vulkan device passed the composition probe",
+            _ => "no matching Vulkan device passed the Linux interop probe",
+        }
+        .into());
     }
     Ok(())
 }
 
-fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>, dma: bool) -> Result<(), Error> {
-    with_device(gpu, surface, |device, family| {
-        if dma {
+fn run_probe(
+    gpu: &PhysicalDevice,
+    surface: Option<&nested::Surface>,
+    probe: Probe,
+) -> Result<(), Error> {
+    with_device(gpu, surface, probe, |device, family| {
+        if probe == Probe::DmaBuf {
             dmabuf::verify(gpu, device, family)?;
         }
-        offscreen::verify(gpu, device, family, &[None])?;
-        println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
+        offscreen::verify(gpu, device, family, &[None; 4])?;
+        println!(
+            "  verified 4 × 96x64 BGRA8 frames: sampled crop, clipping, opacity and synchronized readback"
+        );
         if let Some(surface) = surface {
             surface.present(gpu, device, family)?;
         }
@@ -89,9 +135,10 @@ fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>, dma: bool) -> 
 fn with_device(
     gpu: &PhysicalDevice,
     surface: Option<&nested::Surface>,
+    probe: Probe,
     run: impl FnOnce(&smithay::reexports::ash::Device, u32) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let (device, family) = open_device(gpu, surface)?;
+    let (device, family) = open_device(gpu, surface, probe)?;
     let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
     run(&device, family)
 }
@@ -99,6 +146,7 @@ fn with_device(
 fn open_device(
     gpu: &PhysicalDevice,
     surface: Option<&nested::Surface>,
+    probe: Probe,
 ) -> Result<(smithay::reexports::ash::Device, u32), Error> {
     if gpu.api_version() < Version::VERSION_1_3 {
         return Err("Vulkan 1.3 required".into());
@@ -135,13 +183,17 @@ fn open_device(
         }
     }
     let family = selected.ok_or("no compatible graphics queue")?;
-    let mut extensions = vec![
-        khr::external_memory_fd::NAME,
-        ext::external_memory_dma_buf::NAME,
-        ext::image_drm_format_modifier::NAME,
-        khr::external_semaphore_fd::NAME,
-        ext::queue_family_foreign::NAME,
-    ];
+    let mut extensions = if probe == Probe::Composition {
+        Vec::new()
+    } else {
+        vec![
+            khr::external_memory_fd::NAME,
+            ext::external_memory_dma_buf::NAME,
+            ext::image_drm_format_modifier::NAME,
+            khr::external_semaphore_fd::NAME,
+            ext::queue_family_foreign::NAME,
+        ]
+    };
     if surface.is_some() {
         extensions.push(khr::swapchain::NAME);
     }
@@ -150,6 +202,32 @@ fn open_device(
             return Err(format!("missing {}", name.to_string_lossy()).into());
         }
     }
+    if probe == Probe::Composition {
+        println!("  composition only; DMA-BUF and SYNC_FD not probed");
+    } else {
+        check_interop(gpu, family)?;
+    }
+    let queue = [vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(family)
+        .queue_priorities(&[1.0])];
+    let names = extensions
+        .iter()
+        .map(|name| name.as_ptr())
+        .collect::<Vec<_>>();
+    let mut enabled = vk::PhysicalDeviceVulkan13Features::default()
+        .dynamic_rendering(true)
+        .synchronization2(true);
+    let info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queue)
+        .enabled_extension_names(&names)
+        .push_next(&mut enabled);
+    let device = unsafe { instance.create_device(physical, &info, None)? };
+    Ok((device, family))
+}
+
+fn check_interop(gpu: &PhysicalDevice, family: u32) -> Result<(), Error> {
+    let instance = gpu.instance().handle();
+    let physical = gpu.handle();
     let sync_fd = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
     let mut semaphore = vk::ExternalSemaphoreProperties::default();
     // Query binary semaphore payloads for Linux sync_file exchange.
@@ -182,22 +260,7 @@ fn open_device(
     if imports == 0 || exports == 0 {
         return Err("insufficient BGRA8 DMA-BUF support".into());
     }
-    let queue = [vk::DeviceQueueCreateInfo::default()
-        .queue_family_index(family)
-        .queue_priorities(&[1.0])];
-    let names = extensions
-        .iter()
-        .map(|name| name.as_ptr())
-        .collect::<Vec<_>>();
-    let mut enabled = vk::PhysicalDeviceVulkan13Features::default()
-        .dynamic_rendering(true)
-        .synchronization2(true);
-    let info = vk::DeviceCreateInfo::default()
-        .queue_create_infos(&queue)
-        .enabled_extension_names(&names)
-        .push_next(&mut enabled);
-    let device = unsafe { instance.create_device(physical, &info, None)? };
-    Ok((device, family))
+    Ok(())
 }
 
 fn external_image(
@@ -241,7 +304,7 @@ pub(crate) fn verify_client_uploads(
     let gpu = PhysicalDevice::enumerate(&instance)?
         .next()
         .ok_or("missing Vulkan device")?;
-    with_device(&gpu, None, |device, family| {
+    with_device(&gpu, None, Probe::Composition, |device, family| {
         let old = previous.buffers().next().ok_or("missing old attachment")?;
         let new = current.buffers().next().ok_or("missing new attachment")?;
         let first = Some((&**old, [20, 40, 80, 128]));
@@ -249,4 +312,20 @@ pub(crate) fn verify_client_uploads(
         // Change the contents of both slots on the second trip around the ring.
         offscreen::verify(&gpu, device, family, &[first, second, second, first])
     })
+}
+
+#[test]
+fn composition_cannot_mask_interop_checks() {
+    for flags in [
+        &["--composition", "--dmabuf"][..],
+        &["--dmabuf", "--composition"],
+        &["--nested", "--composition", "--dmabuf"],
+        &["--composition", "--bridge"],
+    ] {
+        let error = check(flags.iter().map(OsString::from)).unwrap_err();
+        assert!(
+            error.to_string().starts_with("Usage:"),
+            "{flags:?}: {error}"
+        );
+    }
 }

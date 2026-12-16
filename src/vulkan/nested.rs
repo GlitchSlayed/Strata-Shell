@@ -151,7 +151,7 @@ impl Surface {
         let (width, height) = self.host.window().surface_size().into();
         let info = self.swapchain_info(gpu, width, height, false)?;
         let extent = info.image_extent;
-        if extent.width < 70 || extent.height < 40 {
+        if extent.width < 70 || extent.height < 51 {
             return Err("surface too small for verification scene".into());
         }
         let bytes = u64::from(extent.width)
@@ -190,7 +190,7 @@ impl Surface {
                 // Reacquisition of this image protects reuse of its presentation semaphore.
                 targets.push((view, semaphore()?));
             }
-            let solids = super::solid::Solids::new(device, info.image_format)?;
+            let scene = offscreen::Scene::new(gpu, device, info.image_format, extent)?;
             let mut frames = super::frames::Frames::new(
                 gpu,
                 device,
@@ -202,7 +202,7 @@ impl Surface {
             let drain = guard((), |_| {
                 let _ = device.device_wait_idle();
             });
-            for _ in 0..images.len() + 1 {
+            for frame in 0..images.len() + 1 {
                 let slot = frames.begin()?;
                 let cmd = slot.cmd;
                 let (index, _) = api.acquire_next_image(
@@ -212,23 +212,22 @@ impl Surface {
                     vk::Fence::null(),
                 )?;
                 let (view, done) = &targets[index as usize];
-                for pixel in offscreen::prepare(slot.mapped()?, extent).chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&[255, 0, 0, 255]);
+                let pixels = offscreen::prepare(slot.mapped()?, extent);
+                for (y, row) in pixels
+                    .chunks_exact_mut(extent.width as usize * 4)
+                    .enumerate()
+                {
+                    for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                        pixel.copy_from_slice(&offscreen::pattern(
+                            x,
+                            y,
+                            (frame as u8).wrapping_mul(66),
+                        ));
+                    }
                 }
-                offscreen::upload_image(
-                    device,
-                    cmd,
-                    slot.staging,
-                    images[index as usize],
-                    vk::Extent3D {
-                        width: extent.width,
-                        height: extent.height,
-                        depth: 1,
-                    },
-                );
                 let present = offscreen::render(
                     device,
-                    &solids,
+                    &scene,
                     slot.staging,
                     cmd,
                     images[index as usize],
@@ -242,7 +241,7 @@ impl Surface {
                 );
                 let wait = [vk::SemaphoreSubmitInfo::default()
                     .semaphore(slot.acquired)
-                    .stage_mask(vk::PipelineStageFlags2::COPY)];
+                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
                 let signal = [vk::SemaphoreSubmitInfo::default()
                     .semaphore(**done)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];

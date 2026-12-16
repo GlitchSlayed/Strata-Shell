@@ -101,7 +101,8 @@ impl Presentation {
                 };
                 let display = unsafe { EGLDisplay::new(open()?)? };
                 let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
-                let (device, family) = open_device(&gpu, Some(&surface))?;
+                let (device, family) =
+                    open_device(&gpu, Some(&surface), super::Probe::LinuxInterop)?;
                 Ok((renderer, LogicalDevice(device), family, open()?))
             };
             match prepare() {
