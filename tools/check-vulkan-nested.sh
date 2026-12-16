@@ -106,6 +106,11 @@ check() {
         echo 'Vulkan test failed or validation was not inserted.' >&2
         exit 1
     fi
+    if [[ ${STRATA_TEST_BRIDGE_RESIZE:-0} == 1 && ( $1 == --bridge || $1 == --sampled-bridge ) ]] &&
+        ! grep -Eq '^Verified [1-9][0-9]* bridge resizes ' "$log"; then
+        echo 'Bridge resize verification missing; rebuild the Vulkan binary.' >&2
+        exit 1
+    fi
     grep -v '\[Vulkan Loader\]' "$log"
 }
 weston_options=()

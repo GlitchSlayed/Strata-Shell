@@ -25,7 +25,7 @@ pub(super) struct Surface {
     api: khr::surface::Instance,
     handle: vk::SurfaceKHR,
     pub(super) host: WinitHost,
-    _events: Option<WinitEventLoop>,
+    verification_events: Option<WinitEventLoop>,
     _entry: Entry,
 }
 
@@ -45,7 +45,7 @@ impl Surface {
                 .with_visible(true),
         )?;
         let mut surface = Self::from_host(instance, host)?;
-        surface._events = Some(events);
+        surface.verification_events = Some(events);
         Ok(surface)
     }
 
@@ -69,9 +69,39 @@ impl Surface {
             api,
             handle,
             host,
-            _events: None,
+            verification_events: None,
             _entry: entry,
         })
+    }
+
+    /// Only a verification window owns its event loop here. The normal
+    /// compositor controls its window on the main thread instead.
+    pub(super) fn request_test_size(&mut self, width: u32, height: u32) -> Result<(), Error> {
+        use smithay::reexports::winit::event_loop::pump_events::PumpStatus;
+        let events = self
+            .verification_events
+            .as_mut()
+            .ok_or("not a test window")?;
+        let mut pump = || {
+            let mut closed = false;
+            let status = events.dispatch_new_events(|event| {
+                closed |= matches!(event, winit::WinitEvent::CloseRequested);
+            });
+            if closed || matches!(status, PumpStatus::Exit(_)) {
+                return Err("bridge verification window closed");
+            }
+            Ok(())
+        };
+        pump()?;
+        let window = self.host.window();
+        let requested = PhysicalSize::new(width, height);
+        let _ = window.request_surface_size(requested.into());
+        pump()?;
+        let actual = window.surface_size();
+        if actual != requested {
+            return Err(format!("bridge resize requested {requested:?}, got {actual:?}").into());
+        }
+        Ok(())
     }
 
     pub fn supports(&self, physical: vk::PhysicalDevice, family: u32) -> Result<bool, vk::Result> {

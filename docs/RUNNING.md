@@ -166,6 +166,8 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/check-vulkan-nested.sh
 ```
 
+Set `STRATA_TEST_BRIDGE_RESIZE=1` on the `--bridge` command for a repeated real-window resize check. It requires a resizable host surface and `/proc/self/fd`. Each presenter changes extent 24 times, requires partial repairs at each new size, checks the entire readback, and reports the descriptor range after warm-up. The private nested host permits the requested sizes; a host forcing maximization may refuse them.
+
 With `--bridge`, the script checks both blit and sampled presentation, including partial repairs, translucent pixels and swapchain replacement. The sampled check repeats this sequence for each explicit ARGB8888 layout shared by EGL and Vulkan that GBM can allocate and GLES can bind. It prints the modifier and plane count for each run. Unavailable producer layouts are reported as skipped; an import or pixel-check failure fails the test. To run SHM and DRM timeline clients against the default backend and a second Strata desktop using sampled presentation:
 
 ```sh

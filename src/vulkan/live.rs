@@ -986,7 +986,10 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
     let mut presenter = Presentation::create(&instance, surface, true, sampled)?;
     let size = presenter.size();
     let selected = presenter.output.as_ref().unwrap().stage.format().modifier;
-    verify_frames(&mut presenter)?;
+    verify_frames(&mut presenter, 0)?;
+    if std::env::var("STRATA_TEST_BRIDGE_RESIZE").as_deref() == Ok("1") {
+        verify_resizes(&mut presenter, size)?;
+    }
     // Stage-only probes exercise layouts which are not the normal preference.
     // Do not put a fallback in this loop: each reported layout must really run.
     for modifier in presenter.modifiers.clone() {
@@ -1019,13 +1022,53 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
         output.source = source;
         output.stage = stage;
         presenter.modifiers = vec![modifier];
-        presenter.partial_checks = 0;
-        verify_frames(&mut presenter)?;
+        verify_frames(&mut presenter, 0)?;
     }
     Ok(())
 }
 
-fn verify_frames(presenter: &mut Presentation) -> Result<(), Error> {
+fn verify_resizes(
+    presenter: &mut Presentation,
+    original: Size<i32, Physical>,
+) -> Result<(), Error> {
+    // Swapping width and height has the same byte count but a different pitch.
+    let sizes = [(397, 257), (257, 397), (641, 243), (original.w, original.h)];
+    let mut floors = [usize::MAX; 6];
+    let mut high = 0;
+    for (cycle, floor) in floors.iter_mut().enumerate() {
+        for (index, (w, h)) in sizes.into_iter().enumerate() {
+            presenter.surface.request_test_size(w as u32, h as u32)?;
+            let epoch = cycle * sizes.len() + index + 1;
+            verify_frames(presenter, epoch as u8 * 9)?;
+            if presenter.output.as_ref().unwrap().size != (w, h).into() {
+                return Err("bridge did not replace its output after resizing".into());
+            }
+            // Only count this test process's descriptors, without following links.
+            let count =
+                std::fs::read_dir("/proc/self/fd")?.try_fold(0, |n, entry| entry.map(|_| n + 1))?;
+            *floor = (*floor).min(count);
+            if cycle > 0 {
+                high = high.max(count);
+            }
+        }
+    }
+    // As in the client churn check, discard a warm-up cycle and flag
+    // persistent growth rather than a particular driver's descriptor count.
+    let warm = &floors[1..];
+    if warm.windows(2).all(|pair| pair[1] > pair[0]) {
+        return Err(format!("bridge descriptors grew each resize cycle: {warm:?}").into());
+    }
+    eprintln!(
+        "Verified {} bridge resizes ({}), descriptors after warm-up: {} to {high}",
+        sizes.len() * floors.len(),
+        if presenter.sampled { "sampled" } else { "blit" },
+        warm.iter().min().unwrap(),
+    );
+    Ok(())
+}
+
+fn verify_frames(presenter: &mut Presentation, green: u8) -> Result<(), Error> {
+    presenter.partial_checks = 0;
     let sampled = presenter.sampled;
     let stage = &presenter.output.as_ref().unwrap().stage;
     eprintln!(
@@ -1044,13 +1087,15 @@ fn verify_frames(presenter: &mut Presentation) -> Result<(), Error> {
         }
         let rect = if i == 0 {
             Region::from_size(size)
+        } else if i == 11 {
+            Region::new((size.w - 11, size.h - 9).into(), (11, 9).into())
         } else {
             Region::new((i * 13, 5 + i * 6).into(), (11, 9).into())
         };
         // Translucent red would turn opaque purple if the stage were blended
         // onto blue rather than replacing it. Repeat after recreation.
         let rgba = match i {
-            0 => [0u8, 0, 255, 255],
+            0 => [0u8, green, 255, 255],
             1 | 7 => [128, 0, 0, 128],
             _ => [255, 0, 0, 255],
         };
