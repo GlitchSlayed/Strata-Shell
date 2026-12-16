@@ -56,6 +56,40 @@ impl Destination<'_> {
     }
 }
 
+// A window geometry inset can place the surface origin before the output.
+// Test both ends in widened arithmetic: extent alone misses a one-pixel gap.
+fn covers_output(bounds: vk::Rect2D, extent: vk::Extent2D) -> bool {
+    let covers = |start: i32, len: u32, end: u32| {
+        start <= 0 && i64::from(start) + i64::from(len) >= i64::from(end)
+    };
+    covers(bounds.offset.x, bounds.extent.width, extent.width)
+        && covers(bounds.offset.y, bounds.extent.height, extent.height)
+}
+
+#[test]
+fn negative_window_origins_must_cover_both_far_edges() {
+    let output = vk::Extent2D {
+        width: 1280,
+        height: 800,
+    };
+    let covers = |x, y, width, height| {
+        covers_output(
+            vk::Rect2D {
+                offset: vk::Offset2D { x, y },
+                extent: vk::Extent2D { width, height },
+            },
+            output,
+        )
+    };
+    assert!(covers(0, 0, 1280, 800));
+    assert!(covers(-11, -7, 1291, 807));
+    assert!(!covers(-11, -7, 1290, 807));
+    assert!(!covers(-11, -7, 1291, 806));
+    assert!(!covers(1, 0, 1302, 814));
+    assert!(!covers(0, 1, 1302, 814));
+    assert!(!covers(i32::MIN, 0, i32::MAX as u32, 800));
+}
+
 pub(super) struct LayerTexture {
     pub source: Source,
     /// Matching stamp of a successful presentation; never a client pointer.
@@ -233,9 +267,7 @@ impl Sampled {
         let root_sample = root.sample();
         // A rotated source may be narrower than the output; only its mapped
         // destination must cover it. Round-up overhang is clipped, not stretched.
-        if root_sample.bounds.offset != area.offset
-            || root_sample.bounds.extent.width < extent.width
-            || root_sample.bounds.extent.height < extent.height
+        if !covers_output(root_sample.bounds, extent)
             || root_sample.opacity != 1.
             || matches!(root, Client::Solid(color, _) if color[3] != 1.)
         {

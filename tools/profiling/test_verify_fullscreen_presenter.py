@@ -204,6 +204,40 @@ class FullscreenPresenter(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_route("sampled", "blended", ["desktop"], 0)
 
+    def test_fullscreen_geometry_uses_window_origins_and_exposes_margins(self):
+        bg, tile = (16, 64, 128), (224, 144, 32)
+        first = solid_frame(86, 210)
+        self.assertEqual(first.getpixel((116, 79)), (0, 0, 0))
+        self.assertEqual(first.getpixel((117, 79)), bg)
+        self.assertEqual(first.getpixel((1163, 722)), bg)
+        self.assertEqual(first.getpixel((1164, 722)), (0, 0, 0))
+        self.assertEqual(solid_frame(87).getpixel((66, 54)), tile)
+        self.assertEqual(solid_frame(87).getpixel((67, 54)), bg)
+        self.assertEqual(solid_frame(88).tobytes(), solid_frame(86).tobytes())
+        self.assertEqual(solid_frame(90).getpixel((67, 54)), tile)
+        self.assertEqual(solid_frame(93, 210).getpixel((0, 0)), (68, 19, 12))
+        self.assertEqual(solid_frame(94, 210).getpixel((0, 0)), (68, 5, 4))
+        self.assertEqual(solid_frame(95).getpixel((72, 49)), (95, 5, 4))
+        self.assertEqual(solid_frame(96).getpixel((72, 49)), (95, 0, 0))
+        self.assertEqual(solid_frame(97).tobytes(), solid_frame(59).tobytes())
+
+    def test_window_geometry_changes_do_not_reupload_unchanged_images(self):
+        def row(calls, size, area):
+            return {"client_shm_uploads": calls, "client_shm_upload_bytes": size, "damage_pixels": area}
+
+        check_solid(87, row(1, 2304, 288))
+        check_solid(88, row(0, 0, 288))
+        check_solid(90, row(0, 0, 288))
+        check_solid(94, row(0, 0, 1280 * 800))
+        check_solid(96, row(0, 0, 1151 * 714))
+        for stage, metrics in [(87, row(1, 2304, 576)), (89, row(0, 0, 288)),
+                               (94, row(1, 1302 * 814 * 4, 1280 * 800)),
+                               (96, row(0, 0, 1280 * 800))]:
+            with self.assertRaises(ValueError):
+                check_solid(stage, metrics)
+        with self.assertRaises(ValueError):
+            check_route("sampled", "letterbox", ["vulkan-fullscreen-shm"], 0)
+
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)
         self.assertEqual(prime.getpixel((0, 0)), (41, 0, 0))

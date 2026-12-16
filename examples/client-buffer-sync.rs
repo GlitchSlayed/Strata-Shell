@@ -457,6 +457,7 @@ fn main() -> Result<()> {
         xdg.set_window_geometry(0, 0, w.try_into()?, h.try_into()?);
         return churn::run(
             &mut session,
+            &xdg,
             card.as_deref().unwrap(),
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         );

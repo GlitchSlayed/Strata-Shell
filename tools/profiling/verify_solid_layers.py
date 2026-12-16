@@ -1,9 +1,12 @@
 """Independent reference for wp_single_pixel_buffer roots and subsurfaces."""
 from PIL import Image
 
+import verify_client_geometry as geometry
+
 SOURCES = ("solid",) + ("solid-tree",) * 8 + ("solid", "argb", "solid", "solid")
 SOURCES += ("blended",) * 5 + ("solid",) + ("blended",) * 4 + ("overflow", "blended", "blended", "solid")
-ROUTES = {"solid": "vulkan-fullscreen-solid", "solid-tree": "vulkan-fullscreen-solid-tree",
+SOURCES += geometry.SOURCES
+ROUTES = {**geometry.ROUTES, "solid": "vulkan-fullscreen-solid", "solid-tree": "vulkan-fullscreen-solid-tree",
           "argb": "vulkan-fullscreen-blended", "blended": "vulkan-fullscreen-blended"}
 
 
@@ -48,6 +51,8 @@ def blended_frame(stage, units):
 
 
 def solid_frame(stage, units=120):
+    if stage >= 86:
+        return geometry.geometry_frame(stage, units)
     if stage >= 72:
         return blended_frame(stage, units)
     first, second, tile, corner = bounds(units)
@@ -71,6 +76,9 @@ def solid_frame(stage, units=120):
 
 
 def check_solid(stage, row, units=120):
+    if stage >= 86:
+        return geometry.check_geometry(stage, row, units)
+
     def area(box):
         x, y, right, bottom = box
         return (right - x) * (bottom - y)

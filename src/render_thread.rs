@@ -732,7 +732,10 @@ impl Render {
             && let Some(client) = &desktop.sampled_client
             && let Some(presented) = self.backend.present_client(client, size)?
         {
-            let route = if client.black_backdrop {
+            use crate::client_scene::SampledBackdrop;
+            let route = if client.backdrop == SampledBackdrop::Letterboxed {
+                "vulkan-fullscreen-letterbox"
+            } else if client.backdrop == SampledBackdrop::Blended {
                 "vulkan-fullscreen-blended"
             } else if client.layers.iter().any(|layer| layer.is_solid()) {
                 if client.layers.len() == 1 { "vulkan-fullscreen-solid" } else { "vulkan-fullscreen-solid-tree" }

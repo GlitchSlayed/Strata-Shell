@@ -199,7 +199,7 @@ pub(super) fn run(
     }
     region.destroy();
     multiplier.destroy();
-    solid::run(s)
+    solid::run(s, parent)
 }
 
 /// Commit child-only changes over an unchanged root. A stale swapchain age

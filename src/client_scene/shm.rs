@@ -119,13 +119,66 @@ impl LayerStamp {
 
 mod damage;
 
+/// Only the fullscreen desktop that normally clears to black can supply
+/// letterbox bars or show a translucent root without a wallpaper texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampledBackdrop {
+    Replaced,
+    Blended,
+    Letterboxed,
+}
+
+impl SampledBackdrop {
+    fn classify(
+        bounds: Rectangle<i32, Physical>,
+        output: Rectangle<i32, Physical>,
+        opaque: bool,
+        allow_black: bool,
+    ) -> Option<Self> {
+        if bounds.is_empty() || !bounds.overlaps(output) {
+            return None;
+        }
+        if !bounds.contains_rect(output) {
+            return allow_black.then_some(Self::Letterboxed);
+        }
+        if opaque {
+            Some(Self::Replaced)
+        } else {
+            allow_black.then_some(Self::Blended)
+        }
+    }
+}
+
+#[test]
+fn partial_coverage_requires_an_explicit_fullscreen_clear() {
+    use SampledBackdrop::*;
+    let output = Rectangle::from_size((1280, 800).into());
+    let classify = |x, y, w, h, opaque, black| {
+        SampledBackdrop::classify(
+            Rectangle::new((x, y).into(), (w, h).into()),
+            output,
+            opaque,
+            black,
+        )
+    };
+    assert_eq!(classify(67, 45, 1146, 710, true, true), Some(Letterboxed));
+    assert_eq!(classify(-11, -7, 1302, 814, true, true), Some(Replaced));
+    assert_eq!(classify(-11, -7, 1302, 814, false, true), Some(Blended));
+    for opaque in [true, false] {
+        assert_eq!(classify(0, 0, 1279, 800, opaque, false), None);
+        assert_eq!(classify(1, 0, 1280, 800, opaque, false), None);
+        assert_eq!(classify(-64, 0, 64, 800, opaque, true), None);
+        assert_eq!(classify(0, 0, 0, 800, opaque, true), None);
+    }
+}
+
 /// Visible attachments in paint order. A proven opaque root or an
 /// explicit black backing must initialize each repaired pixel. Storage
 /// may vary by layer; the retained damage never owns an attachment.
 /// The original scene remains intact in case the worker must fall back.
 pub(crate) struct SampledScene {
     pub output_size: Size<i32, Physical>,
-    pub black_backdrop: bool,
+    pub backdrop: SampledBackdrop,
     pub layers: Vec<SampledLayer>,
 }
 
@@ -190,12 +243,14 @@ impl ClientScene {
         allow_black: bool,
     ) -> Option<SampledScene> {
         let content = self.0.get(window)?;
-        if location != content.geometry_origin {
-            return None;
-        }
+        // Keep the surface origin separate from each local rectangle and
+        // popup offset, just as PreparedClients::elements does for GLES.
+        let origin = (location - content.geometry_origin).to_physical_precise_round(scale);
         SampledScene::capture_trees(
             window.toplevel()?.wl_surface(),
-            content.trees(scale),
+            content
+                .trees(scale)
+                .map(|(offset, tree)| (origin + offset, tree)),
             logical,
             pixels,
             scale,
@@ -245,7 +300,7 @@ impl SampledScene {
         let output = Rectangle::from_size(pixels);
         let mut coverage = Coverage::new(pixels);
         let mut layers = Vec::new();
-        let mut black_backdrop = None;
+        let mut backdrop = None;
         // WindowContent::trees supplies popup-first stacking and the physical
         // window-geometry offsets used by the GLES fallback. Round each local
         // rectangle before adding that separately rounded tree origin.
@@ -259,12 +314,7 @@ impl SampledScene {
             let primary = surface == root;
             let mut bounds = physical_bounds(rect.loc, rect.size, scale);
             bounds.loc += offset;
-            if primary {
-                if rect.size != logical || bounds.loc != output.loc || !bounds.contains_rect(output)
-                {
-                    return None;
-                }
-            } else if bounds.is_empty() || !coverage.visible(bounds.to_f64()) {
+            if !primary && (bounds.is_empty() || !coverage.visible(bounds.to_f64())) {
                 continue;
             }
             // Bound descriptors independently of the total upload byte budget.
@@ -313,16 +363,18 @@ impl SampledScene {
                     && (source == Rectangle::from_size(view.dimensions.to_f64())
                         || aligned_source(source, view.transform, bounds).is_some())
                     && fully_covered(rect.size, view.opaque_regions));
+            let covers = opaque && view.opacity == 1.;
             if primary {
-                let translucent = !opaque || view.opacity != 1.;
-                if translucent && !allow_black {
-                    return None;
-                }
-                black_backdrop = Some(translucent);
+                backdrop = Some(SampledBackdrop::classify(
+                    bounds,
+                    output,
+                    covers,
+                    allow_black,
+                )?);
             }
-            // Only an unattenuated opaque layer proves coverage. Unknown or
-            // translucent regions, even a one-pixel gap, preserve layers below.
-            if !primary && opaque && view.opacity == 1.0 {
+            // A centered opaque root can hide a sibling inside its rectangle
+            // while leaving another visible in the margins.
+            if covers {
                 coverage.add(bounds);
             }
             let layer = SampledLayer {
@@ -338,15 +390,15 @@ impl SampledScene {
                 bounds,
             };
             layers.push(layer);
-            if primary && black_backdrop == Some(false) {
+            if primary && backdrop == Some(SampledBackdrop::Replaced) {
                 break;
             }
-            // A translucent root can have visible subsurfaces below it.
+            // A smaller or translucent root can leave subsurfaces visible below it.
         }
         layers.reverse();
         Some(Self {
             output_size: pixels,
-            black_backdrop: black_backdrop?,
+            backdrop: backdrop?,
             layers,
         })
     }

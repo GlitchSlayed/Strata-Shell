@@ -9,7 +9,7 @@ use wayland_protocols::wp::{
 
 delegate_noop!(Client: ignore WpSinglePixelBufferManagerV1);
 
-pub(super) fn run(s: &mut Session) -> Result<()> {
+pub(super) fn run(s: &mut Session, xdg: &xdg_surface::XdgSurface) -> Result<()> {
     let q = s.queue.handle();
     let root = s.surface.clone();
     let (w, h) = s.state.size;
@@ -131,6 +131,78 @@ pub(super) fn run(s: &mut Session) -> Result<()> {
     }
     fullscreen::frame(s, &root, "blended", None)?;
     fullscreen::frame(s, &root, "solid", Some((&bg, w as i32, h as i32)))?;
+
+    // A client can accept fullscreen while keeping a smaller window.
+    // Geometry, not the surface tree's bounding box, controls centering.
+    let (w, h) = (w as i32, h as i32);
+    if w <= 166 || h <= 108 {
+        return Err("Fullscreen geometry fixture needs a larger output".into());
+    }
+    let (width, height) = (w - 134, h - 90);
+    xdg.set_window_geometry(0, 0, width, height);
+    base.set_destination(width, height);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    let margin = comp.create_surface(&q, ());
+    let role = subs.get_subsurface(&margin, &root, &q, ());
+    role.set_position(-16, 9);
+    role.place_below(&root);
+    tree::show(&margin, &yellow, 32, 18);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    role.set_position(8, 9);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    role.set_position(-16, 9);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    role.place_above(&root);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    role.destroy();
+    margin.destroy();
+    fullscreen::frame(s, &root, "letterbox", None)?;
+    // An asymmetric inset moves the unchanged buffer by (+5, +4).
+    xdg.set_window_geometry(11, 5, width - 32, height - 18);
+    fullscreen::frame(s, &root, "letterbox", None)?;
+
+    // Verify real texel phase, not just uniform colors, across a negative
+    // surface origin followed by a smaller surface and no new attachment.
+    let scale = s.state.preferred_scale.unwrap_or(120);
+    for (dw, dh, stage, mode) in [
+        (w + 22, h + 14, 1, "cropped"),
+        (width, height, 2, "letterbox"),
+    ] {
+        let (rw, rh) = overlay::scaled_size((dw as u32, dh as u32), scale)?;
+        let pitch = 4 * rw as usize;
+        let mut data = vec![0; pitch * rh as usize];
+        scanout::paint(&mut data, pitch, (rw, rh), stage);
+        let mut pixels = tempfile::tempfile()?;
+        pixels.write_all(&data)?;
+        let pool = shm.create_pool(pixels.as_fd(), data.len().try_into()?, &q, ());
+        let image = pool.create_buffer(
+            0,
+            rw.try_into()?,
+            rh.try_into()?,
+            pitch.try_into()?,
+            wl_shm::Format::Xrgb8888,
+            &q,
+            (),
+        );
+        pool.destroy();
+        base.set_destination(dw, dh);
+        if stage == 1 {
+            xdg.set_window_geometry(11, 7, w, h);
+        } else {
+            xdg.set_window_geometry(0, 0, dw, dh);
+        }
+        fullscreen::frame(s, &root, mode, Some((&image, dw, dh)))?;
+        if stage == 1 {
+            xdg.set_window_geometry(3, 2, w, h);
+        } else {
+            xdg.set_window_geometry(11, 5, dw - 32, dh - 18);
+        }
+        fullscreen::frame(s, &root, mode, None)?;
+        image.destroy();
+    }
+    base.set_destination(w, h);
+    xdg.set_window_geometry(0, 0, w, h);
+    fullscreen::frame(s, &root, "solid", Some((&bg, w, h)))?;
     base.destroy();
     opacity.destroy();
     vp.destroy();

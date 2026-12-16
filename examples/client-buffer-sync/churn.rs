@@ -166,6 +166,7 @@ fn opacity_steps(s: &mut Session, blue: &Overlay, red: &Overlay) -> Result<()> {
 
 pub(super) fn run(
     s: &mut Session,
+    xdg: &xdg_surface::XdgSurface,
     path: &std::ffi::OsStr,
     manager: &manager::WpLinuxDrmSyncobjManagerV1,
 ) -> Result<()> {
@@ -565,7 +566,7 @@ pub(super) fn run(
     }
     view.destroy();
     if std::env::var("STRATA_TEST_SOLIDS").as_deref() == Ok("1") {
-        solid::run(s)?;
+        solid::run(s, xdg)?;
     }
     s.surface.attach(None, 0, 0);
     s.surface.commit();

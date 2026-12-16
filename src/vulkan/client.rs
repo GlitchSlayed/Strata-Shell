@@ -8,7 +8,7 @@ use super::{
     vk,
 };
 use crate::{
-    client_scene::{LayerStamp, LayerStorage, SampledScene},
+    client_scene::{LayerStamp, LayerStorage, SampledBackdrop, SampledScene},
     output_damage::{DamageSet, Region},
     shell_ui::raster_texture::Upload,
 };
@@ -28,9 +28,9 @@ impl ClientDraw<'_> {
     fn layers<'a>(&'a self, staged: &'a [LayerTexture]) -> Result<Vec<Client<'a>>, Error> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
-        let mut layers =
-            Vec::with_capacity(self.scene.layers.len() + usize::from(self.scene.black_backdrop));
-        if self.scene.black_backdrop {
+        let black = self.scene.backdrop != SampledBackdrop::Replaced;
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black));
+        if black {
             layers.push(Client::black(self.scene.output_size));
         }
         for layer in &self.scene.layers {
@@ -353,8 +353,7 @@ impl ClientCache {
             let packed =
                 smithay::wayland::shm::with_buffer_contents(&layer.buffer, |pool, len, info| {
                     use smithay::reexports::wayland_server::protocol::wl_shm::Format;
-                    // The snapshot already checked full root coverage and
-                    // the alpha multiplier against the committed region.
+                    // The snapshot already proved coverage or required a black clear.
                     if !matches!(info.format, Format::Xrgb8888 | Format::Argb8888)
                         || (info.width, info.height) != layer.raster.into()
                     {

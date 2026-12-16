@@ -262,7 +262,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, XRGB, ARGB coverage, stacked SHM, popups, solid colors, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, ARGB coverage, stacked SHM, popups, solid colors, XDG geometry, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
 
 
 if __name__ == "__main__":

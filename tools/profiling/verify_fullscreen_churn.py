@@ -9,6 +9,7 @@ import time
 
 from PIL import Image, ImageChops
 
+from verify_client_geometry import pattern
 from verify_solid_layers import ROUTES, SOURCES, check_solid, solid_frame
 
 
@@ -20,15 +21,6 @@ def read_submitted(trace):
 
 def read_route(trace):
     return [row["view"] for row in read_submitted(trace)]
-
-
-def pattern(stage, size=(1280, 800)):
-    # Independent RGB oracle for client-buffer-sync/scanout.rs::paint.
-    width, height = size
-    red = Image.new("L", (width, height), 41 + 27 * stage)
-    green = Image.frombytes("L", red.size, bytes(x % 239 for x in range(width)) * height)
-    blue = Image.frombytes("L", red.size, b"".join(bytes([y % 251]) * width for y in range(height)))
-    return Image.merge("RGB", (red, green, blue))
 
 
 def view_geometry(point, raster):
@@ -274,7 +266,7 @@ def verify_solids(p, args, before, logical):
         before = len(rows)
         p.stdin.write("\n")
         p.stdin.flush()
-    print(f"Verified {len(SOURCES)} solid-color frames at {args.units}/120 ({args.presenter})")
+    print(f"Verified {len(SOURCES)} solid-color and window-geometry frames at {args.units}/120 ({args.presenter})")
 
 
 def run(args, disconnect):
