@@ -1,5 +1,6 @@
 //! UI-thread storage for independently retained compositor-owned components.
 pub mod caption;
+pub(crate) mod entity;
 pub mod icon;
 pub mod menu;
 pub mod overview;

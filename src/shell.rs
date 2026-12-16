@@ -964,7 +964,7 @@ impl Shell {
         let contrasted = surface.uses_pipeline_fill() && self.config.panel_style == crate::config::PanelStyle::Contrasted;
         let hovered = if contrasted && (0..32).contains(&pointer.1) {
             let panel = self.panel_controls(width);
-            [&panel.activities, &panel.clock, &panel.tiling, &panel.status].iter().position(|r| r.contains(&pointer.0))
+            panel.hit(pointer.0)
         } else { None };
         let merge_target = self.grid_press.as_ref().and_then(|p| p.ready_to_merge());
         let size = (width, height);
@@ -1363,7 +1363,8 @@ impl Shell {
         let panel = if let Some(previous) = &retained_panel {
             previous.layout.clone()
         } else {
-            let panel = self.paint_panel_controls(&mut pixels, size, panel_theme, panel_fg, contrasted, hovered);
+            let (panel, paint) = self.prepare_panel(width);
+            self.paint_panel_controls(&mut pixels, size, &panel, &paint, panel_theme, panel_fg, contrasted, hovered);
             if retain_panel {
                 retained_panel = crate::output_scale::RasterPrefix::capture(&pixels, 32)
                     .map(|rows| PaintedPanel { rows, layout: panel.clone() });
@@ -1666,58 +1667,56 @@ impl Shell {
         self.cached = Some(PaintedShell { key, buffer: buffer.clone(), panel: retained_panel });
         buffer
     }
-    fn paint_panel_controls(
-        &mut self, pixels: &mut crate::output_scale::Raster, size: (i32, i32),
-        panel_theme: crate::theme::Theme, panel_fg: [u8; 4], contrasted: bool, hovered: Option<usize>,
-    ) -> std::sync::Arc<crate::panel::Layout> {
-        let (width, height) = size;
-        // GNOME's Activities button allocates 8px for each inactive dot and
-        // scales its paint to 75%. Four workspaces use a 3.25x active pill.
-        let clock_font = 14_f32.min(32. / (1.35 * self.typography.borrow().scale));
-        self.clock_text_width = self.typography.borrow_mut().measure_weight(self.clock.label(), clock_font, Tabular(700));
+    fn prepare_panel(&mut self, width: i32) -> (std::sync::Arc<crate::panel::Layout>, crate::panel::retained::Paint) {
         let icons = self.panel_icons();
+        let mut text = self.typography.borrow_mut();
+        self.clock_text_width = self.components.panel_tree.measure(&mut text, self.clock.label());
         let panel = self.panel_layout(width, icons.len());
+        let paint = self.components.panel_tree.prepaint(&mut text, &panel,
+            self.parked.len(), self.workspace, icons, self.components.trace.as_deref());
+        (panel, paint)
+    }
+
+    fn paint_panel_controls(
+        &self, pixels: &mut crate::output_scale::Raster, size: (i32, i32),
+        panel: &crate::panel::Layout, paint: &crate::panel::retained::Paint,
+        panel_theme: crate::theme::Theme, panel_fg: [u8; 4], contrasted: bool, hovered: Option<PanelItem>,
+    ) {
+        let (width, height) = size;
         if contrasted {
-            for (index, (bounds, checked)) in [(&panel.activities, self.overview || self.focus.panel == Some(PanelItem::Activities)),
-                (&panel.clock, self.calendar_open || self.focus.panel == Some(PanelItem::Clock)),
-                (&panel.tiling, self.layout_chooser.is_some() || self.focus.panel == Some(PanelItem::Tiling)), (&panel.status, self.quick_open || self.focus.panel == Some(PanelItem::Status))].into_iter().enumerate() {
-                panel_theme.panel_styles.control(pixels, bounds, hovered == Some(index), checked);
+            for (item, bounds) in panel.controls() {
+                let checked = self.focus.panel == Some(item) || self.panel_expanded(item);
+                panel_theme.panel_styles.control(pixels, bounds, hovered == Some(item), checked);
             }
         }
-        for (left, dw, dh, active) in panel.dots(self.parked.len(), self.workspace) {
+        for &(left, dw, dh, active) in &*paint.dots {
             crate::theme::rounded(
                 pixels, size, (left, (32 - dh) / 2, dw, dh), 4.,
                 if active { panel_fg } else { [panel_fg[0], panel_fg[1], panel_fg[2], panel_fg[3].div_ceil(2)] },
             );
         }
-        let clock_space = panel.clock.end - panel.clock.start - 2 * crate::panel::CLOCK_PADDING;
-        if clock_space > 0 {
-            let mut text = self.typography.borrow_mut();
-            let label = self.clock.label();
-            let fitted;
-            let label = if self.clock_text_width > clock_space {
-                fitted = text.fit_weight(label, clock_font, clock_space, Tabular(700));
-                fitted.as_str()
-            } else { label };
-            let top = ((32. - clock_font * text.scale * 1.35) / 2.).floor() as i32;
-            text.draw_weight(pixels, size, ((panel.clock.start + panel.clock.end) / 2, top),
-                label, clock_font, panel_fg, true, Tabular(700));
+        if let Some(label) = &paint.clock {
+            self.typography.borrow_mut().draw_weight(pixels, size,
+                ((panel.clock.start + panel.clock.end) / 2, label.top),
+                &label.text, label.font, panel_fg, true, Tabular(700));
         }
-        for (i, (name, _)) in icons.iter().rev().enumerate() {
-            self.icon(
-                pixels,
-                size,
-                (Self::panel_icon_x(width, i), 8),
-                name,
-                16,
-                panel_fg,
-            );
+        for (i, (name, _)) in paint.icons.iter().rev().enumerate() {
+            self.icon(pixels, size, (Self::panel_icon_x(width, i), 8), name, 16, panel_fg);
         }
         if self.panel_hidden {
             let end = pixels.size.0 * crate::output_scale::px(height.min(32), pixels.scale) * 4;
             pixels[..end as usize].fill(0);
         }
-        panel
+    }
+
+    fn panel_expanded(&self, item: PanelItem) -> bool {
+        match item {
+            PanelItem::Activities => self.overview,
+            PanelItem::Clock => self.calendar_open,
+            PanelItem::Tiling => self.layout_chooser.is_some(),
+            PanelItem::Status => self.quick_open,
+            PanelItem::Dash => false,
+        }
     }
     fn wide_calendar(&self, width: i32) -> bool {
         self.config.calendar_columns && width >= 760
@@ -2099,7 +2098,7 @@ impl Shell {
         let rows = ((y + h - cy - 32) / step).clamp(1, limit) as usize;
         (cx, cy, rows, step)
     }
-    fn panel_icons(&self) -> Vec<(String, Option<Direction>)> {
+    fn panel_icons(&self) -> crate::panel::retained::Icons {
         let state = &self.system.state;
         let mut icons = Vec::with_capacity(3);
         if self.config.do_not_disturb { icons.push(("notifications-disabled-symbolic".into(), None)); }
@@ -2130,7 +2129,7 @@ impl Shell {
             icons.push((state.volume_icon().into(), Some(Direction::Output)));
         }
         if let Some(icon) = state.battery_icon() {
-            icons.push((icon, None));
+            icons.push((icon.into(), None));
         }
         if icons.is_empty() {
             icons.push(("preferences-system-symbolic".into(), None));

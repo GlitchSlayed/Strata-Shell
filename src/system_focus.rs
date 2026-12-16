@@ -23,17 +23,9 @@ pub enum PanelItem {
 
 impl Smallvil {
     pub fn cycle_system(&mut self, back: bool) {
-        use PanelItem::*;
         let Some((width, _)) = self.banner_output_size() else { return; };
         let layout = self.shell.panel_controls(width);
-        let current = self.shell.focus.panel;
-        let mut order = layout.controls().map(|(item, _)| item).chain(self.shell.overview.then_some(Dash));
-        let next = match (current, back) {
-            (None, true) => order.next_back(),
-            (None, false) => order.next(),
-            (Some(item), true) => order.rfind(|&i| i == item).and_then(|_| order.next_back()),
-            (Some(item), false) => order.find(|&i| i == item).and_then(|_| order.next()),
-        };
+        let next = layout.step(self.shell.focus.panel, back, self.shell.overview);
         self.focus_panel_item(next);
     }
 

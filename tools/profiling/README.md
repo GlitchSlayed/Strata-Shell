@@ -943,6 +943,8 @@ To isolate first-to-last switcher moves, use the switcher gap profile bundle. It
 
 For a D-Bus notification replacement workload, run `tools/profile-shell.py` with `--components` and `--workload-arg=--replacements`. The `panel-pixels` component reports paint, capture and reuse on desktop banner frames. Capture and reuse report the size of the held row data in each event. The component summary sums that field across events. The default run repaints the panel. Set `STRATA_PROFILE_RETAIN_PANEL=1` to measure retention. Use the same shell binary, scale, theme and notification input for both runs. The panel notification evidence bundle includes the complete-frame comparison and per-event scheduler and memory samples.
 
+The `panel-prepaint` trace records `build` when the fitted clock, activity shapes or status icon list changes, and `reuse` when the same logical commands are replayed into a new raster. This is distinct from `panel-pixels`, which records raster work only during banners. Keep the clock within one minute, hide seconds and use the same font, panel style, output scale and session state for comparisons. Check `notification-replacements.json` for title, metadata-only and height-change frame counts, not just component cache hits.
+
 ### Checking native adaptive sync
 
 On a disposable VKMS device with active Virtual-2 and Virtual-1 controllers, run the property regression from the source tree. It requires DRM master and releases the card when it finishes.

@@ -1,4 +1,5 @@
 //! Logical allocations shared by panel painting, focus and pointer input.
+pub(crate) mod retained;
 use std::ops::Range;
 
 pub const CLOCK_PADDING: i32 = 12;
@@ -48,6 +49,23 @@ impl Layout {
         }
     }
 
+    pub fn hit(&self, x: i32) -> Option<crate::system_focus::PanelItem> {
+        self.controls().find_map(|(item, bounds)| bounds.contains(&x).then_some(item))
+    }
+
+    pub fn step(&self, current: Option<crate::system_focus::PanelItem>, back: bool, overview: bool)
+        -> Option<crate::system_focus::PanelItem>
+    {
+        use crate::system_focus::PanelItem::Dash;
+        let mut order = self.controls().map(|(item, _)| item).chain(overview.then_some(Dash));
+        match (current, back) {
+            (None, true) => order.next_back(),
+            (None, false) => order.next(),
+            (Some(item), true) => order.rfind(|&i| i == item).and_then(|_| order.next_back()),
+            (Some(item), false) => order.find(|&i| i == item).and_then(|_| order.next()),
+        }
+    }
+
     pub fn controls(&self) -> impl DoubleEndedIterator<Item = (crate::system_focus::PanelItem, &Range<i32>)> {
         use crate::system_focus::PanelItem::*;
         [(Activities, &self.activities), (Clock, &self.clock), (Tiling, &self.tiling), (Status, &self.status)]
@@ -76,6 +94,29 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_hit_and_keyboard_order_skip_collapsed_targets_and_add_dash_only_in_overview() {
+        use crate::system_focus::PanelItem::*;
+        for width in [100, 200, 519, 520, 1279] {
+            let panel = Layout::new(width, 5, 67, 124, true);
+            let items: Vec<_> = panel.controls().map(|(item, _)| item).collect();
+            for (i, (item, bounds)) in panel.controls().enumerate() {
+                assert_eq!(panel.hit(bounds.start), Some(item));
+                assert_eq!(panel.hit(bounds.end - 1), Some(item));
+                assert_ne!(panel.hit(bounds.end), Some(item));
+                assert_eq!(panel.step(Some(item), false, false), items.get(i + 1).copied());
+                assert_eq!(panel.step(Some(item), true, false), i.checked_sub(1).map(|j| items[j]));
+            }
+            assert_eq!(panel.hit(-1), None);
+            assert_eq!(panel.hit(width), None);
+            assert_eq!(panel.step(None, true, false), Some(Status));
+            assert_eq!(panel.step(None, true, true), Some(Dash));
+            assert_eq!(panel.step(Some(Status), false, true), Some(Dash));
+            assert_eq!(panel.step(Some(Dash), true, true), Some(Status));
+            assert_eq!(panel.step(Some(Dash), true, false), None);
+        }
+    }
+
     #[test]
     fn clock_and_workspace_targets_track_content_and_stay_separate() {
         let short = Layout::new(1280, 4, 50, 100, true);

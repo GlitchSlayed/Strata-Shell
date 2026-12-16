@@ -19,7 +19,7 @@ struct State {
     grid_open: bool,
     grid_selection: usize,
     grid_header_focus: bool,
-    hovered_panel_item: Option<usize>,
+    hovered_panel_item: Option<crate::system_focus::PanelItem>,
 }
 
 #[derive(PartialEq)]
@@ -43,7 +43,7 @@ impl<'a> RasterKey<'a> {
         size: (i32, i32),
         scale: f64,
         windows: usize,
-        hovered_panel_item: Option<usize>,
+        hovered_panel_item: Option<crate::system_focus::PanelItem>,
         merge_target: Option<&'a str>,
     ) -> Self {
         Self {
@@ -112,7 +112,7 @@ mod tests {
         banner.base.state.scale = 1.75;
         assert!(!banner.continues_banner(&previous));
         banner.base.state.scale = 1.25;
-        banner.base.state.hovered_panel_item = Some(0);
+        banner.base.state.hovered_panel_item = Some(crate::system_focus::PanelItem::Activities);
         assert!(!banner.continues_banner(&previous));
         banner.base.state.hovered_panel_item = None;
         banner.base.clock = Cow::Owned("changed".into());
@@ -128,7 +128,7 @@ mod tests {
         let key = RasterKey::current(&shell, size, 1.25, 2, None, Some("a:b")).into_owned();
         assert!(key == RasterKey::current(&shell, size, 1.25, 2, None, Some("a:b")));
         assert!(key != RasterKey::current(&shell, size, 1., 2, None, Some("a:b")));
-        assert!(key != RasterKey::current(&shell, size, 1.25, 2, Some(0), Some("a:b")));
+        assert!(key != RasterKey::current(&shell, size, 1.25, 2, Some(crate::system_focus::PanelItem::Activities), Some("a:b")));
         assert!(key != RasterKey::current(&shell, size, 1.25, 2, None, None));
         shell.query.push('!');
         assert!(key != RasterKey::current(&shell, size, 1.25, 2, None, Some("a:b")));
