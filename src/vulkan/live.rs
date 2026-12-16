@@ -1,5 +1,5 @@
 //! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
-use super::sampled_present::{Client, LayerTexture};
+use super::client::{ClientCache, ClientDraw, InvalidShm};
 use super::{
     Error, LogicalDevice, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested,
     open_device, vk,
@@ -44,59 +44,6 @@ enum Transfer {
     Sampled(Box<super::sampled_present::Sampled>),
 }
 
-struct ClientDraw<'a> {
-    scene: &'a SampledScene,
-    sources: &'a [super::texture::Source],
-    acquires: Vec<std::os::fd::OwnedFd>,
-}
-
-impl<'a> ClientDraw<'a> {
-    fn layers(&self, staged: &'a [LayerTexture]) -> Result<Vec<Client<'a>>, Error> {
-        let mut imported = self.sources.iter();
-        let mut staged = staged.iter();
-        let mut layers = Vec::with_capacity(self.scene.layers.len());
-        for layer in &self.scene.layers {
-            layers.push(if layer.prime.is_some() {
-                Client::Prime(
-                    imported.next().ok_or("missing PRIME texture")?,
-                    super::sampled_present::layer_sample(layer),
-                )
-            } else {
-                Client::Shm(staged.next().ok_or(InvalidShm)?)
-            });
-        }
-        Ok(layers)
-    }
-}
-
-struct ShmUpload {
-    frames: Frames,
-    textures: Vec<LayerTexture>,
-}
-
-impl ShmUpload {
-    fn matches(&self, scene: &SampledScene) -> bool {
-        self.textures.len() == scene.staged().count()
-            && self
-                .textures
-                .iter()
-                .zip(scene.staged())
-                .all(|(texture, layer)| {
-                    let extent = texture.source.extent;
-                    (extent.width as i32, extent.height as i32) == layer.raster.into()
-                })
-    }
-}
-
-#[derive(Debug)]
-struct InvalidShm;
-impl std::fmt::Display for InvalidShm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "fullscreen SHM became unavailable")
-    }
-}
-impl std::error::Error for InvalidShm {}
-
 struct Output {
     device: Device,
     api: khr::swapchain::Device,
@@ -105,10 +52,8 @@ struct Output {
     presented: Vec<vk::Semaphore>,
     frames: Frames,
     source: Transfer,
-    shm: Option<ShmUpload>,
-    layer_stamps: Vec<crate::client_scene::LayerStamp>,
+    clients: ClientCache,
     client_pixels: [i64; 2],
-    client_upload: crate::shell_ui::raster_texture::Upload,
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     size: Size<i32, Physical>,
@@ -130,51 +75,6 @@ impl Drop for Output {
             }
             self.api.destroy_swapchain(self.chain, None);
         }
-    }
-}
-
-/// Lazy per-output budget: a 4K XRGB frame fits; unbounded client sizes
-/// never allocate an equally unbounded staging ring.
-fn shm_bytes((width, height): (i32, i32)) -> Option<usize> {
-    let bytes = usize::try_from(width)
-        .ok()?
-        .checked_mul(usize::try_from(height).ok()?)?
-        .checked_mul(4)?;
-    (1..=32 * 1024 * 1024).contains(&bytes).then_some(bytes)
-}
-
-fn upload_budget(mut sizes: impl Iterator<Item = (i32, i32)>, limit: u32) -> Option<usize> {
-    let bytes = sizes.try_fold(0usize, |total, size| {
-        let bytes = shm_bytes(size)?;
-        if size.0 as u32 > limit || size.1 as u32 > limit {
-            return None;
-        }
-        total.checked_add(bytes)
-    })?;
-    (1..=32 * 1024 * 1024).contains(&bytes).then_some(bytes)
-}
-
-#[test]
-fn fullscreen_upload_budget_counts_children_and_device_limits() {
-    assert_eq!(
-        upload_budget([(800, 600), (100, 64)].into_iter(), 4096),
-        Some(1_945_600)
-    );
-    for sizes in [
-        vec![],
-        vec![(3840, 2160), (800, 600)],
-        vec![(5120, 3)],
-        vec![(1, 1), (-1, 2)],
-    ] {
-        assert_eq!(upload_budget(sizes.into_iter(), 4096), None);
-    }
-}
-
-#[test]
-fn fullscreen_shm_staging_is_bounded_and_checked() {
-    assert_eq!(shm_bytes((3840, 2160)), Some(33_177_600));
-    for size in [(0, 1), (-1, 1), (7680, 4320), (i32::MAX, i32::MAX)] {
-        assert!(shm_bytes(size).is_none());
     }
 }
 
@@ -373,10 +273,8 @@ impl Presentation {
         let mut output = Output {
             device: device.clone(),
             source,
-            shm: None,
-            layer_stamps: Vec::new(),
+            clients: ClientCache::default(),
             client_pixels: [0; 2],
-            client_upload: Default::default(),
             stage,
             size,
             frames,
@@ -439,7 +337,7 @@ impl Presentation {
     pub(crate) fn client_upload(&self) -> crate::shell_ui::raster_texture::Upload {
         self.output
             .as_ref()
-            .map(|o| o.client_upload)
+            .map(|o| o.clients.upload)
             .unwrap_or_default()
     }
 
@@ -459,8 +357,7 @@ impl Presentation {
             // The last direct draw retired synchronously. Don't strand a
             // fullscreen upload ring on the desktop after the client exits.
             let output = self.output.as_mut().unwrap();
-            output.shm = None;
-            output.layer_stamps.clear();
+            output.clients = ClientCache::default();
             &full[..]
         } else {
             dirty
@@ -476,55 +373,6 @@ impl Presentation {
             }
             result => result,
         }
-    }
-
-    // Import only with the exact committed attachment's acquire fence.
-    // Import failure leaves the fallback scene intact.
-    fn import_prime(
-        &self,
-        attachment: &smithay::backend::renderer::utils::Buffer,
-        layout: &Dmabuf,
-        linear: bool,
-    ) -> Result<Option<(super::texture::Source, std::os::fd::OwnedFd)>, Error> {
-        let acquire = match attachment.export_acquire_sync_file() {
-            Ok(Some(fd)) => fd,
-            Ok(None) => return Ok(None),
-            Err(error) => {
-                // Re-enter the existing synchronized GLES renderer with the
-                // original attachment; never sample without the required wait.
-                eprintln!("Vulkan acquire export unavailable, using GLES: {error}");
-                return Ok(None);
-            }
-        };
-        let extent = vk::Extent2D {
-            width: layout.width(),
-            height: layout.height(),
-        };
-        let source = match super::texture::Source::from_client(
-            &self.gpu,
-            &self.device.0,
-            self.family,
-            layout.clone(),
-            extent,
-            linear,
-        ) {
-            Ok(source) => source,
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<vk::Result>().copied(),
-                    None | Some(
-                        vk::Result::ERROR_FORMAT_NOT_SUPPORTED
-                            | vk::Result::ERROR_INVALID_EXTERNAL_HANDLE
-                            | vk::Result::ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT
-                    )
-                ) =>
-            {
-                eprintln!("Vulkan client import unavailable, using GLES: {error}");
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(Some((source, acquire)))
     }
 
     pub(crate) fn present_client(
@@ -546,125 +394,14 @@ impl Presentation {
         {
             self.resize(size)?;
         }
-        let mut sources = Vec::new();
-        let mut acquires = Vec::new();
-        let mut allocations = Vec::new();
-        let prime_count = scene.layers.len() - scene.staged().count();
-        for layer in &scene.layers {
-            let Some(layout) = &layer.prime else { continue };
-            if prime_count > 1 {
-                // Two views of one allocation would acquire ownership twice.
-                // Keep aliases on the existing synchronized fallback instead.
-                use std::os::unix::fs::MetadataExt;
-                let Some(meta) = layout
-                    .handles()
-                    .next()
-                    .and_then(|fd| File::from(fd.try_clone_to_owned().ok()?).metadata().ok())
-                else {
-                    return Ok(false);
-                };
-                let key = (meta.dev(), meta.ino());
-                if allocations.contains(&key) {
-                    return Ok(false);
-                }
-                allocations.push(key);
-            }
-            let Some((source, fd)) = self.import_prime(&layer.buffer, layout, layer.filtered())?
-            else {
-                return Ok(false);
-            };
-            sources.push(source);
-            acquires.push(fd);
-        }
-        let draw = ClientDraw {
-            scene,
-            sources: &sources,
-            acquires,
-        };
-        if prime_count == scene.layers.len() {
-            return self.finish_client(draw);
-        }
-        let limit = self.gpu.limits().max_image_dimension2_d;
-        let Some(bytes) = upload_budget(scene.staged().map(|l| l.raster.into()), limit) else {
+        let output = self.output.as_mut().unwrap();
+        let Some(client) = output
+            .clients
+            .prepare(&self.gpu, &self.device.0, self.family, scene)?
+        else {
             return Ok(false);
         };
-        let output = self.output.as_mut().unwrap();
-        if output
-            .shm
-            .as_ref()
-            .is_none_or(|upload| !upload.matches(scene))
-        {
-            // The previous submissions have retired. Preserve only textures
-            // which still have an exact match in the new visible stack. Drop
-            // the old ring and all other images before replacing them.
-            let mut saved: Vec<_> = scene.staged().map(|_| None).collect();
-            if let Some(old) = output.shm.take() {
-                for texture in old.textures {
-                    if let Some(previous) = texture.previous
-                        && let Some(stamp) = output.layer_stamps.get(previous)
-                        && let Some(i) = scene.staged().position(|layer| stamp.same_pixels(layer))
-                    {
-                        saved[i] = Some((previous, texture.source));
-                    }
-                }
-            }
-            let mut allocate = || -> Result<ShmUpload, Error> {
-                let mut offset = 0;
-                let mut textures = Vec::with_capacity(saved.len());
-                for (layer, saved) in scene.staged().zip(&mut saved) {
-                    let size = layer.raster;
-                    let extent = vk::Extent2D {
-                        width: size.w as u32,
-                        height: size.h as u32,
-                    };
-                    let end = offset + shm_bytes(size.into()).ok_or(InvalidShm)?;
-                    let (previous, source) = match saved.take() {
-                        Some((index, texture)) => (Some(index), texture),
-                        None => (
-                            None,
-                            super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
-                        ),
-                    };
-                    textures.push(LayerTexture {
-                        range: offset..end,
-                        source,
-                        previous,
-                        sample: super::sampled_present::layer_sample(layer),
-                        upload: None,
-                    });
-                    offset = end;
-                }
-                Ok(ShmUpload {
-                    frames: Frames::new(
-                        &self.gpu,
-                        &self.device.0,
-                        self.family,
-                        // PRIME siblings can enter without reallocating SHM images.
-                        bytes + super::quad::TEXTURE_STRIDE * SampledScene::LAYER_LIMIT,
-                    )?,
-                    textures,
-                })
-            };
-            match allocate() {
-                Ok(upload) => output.shm = Some(upload),
-                Err(error)
-                    if error.downcast_ref::<vk::Result>()
-                        != Some(&vk::Result::ERROR_DEVICE_LOST) =>
-                {
-                    eprintln!("Vulkan SHM staging unavailable, using GLES: {error}");
-                    return Ok(false);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        self.finish_client(draw)
-    }
-
-    fn finish_client(&mut self, client: ClientDraw<'_>) -> Result<bool, Error> {
-        let scene = client.scene;
-        // Compare only successful presentations on this exact output.
-        let full = Region::from_size(scene.output_size);
-        let (changed, next) = scene.changes(&self.output.as_ref().unwrap().layer_stamps, full);
+        let (changed, next) = output.clients.changes(scene);
         let result = self.present_once(changed.as_slice(), Some(client));
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
@@ -677,19 +414,7 @@ impl Presentation {
             return Err(error);
         }
         let output = self.output.as_mut().unwrap();
-        if scene.staged().next().is_none() {
-            output.shm = None;
-        } else if let Some(upload) = output.shm.as_mut() {
-            let indices = scene
-                .layers
-                .iter()
-                .enumerate()
-                .filter_map(|(i, layer)| layer.prime.is_none().then_some(i));
-            for (texture, index) in upload.textures.iter_mut().zip(indices) {
-                texture.previous = Some(index);
-            }
-        }
-        output.layer_stamps = next;
+        output.clients.presented(scene, next);
         if !self.client_active {
             eprintln!("Vulkan sampled fullscreen client without GLES composition");
             self.client_active = true;
@@ -704,73 +429,12 @@ impl Presentation {
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
-        output.client_upload = Default::default();
-        let (client, acquires, slot) = match client {
-            Some(draw) if draw.scene.staged().next().is_none() => (
-                Some(draw.layers(&[])?),
-                draw.acquires,
-                output.frames.begin()?,
-            ),
+        let mut client = client;
+        let (client, acquires, slot) = match client.as_mut() {
             Some(draw) => {
-                let scene = draw.scene;
-                let upload = output.shm.as_mut().ok_or(InvalidShm)?;
-                // Swapping two equal-sized children does not change the
-                // allocation layout. Keep each texture with its own texels.
-                for (i, layer) in scene.staged().enumerate() {
-                    if let Some(j) = upload.textures.iter().position(|texture| {
-                        texture
-                            .previous
-                            .and_then(|p| output.layer_stamps.get(p))
-                            .is_some_and(|stamp| stamp.same_pixels(layer))
-                    }) && i != j
-                    {
-                        upload.textures.swap(i, j);
-                    }
-                }
-                let slot = upload.frames.begin()?;
-                let pixels = slot.mapped()?;
-                // Copy all changed layers before acquiring WSI. A bad pool,
-                // stale attachment or unsupported format rejects the entire
-                // client draw without sampling any previous layer contents.
-                for (i, (layer, texture)) in scene.staged().zip(&mut upload.textures).enumerate() {
-                    if !texture.source.select_filter(&self.gpu, layer.filtered())? {
-                        eprintln!("Vulkan SHM format lacks linear filtering, using GLES");
-                        return Err(InvalidShm.into());
-                    }
-                    texture.sample = super::sampled_present::layer_sample(layer);
-                    texture.upload = if let Some(stamp) =
-                        texture.previous.and_then(|i| output.layer_stamps.get(i))
-                    {
-                        stamp.upload_region(layer)
-                    } else {
-                        Some(smithay::utils::Rectangle::from_size(layer.raster))
-                    };
-                    let Some(region) = texture.upload else {
-                        continue;
-                    };
-                    let packed = smithay::wayland::shm::with_buffer_contents(
-                        &layer.buffer,
-                        |pool, len, info| {
-                            use smithay::reexports::wayland_server::protocol::wl_shm::Format;
-                            if !(info.format == Format::Xrgb8888
-                                || ((scene.layers[0].prime.is_some() || i != 0)
-                                    && info.format == Format::Argb8888))
-                                || (info.width, info.height) != layer.raster.into()
-                            {
-                                return None;
-                            }
-                            let target = &mut pixels[texture.range.clone()];
-                            unsafe { super::upload::pack_region(pool, len, info, region, target) }
-                                .ok()
-                        },
-                    );
-                    let Ok(Some(bytes)) = packed else {
-                        return Err(InvalidShm.into());
-                    };
-                    output.client_upload.calls += 1;
-                    output.client_upload.bytes += bytes;
-                }
-                (Some(draw.layers(&upload.textures)?), draw.acquires, slot)
+                let acquires = std::mem::take(&mut draw.acquires);
+                let (layers, slot) = output.clients.stage(&self.gpu, draw, &mut output.frames)?;
+                (Some(layers), acquires, slot)
             }
             None => {
                 let mut target = self.renderer.bind(&mut output.stage)?;

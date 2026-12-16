@@ -9,6 +9,7 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod client;
 mod dmabuf;
 #[cfg(test)]
 pub(crate) use dmabuf::{verify_detached_clients, verify_timeline_client};
