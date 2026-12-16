@@ -165,7 +165,7 @@ impl Render {
         if let Some(timer) = &mut self.gpu_trace {
             timer.begin(self.backend.renderer());
         }
-        let (gpu, mut target) = self.backend.bind()?;
+        let (gpu, mut target) = self.backend.bind(size)?;
         let elements = surface
             .map(|tree| {
                 tree.render_elements(gpu, (0, 0).into(), scale.into(), 1., Kind::Unspecified)

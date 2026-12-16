@@ -17,14 +17,14 @@ use std::{
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 
-struct Imported<'a> {
-    device: &'a Device,
-    image: vk::Image,
+pub(super) struct Imported {
+    device: Device,
+    pub(super) image: vk::Image,
     memory: vk::DeviceMemory,
     _attachment: Dmabuf,
 }
 
-impl Drop for Imported<'_> {
+impl Drop for Imported {
     fn drop(&mut self) {
         unsafe {
             self.device.destroy_image(self.image, None);
@@ -33,10 +33,10 @@ impl Drop for Imported<'_> {
     }
 }
 
-impl<'a> Imported<'a> {
-    fn new(
+impl Imported {
+    pub(super) fn new(
         gpu: &PhysicalDevice,
-        device: &'a Device,
+        device: &Device,
         buffer: Dmabuf,
         usage: vk::ImageUsageFlags,
     ) -> Result<Self, Error> {
@@ -136,7 +136,7 @@ impl<'a> Imported<'a> {
             let _ = file.into_raw_fd();
             device.bind_image_memory(*image, *memory, 0)?;
             Ok(Self {
-                device,
+                device: device.clone(),
                 image: ScopeGuard::into_inner(image),
                 memory: ScopeGuard::into_inner(memory),
                 _attachment: buffer,
@@ -144,7 +144,11 @@ impl<'a> Imported<'a> {
         }
     }
 
-    fn ownership(&self, family: u32, source: bool) -> [vk::ImageMemoryBarrier2<'static>; 2] {
+    pub(super) fn ownership(
+        &self,
+        family: u32,
+        source: bool,
+    ) -> [vk::ImageMemoryBarrier2<'static>; 2] {
         use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
         let (layout, access) = if source {
             (Layout::TRANSFER_SRC_OPTIMAL, Access::TRANSFER_READ)

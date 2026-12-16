@@ -140,3 +140,7 @@ The [build workflow](../.github/workflows/ci.yml) includes the shell and Setting
 ## Provenance
 
 Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.
+
+### Experimental nested Vulkan presentation
+
+In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This mode uses GLES for composition and Vulkan for presenting the result. It requires a shared render node, a renderable linear ARGB8888 GBM buffer, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Unsupported configurations report an error. Omit the flag to use the default GLES path. Native KMS does not support this flag.

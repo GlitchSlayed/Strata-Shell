@@ -7,8 +7,8 @@ use gpu_allocator::{
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::Device;
 
-pub(super) struct Frames<'a> {
-    device: &'a Device,
+pub(super) struct Frames {
+    device: Device,
     allocator: Allocator,
     slots: Vec<Slot>,
     next: usize,
@@ -25,10 +25,10 @@ pub(super) struct Slot {
     capacity: usize,
 }
 
-impl<'a> Frames<'a> {
+impl Frames {
     pub fn new(
         gpu: &PhysicalDevice,
-        device: &'a Device,
+        device: &Device,
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
@@ -41,7 +41,7 @@ impl<'a> Frames<'a> {
             allocation_sizes: Default::default(),
         })?;
         let mut frames = Self {
-            device,
+            device: device.clone(),
             allocator,
             slots: Vec::with_capacity(2),
             next: 0,
@@ -57,7 +57,7 @@ impl<'a> Frames<'a> {
     pub fn begin(&mut self) -> Result<&mut Slot, Error> {
         let count = self.slots.len();
         let slot = &mut self.slots[self.next];
-        slot.wait(self.device)?;
+        slot.wait(&self.device)?;
         // Only this worker records into this pool, after all its commands have retired.
         unsafe {
             self.device
@@ -73,11 +73,11 @@ impl<'a> Frames<'a> {
     }
 }
 
-impl Drop for Frames<'_> {
+impl Drop for Frames {
     fn drop(&mut self) {
         for mut slot in self.slots.drain(..) {
             unsafe {
-                if slot.wait(self.device).is_err() {
+                if slot.wait(&self.device).is_err() {
                     let _ = self.device.device_wait_idle();
                 }
                 self.device.destroy_command_pool(slot.pool, None);

@@ -1,0 +1,380 @@
+//! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
+use super::{
+    Error, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested, open_device, vk,
+};
+use crate::output_damage::{DamageHistory, DamageSet, Region};
+use smithay::{
+    backend::{
+        allocator::{
+            Fourcc, Modifier,
+            dmabuf::{AsDmabuf, Dmabuf},
+            gbm::{GbmBuffer, GbmDevice},
+        },
+        egl::{EGLContext, EGLDisplay},
+        renderer::{
+            Bind, Frame, Renderer,
+            gles::{GlesRenderer, GlesTarget},
+        },
+        winit::WinitHost,
+    },
+    reexports::ash::Device,
+    utils::{Physical, Size, Transform},
+};
+use std::{
+    fs::File,
+    os::fd::{AsRawFd, IntoRawFd},
+};
+
+struct LogicalDevice(Device);
+impl Drop for LogicalDevice {
+    fn drop(&mut self) {
+        unsafe { self.0.destroy_device(None) }
+    }
+}
+
+// Field order keeps the physical device's instance alive through device and surface destruction.
+pub(crate) struct Presentation {
+    output: Option<Output>,
+    pub renderer: GlesRenderer,
+    gbm: GbmDevice<File>,
+    family: u32,
+    device: LogicalDevice,
+    surface: nested::Surface,
+    gpu: PhysicalDevice,
+}
+
+struct Output {
+    device: Device,
+    api: khr::swapchain::Device,
+    chain: vk::SwapchainKHR,
+    images: Vec<vk::Image>,
+    presented: Vec<vk::Semaphore>,
+    producer: vk::Semaphore,
+    frames: Frames,
+    source: Imported,
+    stage: Dmabuf,
+    size: Size<i32, Physical>,
+    recreate: bool,
+    ages: Vec<Option<usize>>,
+    history: DamageHistory,
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        // Called only at resize and shutdown. Presentation can outlive the copy fence.
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            for sem in self.presented.drain(..) {
+                self.device.destroy_semaphore(sem, None);
+            }
+            self.device.destroy_semaphore(self.producer, None);
+            self.api.destroy_swapchain(self.chain, None);
+        }
+    }
+}
+
+impl Presentation {
+    pub fn new(host: WinitHost) -> Result<Self, Error> {
+        let instance = nested::instance()?;
+        let surface = nested::Surface::from_host(&instance, host)?;
+        let mut failures = Vec::new();
+        for gpu in PhysicalDevice::enumerate(&instance)? {
+            let prepare = || -> Result<_, Error> {
+                let path = gpu
+                    .render_node()?
+                    .and_then(|node| node.dev_path())
+                    .ok_or("no render node")?;
+                let open = || -> Result<_, Error> {
+                    Ok(GbmDevice::new(
+                        File::options().read(true).write(true).open(&path)?,
+                    )?)
+                };
+                let display = unsafe { EGLDisplay::new(open()?)? };
+                let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
+                let (device, family) = open_device(&gpu, Some(&surface))?;
+                Ok((renderer, LogicalDevice(device), family, open()?))
+            };
+            match prepare() {
+                Ok((renderer, device, family, gbm)) => {
+                    eprintln!(
+                        "Nested Vulkan presentation on {} with GLES composition",
+                        gpu.name()
+                    );
+                    let mut result = Self {
+                        output: None,
+                        renderer,
+                        device,
+                        family,
+                        gbm,
+                        surface,
+                        gpu,
+                    };
+                    result.resize(result.size())?;
+                    return Ok(result);
+                }
+                Err(error) => failures.push(format!("{}: {error}", gpu.name())),
+            }
+        }
+        Err(format!("no compatible Vulkan presenter: {}", failures.join(", ")).into())
+    }
+
+    pub fn size(&self) -> Size<i32, Physical> {
+        <(i32, i32)>::from(self.surface.host.window().surface_size()).into()
+    }
+
+    fn resize(&mut self, size: Size<i32, Physical>) -> Result<(), Error> {
+        let device = &self.device.0;
+        let width = u32::try_from(size.w)?;
+        let height = u32::try_from(size.h)?;
+        // Partial repair requires preservation of pixels even when a host occludes the window.
+        let info = self
+            .surface
+            .swapchain_info(&self.gpu, width, height)?
+            .clipped(false);
+        let properties = unsafe {
+            self.gpu
+                .instance()
+                .handle()
+                .get_physical_device_format_properties(self.gpu.handle(), info.image_format)
+        };
+        if !properties
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::BLIT_DST)
+            || !self
+                .gpu
+                .get_format_modifier_properties(info.image_format)?
+                .iter()
+                .any(|m| {
+                    m.drm_format_modifier == u64::from(Modifier::Linear)
+                        && m.drm_format_modifier_tiling_features
+                            .contains(vk::FormatFeatureFlags::BLIT_SRC)
+                })
+        {
+            return Err("Vulkan presentation requires linear BGRA8 blit source and optimal blit destination".into());
+        }
+        if info.image_extent.width != width || info.image_extent.height != height {
+            return Err("unsupported nested extent".into());
+        }
+        let bo = self.gbm.create_buffer_object_with_modifiers::<()>(
+            width,
+            height,
+            Fourcc::Argb8888,
+            [Modifier::Linear].into_iter(),
+        )?;
+        let mut stage = GbmBuffer::from_bo(bo, false).export()?;
+        drop(self.renderer.bind(&mut stage)?);
+        let source = Imported::new(
+            &self.gpu,
+            device,
+            stage.clone(),
+            vk::ImageUsageFlags::TRANSFER_SRC,
+        )?;
+        let api = khr::swapchain::Device::new(self.gpu.instance().handle(), device);
+        let frames = Frames::new(&self.gpu, device, self.family, 4)?;
+        let old = self
+            .output
+            .as_ref()
+            .map_or(vk::SwapchainKHR::null(), |o| o.chain);
+        let mut output = Output {
+            device: device.clone(),
+            source,
+            stage,
+            size,
+            frames,
+            images: vec![],
+            presented: vec![],
+            producer: vk::Semaphore::null(),
+            recreate: false,
+            ages: Vec::new(),
+            history: DamageHistory::default(),
+            chain: unsafe { api.create_swapchain(&info.old_swapchain(old), None)? },
+            api,
+        };
+        unsafe {
+            output.images = output.api.get_swapchain_images(output.chain)?;
+            let semaphore = || device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
+            output.producer = semaphore()?;
+            for _ in &output.images {
+                output.presented.push(semaphore()?);
+                output.ages.push(None);
+            }
+        }
+        // A replacement swapchain may need to replay a frame already drawn by GLES.
+        // Keep the imported image paired with its allocation across same-size rebuilds.
+        if let Some(old) = self.output.as_mut().filter(|old| old.size == size) {
+            std::mem::swap(&mut old.stage, &mut output.stage);
+            std::mem::swap(&mut old.source, &mut output.source);
+        }
+        self.output = Some(output);
+        Ok(())
+    }
+
+    pub fn bind(
+        &mut self,
+        size: Size<i32, Physical>,
+    ) -> Result<(&mut GlesRenderer, GlesTarget<'_>), Error> {
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|o| o.size != size || o.recreate)
+        {
+            self.resize(size)?;
+        }
+        let fb = self
+            .renderer
+            .bind(&mut self.output.as_mut().unwrap().stage)?;
+        Ok((&mut self.renderer, fb))
+    }
+
+    pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        match self.present_once(dirty) {
+            Err(error)
+                if error.downcast_ref::<vk::Result>()
+                    == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) =>
+            {
+                // Retry only once. The new image has no history and receives a full repair.
+                self.resize(self.output.as_ref().unwrap().size)?;
+                self.present_once(dirty)
+            }
+            result => result,
+        }
+    }
+
+    fn present_once(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        let output = self.output.as_mut().unwrap();
+        let device = &self.device.0;
+        let mut target = self.renderer.bind(&mut output.stage)?;
+        let sync = self
+            .renderer
+            .render(&mut target, output.size, Transform::Flipped180)?
+            .finish()?;
+        let slot = output.frames.begin()?;
+        let cmd = slot.cmd;
+        let mut waits = vec![
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(slot.acquired)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        ];
+        // The imported EGL fence protects the stage. The WSI semaphore separately
+        // protects the acquired destination image.
+        unsafe {
+            if let Some(fd) = sync.export() {
+                let api =
+                    khr::external_semaphore_fd::Device::new(self.gpu.instance().handle(), device);
+                api.import_semaphore_fd(
+                    &vk::ImportSemaphoreFdInfoKHR::default()
+                        .semaphore(output.producer)
+                        .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+                        .fd(fd.as_raw_fd()),
+                )?;
+                let _ = fd.into_raw_fd();
+                waits.push(
+                    vk::SemaphoreSubmitInfo::default()
+                        .semaphore(output.producer)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+                );
+            } else {
+                sync.wait()?;
+            }
+            let (index, suboptimal) = output.api.acquire_next_image(
+                output.chain,
+                3_000_000_000,
+                slot.acquired,
+                vk::Fence::null(),
+            )?;
+            let age = output.ages[index as usize];
+            let mut changed = DamageSet::default();
+            for &rect in dirty {
+                changed.add(rect);
+            }
+            let repair = output
+                .history
+                .repair(&changed, age, Region::from_size(output.size));
+            let image = output.images[index as usize];
+            let done = output.presented[index as usize];
+            let [mut acquire, mut release] = output.source.ownership(self.family, true);
+            acquire.dst_stage_mask = vk::PipelineStageFlags2::BLIT;
+            release.src_stage_mask = vk::PipelineStageFlags2::BLIT;
+            let dest = vk::ImageMemoryBarrier2::default()
+                .image(image)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .subresource_range(acquire.subresource_range);
+            let begin = dest
+                .old_layout(if age.is_some() {
+                    vk::ImageLayout::PRESENT_SRC_KHR
+                } else {
+                    vk::ImageLayout::UNDEFINED
+                })
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .dst_stage_mask(vk::PipelineStageFlags2::BLIT)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&[acquire, begin]),
+            );
+            let layer = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
+            let offset = |x, y, z| vk::Offset3D { x, y, z };
+            let h = output.size.h;
+            // GLES stores the bottom row first. Damage is already in top-left physical coordinates.
+            let regions: Vec<_> = repair
+                .as_slice()
+                .iter()
+                .map(|r| {
+                    let (x, y) = (r.loc.x, r.loc.y);
+                    let (right, bottom) = (x + r.size.w, y + r.size.h);
+                    vk::ImageBlit::default()
+                        .src_subresource(layer)
+                        .dst_subresource(layer)
+                        .src_offsets([offset(x, h - y, 0), offset(right, h - bottom, 1)])
+                        .dst_offsets([offset(x, y, 0), offset(right, bottom, 1)])
+                })
+                .collect();
+            if !regions.is_empty() {
+                device.cmd_blit_image(
+                    cmd,
+                    output.source.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &regions,
+                    vk::Filter::NEAREST,
+                );
+            }
+            let end = dest
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                .src_stage_mask(vk::PipelineStageFlags2::BLIT)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&[release, end]),
+            );
+            let signal = vk::SemaphoreSubmitInfo::default()
+                .semaphore(done)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
+            let queue = device.get_device_queue(self.family, 0);
+            slot.submit(device, queue, &waits, &[signal])?;
+            self.surface.host.window().pre_present_notify();
+            let presented = output.api.queue_present(
+                queue,
+                &vk::PresentInfoKHR::default()
+                    .wait_semaphores(&[done])
+                    .swapchains(&[output.chain])
+                    .image_indices(&[index]),
+            );
+            // GLES can write the shared stage again only after Vulkan relinquishes ownership.
+            slot.wait(device)?;
+            output.recreate = presented? || suboptimal;
+            for age in output.ages.iter_mut().flatten() {
+                *age = age.saturating_add(1);
+            }
+            output.ages[index as usize] = Some(1);
+            output.history.presented(changed);
+        }
+        Ok(())
+    }
+}

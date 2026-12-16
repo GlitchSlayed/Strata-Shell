@@ -159,9 +159,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref()==Some("--session-settings-portal") {return appearance_portal::serve(true);}
     if std::env::args().any(|arg| arg == "--help") {
         println!(
-            "Strata Shell (Wayland)\nUsage: strata-shell [--check-vulkan [--nested] [--dmabuf] [DRM_NODE]] [--kms CARD CONNECTOR [--mirror CONNECTOR]... [--extend CONNECTOR [--mirror CONNECTOR]...]...] [--fullscreen] [--command EXECUTABLE] [--overview] [--quick-settings] [--calendar] [--run-dialog] [--search TEXT] [--allow-software-rendering] [--shared-session-bus] [--inspect]\nNested mode requires a Wayland host. --kms presents on an active DRM connector. --extend places another logical monitor to its right. Use --profile-kms-outputs CARD CONNECTOR CONNECTOR [--frames N] on a dedicated test card to profile independent native presentation. See README.md for controls."
+            "Strata Shell (Wayland)\nUsage: strata-shell [--vulkan-present] [--check-vulkan [--nested] [--dmabuf] [DRM_NODE]] [--kms CARD CONNECTOR [--mirror CONNECTOR]... [--extend CONNECTOR [--mirror CONNECTOR]...]...] [--fullscreen] [--command EXECUTABLE] [--overview] [--quick-settings] [--calendar] [--run-dialog] [--search TEXT] [--allow-software-rendering] [--shared-session-bus] [--inspect]\nNested mode requires a Wayland host. --kms presents on an active DRM connector. --extend places another logical monitor to its right. Use --profile-kms-outputs CARD CONNECTOR CONNECTOR [--frames N] on a dedicated test card to profile independent native presentation. See README.md for controls."
         );
         return Ok(());
+    }
+    if std::env::args_os().any(|arg| arg == "--vulkan-present") {
+        if !cfg!(feature = "vulkan") {
+            return Err("--vulkan-present requires building with --features vulkan".into());
+        }
+        if std::env::args_os().any(|arg| arg == "--kms") {
+            return Err("--vulkan-present requires a nested Wayland session".into());
+        }
     }
     let kms = kms::native::Selection::parse(std::env::args_os().skip(1))?
         .map(kms::native::Connector::open_session).transpose()?.unwrap_or_default();

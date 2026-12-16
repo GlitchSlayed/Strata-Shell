@@ -10,6 +10,8 @@ use std::{ffi::OsString, path::Path};
 
 mod dmabuf;
 mod frames;
+mod live;
+pub(crate) use live::Presentation;
 mod nested;
 mod offscreen;
 mod upload;
@@ -28,14 +30,7 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         return Err("Usage: strata-shell --check-vulkan [--nested] [--dmabuf] [DRM_NODE]".into());
     }
     let instance = if nested {
-        // VK_KHR_wayland_surface depends on VK_KHR_surface.
-        unsafe {
-            Instance::with_extensions(
-                Version::VERSION_1_3,
-                None,
-                &[khr::surface::NAME, khr::wayland_surface::NAME],
-            )?
-        }
+        nested::instance()?
     } else {
         Instance::new(Version::VERSION_1_3, None)?
     };
@@ -89,6 +84,15 @@ fn with_device(
     surface: Option<&nested::Surface>,
     run: impl FnOnce(&smithay::reexports::ash::Device, u32) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let (device, family) = open_device(gpu, surface)?;
+    let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
+    run(&device, family)
+}
+
+fn open_device(
+    gpu: &PhysicalDevice,
+    surface: Option<&nested::Surface>,
+) -> Result<(smithay::reexports::ash::Device, u32), Error> {
     if gpu.api_version() < Version::VERSION_1_3 {
         return Err("Vulkan 1.3 required".into());
     }
@@ -185,10 +189,8 @@ fn with_device(
         .queue_create_infos(&queue)
         .enabled_extension_names(&names)
         .push_next(&mut enabled);
-    // The guard outlives all resources and the fence wait in the offscreen pass.
     let device = unsafe { instance.create_device(physical, &info, None)? };
-    let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
-    run(&device, family)
+    Ok((device, family))
 }
 
 fn external_image(

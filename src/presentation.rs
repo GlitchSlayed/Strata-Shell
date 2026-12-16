@@ -84,6 +84,10 @@ impl Host {
     pub(crate) fn graphics(self) -> Result<Graphics, Error> {
         Ok(match self {
             Self::Nested(host) => {
+                #[cfg(feature = "vulkan")]
+                if std::env::args_os().any(|arg| arg == "--vulkan-present") {
+                    return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(host)?)));
+                }
                 let create = |version| {
                     host.graphics_with_renderer::<GlesRenderer>(GlAttributes {
                         version,
@@ -109,6 +113,8 @@ impl Host {
 }
 
 pub(crate) enum Graphics {
+    #[cfg(feature = "vulkan")]
+    Vulkan(Box<crate::vulkan::Presentation>),
     Nested(WinitGraphicsBackend<GlesRenderer>),
     Kms(Box<native::Graphics>),
 }
@@ -116,30 +122,43 @@ impl Graphics {
     pub(crate) fn submitted_clock(&self) -> crate::output_timing::CallbackClock {
         use crate::output_timing::CallbackClock;
         match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(_) => CallbackClock::Timer,
             Self::Nested(_) => CallbackClock::Timer,
             Self::Kms(_) => CallbackClock::PageFlip,
         }
     }
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(b) => &mut b.renderer,
             Self::Nested(b) => b.renderer(),
             Self::Kms(b) => &mut b.renderer,
         }
     }
     pub(crate) fn window_size(&self) -> Size<i32, Physical> {
         match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(b) => b.size(),
             Self::Nested(b) => b.window_size(),
             Self::Kms(b) => b.size(),
         }
     }
-    pub(crate) fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>), Error> {
+    pub(crate) fn bind(&mut self, _size: Size<i32, Physical>) -> Result<(&mut GlesRenderer, GlesTarget<'_>), Error> {
         match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(b) => b.bind(_size),
             Self::Nested(b) => Ok(b.bind()?),
             Self::Kms(b) => b.bind(),
         }
     }
     pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
         match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(b) => {
+                b.submit(dirty)?;
+                Ok(std::time::Duration::ZERO)
+            }
             Self::Nested(b) => {
                 b.submit(Some(dirty))?;
                 Ok(std::time::Duration::ZERO)

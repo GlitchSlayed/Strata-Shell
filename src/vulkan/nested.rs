@@ -10,11 +10,22 @@ use smithay::{
     },
 };
 
+pub(super) fn instance() -> Result<Instance, Error> {
+    // VK_KHR_wayland_surface depends on VK_KHR_surface.
+    Ok(unsafe {
+        Instance::with_extensions(
+            super::Version::VERSION_1_3,
+            None,
+            &[khr::surface::NAME, khr::wayland_surface::NAME],
+        )?
+    })
+}
+
 pub(super) struct Surface {
     api: khr::surface::Instance,
     handle: vk::SurfaceKHR,
-    host: WinitHost,
-    _events: WinitEventLoop,
+    pub(super) host: WinitHost,
+    _events: Option<WinitEventLoop>,
     _entry: Entry,
 }
 
@@ -33,6 +44,12 @@ impl Surface {
                 .with_title("Strata Vulkan presentation check")
                 .with_visible(true),
         )?;
+        let mut surface = Self::from_host(instance, host)?;
+        surface._events = Some(events);
+        Ok(surface)
+    }
+
+    pub fn from_host(instance: &Instance, host: WinitHost) -> Result<Self, Error> {
         let window = host.window();
         let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) = (
             window.display_handle()?.as_raw(),
@@ -52,7 +69,7 @@ impl Surface {
             api,
             handle,
             host,
-            _events: events,
+            _events: None,
             _entry: entry,
         })
     }
@@ -64,7 +81,12 @@ impl Surface {
         }
     }
 
-    pub fn present(&self, gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
+    pub fn swapchain_info(
+        &self,
+        gpu: &PhysicalDevice,
+        width: u32,
+        height: u32,
+    ) -> Result<vk::SwapchainCreateInfoKHR<'static>, Error> {
         let physical = gpu.handle();
         let caps = unsafe {
             self.api
@@ -81,7 +103,6 @@ impl Surface {
                     && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
             })
             .ok_or("Wayland surface lacks BGRA8 UNORM/sRGB")?;
-        let (width, height): (u32, u32) = self.host.window().surface_size().into();
         let extent = if caps.current_extent.width == u32::MAX {
             vk::Extent2D {
                 width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
@@ -90,8 +111,8 @@ impl Surface {
         } else {
             caps.current_extent
         };
-        if extent.width < 70 || extent.height < 40 {
-            return Err("surface too small for verification scene".into());
+        if extent.width == 0 || extent.height == 0 {
+            return Err("empty Wayland extent".into());
         }
         let alpha = [
             vk::CompositeAlphaFlagsKHR::OPAQUE,
@@ -106,10 +127,6 @@ impl Surface {
                 "Wayland swapchain lacks transfer destination or color attachment support".into(),
             );
         }
-        let bytes = u64::from(extent.width)
-            .checked_mul(u64::from(extent.height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or("swapchain extent overflow")?;
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.handle)
             .min_image_count(caps.min_image_count)
@@ -123,6 +140,20 @@ impl Surface {
             .composite_alpha(alpha)
             .present_mode(vk::PresentModeKHR::FIFO)
             .clipped(true);
+        Ok(info)
+    }
+
+    pub fn present(&self, gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
+        let (width, height) = self.host.window().surface_size().into();
+        let info = self.swapchain_info(gpu, width, height)?;
+        let extent = info.image_extent;
+        if extent.width < 70 || extent.height < 40 {
+            return Err("surface too small for verification scene".into());
+        }
+        let bytes = u64::from(extent.width)
+            .checked_mul(u64::from(extent.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or("swapchain extent overflow")?;
         let api = khr::swapchain::Device::new(gpu.instance().handle(), device);
         // The graphics family also owns presentation. All frame resources are destroyed
         // before the swapchain, and the final drain runs even after a presentation error.
@@ -141,7 +172,7 @@ impl Surface {
             for &image in &images {
                 let view_info = vk::ImageViewCreateInfo::default()
                     .image(image)
-                    .format(format.format)
+                    .format(info.image_format)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .subresource_range(
                         vk::ImageSubresourceRange::default()

@@ -495,6 +495,8 @@ impl Render {
         };
         let mut backend = host.graphics()?;
         let software_renderer = match &mut backend {
+            #[cfg(feature = "vulkan")]
+            crate::presentation::Graphics::Vulkan(vulkan) => crate::presentation::check_renderer(&mut vulkan.renderer)?,
             crate::presentation::Graphics::Nested(nested) => crate::presentation::check_renderer(nested.renderer())?,
             crate::presentation::Graphics::Kms(native) => native.software_renderer,
         };
@@ -863,7 +865,7 @@ impl Render {
         } else { None };
         let mut repair = DamageSet::from(rect);
         let retained_output = matches!(self.backend, crate::presentation::Graphics::Kms(_));
-        let (gpu, mut fb) = self.backend.bind()?;
+        let (gpu, mut fb) = self.backend.bind(size)?;
         let speed = scene.config.animation_speed;
         self.stage
             .prepare(gpu, size, scene.mode, scene.animations_enabled, speed, &blur.rounded)?;
