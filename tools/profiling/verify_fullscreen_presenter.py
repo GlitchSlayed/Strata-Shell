@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
+from verify_fullscreen_churn import read_route
+
 
 def pattern(stage):
     # Independent RGB oracle for client-buffer-sync/scanout.rs::paint.
@@ -33,11 +35,24 @@ def verify(capture, stage):
         time.sleep(0.05)
 
 
+def check_route(mode, source, routes, before):
+    expected = None
+    if mode == "sampled":
+        expected = {"prime": "vulkan-fullscreen-client", "shm": "vulkan-fullscreen-shm"}.get(source)
+    if len(routes) <= before:
+        raise ValueError(f"No submitted frame for {mode} {source}")
+    actual = routes[-1] if routes[-1].startswith("vulkan-fullscreen-") else None
+    if actual != expected:
+        raise ValueError(f"{mode} {source}: unexpected route {routes[-3:]}")
+    return len(routes)
+
+
 def main(args):
-    cmd = ["timeout", "30s", args.client, "--fullscreen-render-node", args.node]
+    before = len(read_route(args.trace))
+    cmd = ["timeout", "45s", args.client, "--fullscreen-render-node", args.node]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         try:
-            for stage, source in enumerate(("prime", "shm")):
+            for stage, source in enumerate(("prime", "shm", "shm", "shm", "argb")):
                 expected = f"fullscreen {source} 1280 800"
                 for line in process.stdout:
                     if line.startswith("linux-drm-syncobj-v1 advertised: "):
@@ -48,6 +63,7 @@ def main(args):
                 else:
                     raise RuntimeError(f"Client exited before {source}")
                 verify(args.capture, stage)
+                before = check_route(args.mode, source, read_route(args.trace), before)
                 process.stdin.write("\n")
                 process.stdin.flush()
             if process.wait(timeout=8):
@@ -55,7 +71,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME and SHM fallback each matched 1,024,000 pixels")
+    print(f"{args.mode}: fullscreen PRIME, three padded XRGB uploads and ARGB fallback matched 5,120,000 pixels and all routes")
 
 
 if __name__ == "__main__":
@@ -64,4 +80,5 @@ if __name__ == "__main__":
     parser.add_argument("node", type=Path)
     parser.add_argument("capture", type=Path)
     parser.add_argument("mode", choices=("gles", "blit", "sampled"))
+    parser.add_argument("trace", type=Path)
     main(parser.parse_args())

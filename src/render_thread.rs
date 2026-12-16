@@ -299,6 +299,8 @@ pub struct OutputView {
 
 pub struct Desktop {
     pub direct: Option<crate::kms::native::Candidate>,
+    #[cfg(feature = "vulkan")]
+    pub sampled_shm: Option<smithay::backend::renderer::utils::Buffer>,
     pub scene: Scene,
     pub buffer: Option<MemoryRenderBuffer>,
     pub transitions: Option<Transitions>,
@@ -681,10 +683,13 @@ impl Render {
         }
         #[cfg(feature = "vulkan")]
         if let crate::presentation::Graphics::Vulkan(vulkan) = &mut self.backend
-            && let Some(client) = &desktop.direct
             && scene.osd.is_none() && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
-            && vulkan.present_client(client, size)?
+            && let Some(route) = (match (&desktop.direct, &desktop.sampled_shm) {
+                (Some(client), _) if vulkan.present_client(client, size)? => Some("vulkan-fullscreen-client"),
+                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some("vulkan-fullscreen-shm"),
+                _ => None,
+            })
         {
             // Returning to shell composition must not reuse the retained GLES
             // picture or its damage history from before this client frame.
@@ -699,7 +704,7 @@ impl Render {
             }
             if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
                 let pixels = i64::from(size.w) * i64::from(size.h);
-                if let Err(error) = trace.record(origin, "vulkan-fullscreen-client",
+                if let Err(error) = trace.record(origin, route,
                     self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
                     [start, start, start, start], [pixels, pixels], &[], Default::default(), Default::default()) {
                     eprintln!("Could not write Vulkan fullscreen trace: {error}");

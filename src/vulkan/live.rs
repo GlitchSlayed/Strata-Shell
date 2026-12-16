@@ -43,6 +43,26 @@ enum Transfer {
     Sampled(Box<super::sampled_present::Sampled>),
 }
 
+enum ClientDraw<'a> {
+    Prime(&'a super::texture::Source, std::os::fd::OwnedFd),
+    Shm(&'a smithay::backend::renderer::utils::Buffer),
+}
+
+struct ShmUpload {
+    frames: Frames,
+    source: super::texture::Source,
+    bytes: usize,
+}
+
+#[derive(Debug)]
+struct InvalidShm;
+impl std::fmt::Display for InvalidShm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "fullscreen SHM became unavailable")
+    }
+}
+impl std::error::Error for InvalidShm {}
+
 struct Output {
     device: Device,
     api: khr::swapchain::Device,
@@ -52,6 +72,7 @@ struct Output {
     producer: vk::Semaphore,
     frames: Frames,
     source: Transfer,
+    shm: Option<ShmUpload>,
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     size: Size<i32, Physical>,
@@ -74,6 +95,24 @@ impl Drop for Output {
             self.device.destroy_semaphore(self.producer, None);
             self.api.destroy_swapchain(self.chain, None);
         }
+    }
+}
+
+/// Lazy per-output budget: a 4K XRGB frame fits; unbounded client sizes
+/// never allocate an equally unbounded staging ring.
+fn shm_bytes((width, height): (i32, i32)) -> Option<usize> {
+    let bytes = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    (1..=32 * 1024 * 1024).contains(&bytes).then_some(bytes)
+}
+
+#[test]
+fn fullscreen_shm_staging_is_bounded_and_checked() {
+    assert_eq!(shm_bytes((3840, 2160)), Some(33_177_600));
+    for size in [(0, 1), (-1, 1), (7680, 4320), (i32::MAX, i32::MAX)] {
+        assert!(shm_bytes(size).is_none());
     }
 }
 
@@ -272,6 +311,7 @@ impl Presentation {
         let mut output = Output {
             device: device.clone(),
             source,
+            shm: None,
             stage,
             size,
             frames,
@@ -342,6 +382,9 @@ impl Presentation {
         // desktop damage from before it, even when returning to a lock layer.
         let full = [Region::from_size(self.output.as_ref().unwrap().size)];
         let dirty = if std::mem::take(&mut self.client_active) {
+            // The last direct draw retired synchronously. Don't strand a
+            // fullscreen upload ring on the desktop after the client exits.
+            self.output.as_mut().unwrap().shm = None;
             &full[..]
         } else {
             dirty
@@ -416,11 +459,73 @@ impl Presentation {
             }
             Err(error) => return Err(error),
         };
+        self.finish_client(ClientDraw::Prime(&source, acquire), size)
+    }
+
+    pub(crate) fn present_shm(
+        &mut self,
+        attachment: &smithay::backend::renderer::utils::Buffer,
+        size: Size<i32, Physical>,
+    ) -> Result<bool, Error> {
+        if !self.sampled || self.expected.is_some() || self.size() != size {
+            return Ok(false);
+        }
+        let Some(bytes) = shm_bytes(size.into()) else {
+            return Ok(false);
+        };
+        if self
+            .output
+            .as_ref()
+            .is_none_or(|o| o.recreate || o.size != size)
+        {
+            self.resize(size)?;
+        }
+        let output = self.output.as_mut().unwrap();
+        if output.shm.is_none() {
+            let extent = vk::Extent2D {
+                width: size.w as u32,
+                height: size.h as u32,
+            };
+            let allocate = || -> Result<ShmUpload, Error> {
+                Ok(ShmUpload {
+                    frames: Frames::new(
+                        &self.gpu,
+                        &self.device.0,
+                        self.family,
+                        bytes + super::quad::TEXTURE_STRIDE,
+                    )?,
+                    source: super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
+                    bytes,
+                })
+            };
+            match allocate() {
+                Ok(upload) => output.shm = Some(upload),
+                Err(error)
+                    if error.downcast_ref::<vk::Result>()
+                        != Some(&vk::Result::ERROR_DEVICE_LOST) =>
+                {
+                    eprintln!("Vulkan SHM staging unavailable, using GLES: {error}");
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.finish_client(ClientDraw::Shm(attachment), size)
+    }
+
+    fn finish_client(
+        &mut self,
+        client: ClientDraw<'_>,
+        size: Size<i32, Physical>,
+    ) -> Result<bool, Error> {
         // Full repair on both entry and exit, irrespective of old swapchain
         // ages. The caller retains the protocol attachment until the command
         // fence has retired, so this synchronous path needs no release export.
-        let result = self.present_once(&[Region::from_size(size)], Some((&source, acquire)));
+        let result = self.present_once(&[Region::from_size(size)], Some(client));
         if let Err(error) = result {
+            if error.is::<InvalidShm>() {
+                return Ok(false);
+            }
             if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) {
                 self.output.as_mut().unwrap().recreate = true;
                 return Ok(false);
@@ -437,25 +542,49 @@ impl Presentation {
     fn present_once(
         &mut self,
         dirty: &[Region],
-        client: Option<(&super::texture::Source, std::os::fd::OwnedFd)>,
+        client: Option<ClientDraw<'_>>,
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
-        let (client, acquire) = if let Some((source, fd)) = client {
-            (Some(source), Some(fd))
-        } else {
-            let mut target = self.renderer.bind(&mut output.stage)?;
-            let sync = self
-                .renderer
-                .render(&mut target, output.size, Transform::Flipped180)?
-                .finish()?;
-            let fd = sync.export();
-            if fd.is_none() {
-                sync.wait()?;
+        let (client, acquire, slot) = match client {
+            Some(ClientDraw::Prime(source, fd)) => (Some(source), Some(fd), output.frames.begin()?),
+            Some(ClientDraw::Shm(buffer)) => {
+                let upload = output
+                    .shm
+                    .as_mut()
+                    .ok_or("missing fullscreen staging image")?;
+                let slot = upload.frames.begin()?;
+                let pixels = &mut slot.mapped()?[..upload.bytes];
+                // Do not retain a client pointer, or expose any bytes to a
+                // shader after a failed copy. WSI acquisition hasn't begun.
+                let packed =
+                    smithay::wayland::shm::with_buffer_contents(buffer, |pool, len, info| {
+                        use smithay::reexports::wayland_server::protocol::wl_shm::Format;
+                        if info.format != Format::Xrgb8888
+                            || (info.width, info.height) != (output.size.w, output.size.h)
+                        {
+                            return false;
+                        }
+                        unsafe { super::upload::pack(pool, len, info, pixels) }.is_ok()
+                    });
+                if !matches!(packed, Ok(true)) {
+                    return Err(InvalidShm.into());
+                }
+                (Some(&upload.source), None, slot)
             }
-            (None, fd)
+            None => {
+                let mut target = self.renderer.bind(&mut output.stage)?;
+                let sync = self
+                    .renderer
+                    .render(&mut target, output.size, Transform::Flipped180)?
+                    .finish()?;
+                let fd = sync.export();
+                if fd.is_none() {
+                    sync.wait()?;
+                }
+                (None, fd, output.frames.begin()?)
+            }
         };
-        let slot = output.frames.begin()?;
         let cmd = slot.cmd;
         let mut waits = vec![
             vk::SemaphoreSubmitInfo::default()

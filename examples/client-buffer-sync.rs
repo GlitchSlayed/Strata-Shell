@@ -304,33 +304,48 @@ impl Session {
         })?;
         binding.destroy();
         if fullscreen {
-            // Changing source type on the same fullscreen surface must restore
-            // the composed stage, not replay the previous PRIME image.
+            // Replace the DMA-BUF with padded XRGB rows. Reuse the staging
+            // slots, then switch to ARGB, which still requires composition.
             let shm: wl_shm::WlShm = self.globals.bind(&q, 1..=1, ())?;
-            let mut pixels = tempfile::tempfile()?;
-            let mut data = vec![0u8; (w * h * 4) as usize];
-            scanout::paint(&mut data, w as usize * 4, (w, h), 1);
-            pixels.write_all(&data)?;
-            let pool = shm.create_pool(pixels.as_fd(), data.len() as i32, &q, ());
-            let fallback = pool.create_buffer(
-                0,
-                w as i32,
-                h as i32,
-                (w * 4) as i32,
-                wl_shm::Format::Xrgb8888,
-                &q,
-                (),
-            );
-            pool.destroy();
-            self.surface.damage(0, 0, w as i32, h as i32);
-            self.attach(&fallback);
-            self.until("SHM fallback and second release", |s| {
-                Ok(s.frames == 3 && card.point(reader)? == 2)
-            })?;
-            println!("fullscreen shm {w} {h}");
-            std::io::stdout().flush()?;
-            std::io::stdin().read_line(&mut String::new())?;
-            fallback.destroy();
+            for stage in 1u8..=4 {
+                let offset = 32usize;
+                let pitch = w as usize * 4 + 64;
+                let mut pixels = tempfile::tempfile()?;
+                let mut data = vec![0xA5; offset + pitch * h as usize];
+                scanout::paint(&mut data[offset..], pitch, (w, h), stage);
+                let (format, source) = if stage == 4 {
+                    (wl_shm::Format::Argb8888, "argb")
+                } else {
+                    // Padding is not alpha, even when the X byte is zero.
+                    for row in data[offset..].chunks_exact_mut(pitch) {
+                        for pixel in row[..w as usize * 4].chunks_exact_mut(4) {
+                            pixel[3] = 0;
+                        }
+                    }
+                    (wl_shm::Format::Xrgb8888, "shm")
+                };
+                pixels.write_all(&data)?;
+                let pool = shm.create_pool(pixels.as_fd(), data.len().try_into()?, &q, ());
+                let next = pool.create_buffer(
+                    offset.try_into()?,
+                    w as i32,
+                    h as i32,
+                    pitch.try_into()?,
+                    format,
+                    &q,
+                    (),
+                );
+                pool.destroy();
+                self.surface.damage(0, 0, w as i32, h as i32);
+                self.attach(&next);
+                self.until("SHM replacement and second release", |s| {
+                    Ok(s.frames == 2 + usize::from(stage) && card.point(reader)? == 2)
+                })?;
+                println!("fullscreen {source} {w} {h}");
+                std::io::stdout().flush()?;
+                std::io::stdin().read_line(&mut String::new())?;
+                next.destroy();
+            }
         }
         self.surface.attach(None, 0, 0);
         self.surface.commit();

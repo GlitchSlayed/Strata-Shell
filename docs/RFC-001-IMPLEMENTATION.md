@@ -187,3 +187,11 @@ The first target is cleared to black before a mode change can expose it. The com
 The render-node diagnostic selects the physical device from its reported primary identity without opening that primary device. On RADV NAVI10 it verified the initial black image and 12 changing 163×127 handoffs through both completion policies. This checks the GPU half of the bridge, not DRM master, framebuffer acceptance, hardware page flips or real monitor behavior.
 
 In the isolated two-output VKMS guest the opt-in correctly refused software EGL, selected GLES readback and completed 88 paired flips at 60/75 Hz. The primary/overlay workloads released their attachments. This is evidence of fallback, not of the Vulkan scanout route.
+
+### ADR 013 — Upload a fullscreen SHM client directly to Vulkan
+
+Nested sampled presentation now accepts a single opaque XRGB8888 SHM attachment with a full, unrotated, unscaled mapping and no visible child. It reuses the existing fullscreen and shell exclusions, including lock, capture and transition rules. The trace distinguishes `vulkan-fullscreen-shm` from the explicit PRIME route `vulkan-fullscreen-client`. ARGB, crop, rotation, oversized, overhanging and layered cases stay on GLES.
+
+The worker copies each row under Smithay’s protected pool access. Offsets, padding, checked size arithmetic and the unused X byte are handled before WSI acquisition. A per-image cap of 32 MiB bounds the two staging slots and one sampled image. Allocation is lazy. The image survives successive uploads; returning to GLES drops the upload resources and forces full repair.
+
+The [nested pixel fixture](RUNNING.md#vulkan-composition-check) checked a PRIME gradient, three XRGB gradients stored at offset 32 with 64 bytes of row padding and zero X bytes, then an ARGB replacement. On RADV NAVI10 each of GLES, Vulkan blit and sampled presentation matched all 5,120,000 RGB pixels per run. Frame traces required the expected route for every source, so a silent GLES fallback could not pass as direct sampling.

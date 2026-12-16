@@ -685,6 +685,79 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
     );
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires a private Wayland runtime directory"]
+fn fullscreen_shm_rejects_visible_children_crop_rotation_and_alpha() {
+    use crate::kms::native::Candidate;
+    use smithay::wayland::compositor::get_parent;
+    use wayland_client::protocol::{wl_output, wl_subcompositor::WlSubcompositor};
+    use wayland_protocols::wp::viewporter::client::wp_viewporter;
+    let mut step = 0;
+    serve_configured(
+        ImportCapabilities {
+            formats: [Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear }]
+                .into_iter().collect(),
+            device: None,
+            timelines: None,
+        },
+        |import| import.finish(true),
+        None,
+        |state, _| {
+            let root = state.compositor_state.surfaces()
+                .find(|s| get_parent(s).is_none()).unwrap();
+            let candidate = |pixels| Candidate::shm_surface(root, (64, 64).into(), pixels, 1.);
+            assert_eq!(candidate((64, 64).into()).is_some(), matches!(step, 0 | 2 | 5), "step {step}");
+            assert!(candidate((63, 64).into()).is_none());
+            assert!(Candidate::shm_surface(root, (64, 64).into(), (80, 80).into(), 1.25).is_none());
+            step += 1;
+        },
+        |s| {
+            let q = s.queue.handle();
+            let root = s.surface();
+            let child = s.surface();
+            let sub: WlSubcompositor = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let role = sub.get_subsurface(&child, &root, &q, ());
+            let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let viewport = vp.get_viewport(&root, &q, ());
+            let rgb = s.shm_file_with_format(64, 64, wl_shm::Format::Xrgb8888).0;
+            let alpha = s.shm_size(64, 64);
+            let overlay = s.shm();
+            root.attach(Some(&rgb), 0, 0);
+            root.commit();
+            s.check(0, 1);
+            child.attach(Some(&overlay), 0, 0);
+            child.commit();
+            root.commit();
+            s.check(0, 2);
+            role.set_position(64, 0);
+            root.commit();
+            s.check(0, 2);
+            root.set_buffer_transform(wl_output::Transform::_90);
+            root.commit();
+            s.check(0, 2);
+            root.set_buffer_transform(wl_output::Transform::Normal);
+            viewport.set_source(0., 0., 32., 32.);
+            viewport.set_destination(64, 64);
+            root.commit();
+            s.check(0, 2);
+            viewport.destroy();
+            root.commit();
+            s.check(0, 2);
+            root.attach(Some(&alpha), 0, 0);
+            root.commit();
+            s.check(0, 2);
+            role.destroy();
+            child.destroy();
+            root.destroy();
+            rgb.destroy();
+            alpha.destroy();
+            overlay.destroy();
+        },
+    );
+    assert_eq!(step, 7);
+}
+
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
 fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {

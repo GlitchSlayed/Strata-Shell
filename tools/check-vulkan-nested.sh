@@ -151,7 +151,7 @@ CAPTURE
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
         if [[ -n $node && $pixels != scales ]]; then
-            if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode"; then
+            if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode" "$config/frames.csv"; then
                 tail -n 30 "$log" >&2
                 exit 1
             fi

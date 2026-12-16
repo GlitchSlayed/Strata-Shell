@@ -552,17 +552,24 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
-            let direct = if (allow_scanout || allow_sample) && fullscreen
+            let eligible = if (allow_scanout || allow_sample) && fullscreen
                 && scene.shell_layer_empty && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && !view.color.active() && scene.cycle_border.is_none() && scene.focus_border.is_none()
             {
-                scene.windows.first().and_then(|(win, loc)| {
-                    crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
-                })
+                scene.windows.first()
             } else { None };
+            let direct = eligible.and_then(|(win, loc)| {
+                crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
+            });
+            #[cfg(feature = "vulkan")]
+            let sampled_shm = eligible.filter(|_| allow_sample && direct.is_none()).and_then(|(win, loc)| {
+                crate::kms::native::Candidate::shm_window(win, *loc, logical, size, scale)
+            });
             Content::Desktop(Box::new(Desktop {
                 direct,
+                #[cfg(feature = "vulkan")]
+                sampled_shm,
                 scene,
                 buffer,
                 transitions: update,

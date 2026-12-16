@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from verify_fullscreen_presenter import pattern, verify
+from verify_fullscreen_presenter import check_route, pattern, verify
 
 
 def png(image):
@@ -14,6 +14,18 @@ def png(image):
 
 
 class FullscreenPresenter(unittest.TestCase):
+    def test_route_checks_reject_fallback_and_stale_direct_frames(self):
+        route = ["vulkan-fullscreen-client", "vulkan-fullscreen-shm", "desktop"]
+        self.assertEqual(check_route("sampled", "prime", route[:1], 0), 1)
+        self.assertEqual(check_route("sampled", "shm", route[:2], 1), 2)
+        self.assertEqual(check_route("sampled", "argb", route, 2), 3)
+        for mode, source, frames, before in [
+            ("sampled", "shm", route, 2), ("sampled", "argb", route[:2], 1),
+            ("sampled", "prime", route[:1], 1), ("blit", "shm", route[:2], 1),
+        ]:
+            with self.assertRaises(ValueError):
+                check_route(mode, source, frames, before)
+
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)
         self.assertEqual(prime.getpixel((0, 0)), (41, 0, 0))
