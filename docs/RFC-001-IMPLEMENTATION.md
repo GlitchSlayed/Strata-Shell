@@ -57,3 +57,9 @@ done
 ```
 
 Both RADV and llvmpipe passed the pixel comparison. Loader traces confirmed the validation layer was inserted for each device. Neither run reported a validation error or synchronization hazard.
+
+### Nested Wayland presentation
+
+Run `WAYLAND_DEBUG=client target/release/strata-shell --check-vulkan --nested` under a Wayland host with the validation environment above. An optional DRM node follows `--nested`. The diagnostic opens a winit window, requires a graphics family with presentation support, verifies the offscreen scene and draws it into a FIFO swapchain. The command pool resets after the submission fence signals. Presentation semaphores belong to individual images and are reused after reacquisition. Device idle is confined to diagnostic teardown.
+
+Both RADV and llvmpipe submitted four presents using three 480×320 images. Wayland traces showed the Mesa Vulkan display queue attaching and committing buffers, including reuse. Khronos validation reported no errors. This checks WSI submission. Physical presentation timing, window resize recovery, desktop scene rendering and client interop remain open.

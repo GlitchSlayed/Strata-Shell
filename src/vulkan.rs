@@ -8,19 +8,36 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod nested;
 mod offscreen;
 
 type Error = Box<dyn std::error::Error>;
 
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
+    let mut args = args.by_ref().peekable();
+    let nested = args.next_if(|arg| arg == "--nested").is_some();
     let node = args
         .next()
         .map(|path| DrmNode::from_path(Path::new(&path)))
         .transpose()?;
     if args.next().is_some() {
-        return Err("Usage: strata-shell --check-vulkan [DRM_NODE]".into());
+        return Err("Usage: strata-shell --check-vulkan [--nested] [DRM_NODE]".into());
     }
-    let instance = Instance::new(Version::VERSION_1_3, None)?;
+    let instance = if nested {
+        // VK_KHR_wayland_surface depends on VK_KHR_surface.
+        unsafe {
+            Instance::with_extensions(
+                Version::VERSION_1_3,
+                None,
+                &[khr::surface::NAME, khr::wayland_surface::NAME],
+            )?
+        }
+    } else {
+        Instance::new(Version::VERSION_1_3, None)?
+    };
+    let surface = nested
+        .then(|| nested::Surface::new(&instance))
+        .transpose()?;
     if instance.api_version() < Version::VERSION_1_3 {
         return Err(format!("Vulkan loader only supports {}", instance.api_version()).into());
     }
@@ -37,7 +54,8 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             println!("  rejected: DRM node mismatch");
             continue;
         }
-        match probe(&gpu) {
+        match probe(&gpu, surface.as_ref()) {
+            Ok(()) if nested => return Ok(()),
             Ok(()) => ready = true,
             Err(error) => println!("  rejected: {error}"),
         }
@@ -48,7 +66,7 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     Ok(())
 }
 
-fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
+fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>) -> Result<(), Error> {
     if gpu.api_version() < Version::VERSION_1_3 {
         return Err("Vulkan 1.3 required".into());
     }
@@ -70,18 +88,31 @@ fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
         )
         .into());
     }
-    let family = queues
-        .iter()
-        .position(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-        .ok_or("no graphics queue")? as u32;
-    let extensions = [
+    let mut selected = None;
+    for (index, queue) in queues.iter().enumerate() {
+        if queue.queue_count > 0 && queue.queue_flags.contains(vk::QueueFlags::GRAPHICS) {
+            let family = index as u32;
+            if let Some(surface) = surface
+                && !surface.supports(physical, family)?
+            {
+                continue;
+            }
+            selected = Some(family);
+            break;
+        }
+    }
+    let family = selected.ok_or("no compatible graphics queue")?;
+    let mut extensions = vec![
         khr::external_memory_fd::NAME,
         ext::external_memory_dma_buf::NAME,
         ext::image_drm_format_modifier::NAME,
         khr::external_semaphore_fd::NAME,
         ext::queue_family_foreign::NAME,
     ];
-    for name in extensions {
+    if surface.is_some() {
+        extensions.push(khr::swapchain::NAME);
+    }
+    for &name in &extensions {
         if !gpu.has_device_extension(name) {
             return Err(format!("missing {}", name.to_string_lossy()).into());
         }
@@ -121,7 +152,10 @@ fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
     let queue = [vk::DeviceQueueCreateInfo::default()
         .queue_family_index(family)
         .queue_priorities(&[1.0])];
-    let names = extensions.map(|name| name.as_ptr());
+    let names = extensions
+        .iter()
+        .map(|name| name.as_ptr())
+        .collect::<Vec<_>>();
     let mut enabled = vk::PhysicalDeviceVulkan13Features::default()
         .dynamic_rendering(true)
         .synchronization2(true);
@@ -134,6 +168,9 @@ fn probe(gpu: &PhysicalDevice) -> Result<(), Error> {
     let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
     offscreen::verify(gpu, &device, family)?;
     println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
+    if let Some(surface) = surface {
+        surface.present(gpu, &device, family)?;
+    }
     Ok(())
 }
 

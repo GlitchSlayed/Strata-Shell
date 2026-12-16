@@ -158,21 +158,18 @@ fn record(
     buffer: vk::Buffer,
 ) {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
-    let transition = vk::ImageMemoryBarrier2::default()
-        .image(image)
-        .subresource_range(COLOR)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
-    let begin = transition
-        .old_layout(Layout::UNDEFINED)
-        .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
-        .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE);
+    let transition = render(
+        device,
+        cmd,
+        image,
+        view,
+        vk::Extent2D {
+            width: SIZE.width,
+            height: SIZE.height,
+        },
+    );
     let copy = transition
-        .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .new_layout(Layout::TRANSFER_SRC_OPTIMAL)
-        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-        .src_access_mask(Access::COLOR_ATTACHMENT_WRITE)
         .dst_stage_mask(Stage::COPY)
         .dst_access_mask(Access::TRANSFER_READ);
     let host = vk::MemoryBarrier2::default()
@@ -180,6 +177,48 @@ fn record(
         .src_access_mask(Access::TRANSFER_WRITE)
         .dst_stage_mask(Stage::HOST)
         .dst_access_mask(Access::HOST_READ);
+    let region = vk::BufferImageCopy::default()
+        .image_extent(SIZE)
+        .image_subresource(
+            vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1),
+        );
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&[copy]),
+        );
+        device.cmd_copy_image_to_buffer(
+            cmd,
+            image,
+            Layout::TRANSFER_SRC_OPTIMAL,
+            buffer,
+            &[region],
+        );
+        device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[host]));
+    }
+}
+
+pub(super) fn render(
+    device: &Device,
+    cmd: vk::CommandBuffer,
+    image: vk::Image,
+    view: vk::ImageView,
+    extent: vk::Extent2D,
+) -> vk::ImageMemoryBarrier2<'static> {
+    use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+    let transition = vk::ImageMemoryBarrier2::default()
+        .image(image)
+        .subresource_range(COLOR)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+    let begin = transition
+        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+        .old_layout(Layout::UNDEFINED)
+        .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+        .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+        .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE);
     let color = |float32| vk::ClearValue {
         color: vk::ClearColorValue { float32 },
     };
@@ -189,10 +228,7 @@ fn record(
         .load_op(vk::AttachmentLoadOp::CLEAR)
         .store_op(vk::AttachmentStoreOp::STORE)
         .clear_value(color([0., 0., 1., 1.]));
-    let area = vk::Rect2D::default().extent(vk::Extent2D {
-        width: SIZE.width,
-        height: SIZE.height,
-    });
+    let area = vk::Rect2D::default().extent(extent);
     let rect = vk::ClearRect::default().layer_count(1).rect(vk::Rect2D {
         offset: vk::Offset2D { x: 13, y: 9 },
         extent: vk::Extent2D {
@@ -203,14 +239,7 @@ fn record(
     let red = vk::ClearAttachment::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .clear_value(color([1., 0., 0., 1.]));
-    let region = vk::BufferImageCopy::default()
-        .image_extent(SIZE)
-        .image_subresource(
-            vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1),
-        );
-    // All commands use one graphics family. The view and copy cover the same single color layer.
+    // All commands use one graphics family. The view and attachment cover the same single color layer.
     unsafe {
         device.cmd_pipeline_barrier2(
             cmd,
@@ -225,17 +254,9 @@ fn record(
         );
         device.cmd_clear_attachments(cmd, &[red], &[rect]);
         device.cmd_end_rendering(cmd);
-        device.cmd_pipeline_barrier2(
-            cmd,
-            &vk::DependencyInfo::default().image_memory_barriers(&[copy]),
-        );
-        device.cmd_copy_image_to_buffer(
-            cmd,
-            image,
-            Layout::TRANSFER_SRC_OPTIMAL,
-            buffer,
-            &[region],
-        );
-        device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[host]));
     }
+    transition
+        .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+        .src_access_mask(Access::COLOR_ATTACHMENT_WRITE)
 }
