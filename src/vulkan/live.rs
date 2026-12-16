@@ -492,6 +492,7 @@ impl Presentation {
         &self,
         attachment: &smithay::backend::renderer::utils::Buffer,
         layout: &Dmabuf,
+        linear: bool,
     ) -> Result<Option<(super::texture::Source, std::os::fd::OwnedFd)>, Error> {
         let acquire = match attachment.export_acquire_sync_file() {
             Ok(Some(fd)) => fd,
@@ -507,12 +508,13 @@ impl Presentation {
             width: layout.width(),
             height: layout.height(),
         };
-        let source = match super::texture::Source::from_dmabuf(
+        let source = match super::texture::Source::from_client(
             &self.gpu,
             &self.device.0,
             self.family,
             layout.clone(),
             extent,
+            linear,
         ) {
             Ok(source) => source,
             Err(error)
@@ -575,7 +577,8 @@ impl Presentation {
                 }
                 allocations.push(key);
             }
-            let Some((source, fd)) = self.import_prime(&layer.buffer, layout)? else {
+            let Some((source, fd)) = self.import_prime(&layer.buffer, layout, layer.filtered())?
+            else {
                 return Ok(false);
             };
             sources.push(source);
@@ -738,6 +741,10 @@ impl Presentation {
                 // stale attachment or unsupported format rejects the entire
                 // client draw without sampling any previous layer contents.
                 for (i, (layer, texture)) in scene.staged().zip(&mut upload.textures).enumerate() {
+                    if !texture.source.select_filter(&self.gpu, layer.filtered())? {
+                        eprintln!("Vulkan SHM format lacks linear filtering, using GLES");
+                        return Err(InvalidShm.into());
+                    }
                     texture.sample = super::sampled_present::layer_sample(layer);
                     texture.upload = if let Some(stamp) =
                         texture.previous.and_then(|i| output.layer_stamps.get(i))

@@ -19,10 +19,27 @@ pub(crate) struct SampledLayer {
     pub damage: DamageSnapshot<i32, BufferCoords>,
     pub opaque: bool,
     pub raster: Size<i32, BufferCoords>,
-    pub source: Rectangle<i32, BufferCoords>,
+    pub source: Rectangle<f64, BufferCoords>,
     pub transform: Transform,
     pub opacity: f32,
     pub bounds: Rectangle<i32, Physical>,
+}
+
+fn aligned_source(
+    source: Rectangle<f64, BufferCoords>,
+    transform: Transform,
+    bounds: Rectangle<i32, Physical>,
+) -> Option<Rectangle<i32, BufferCoords>> {
+    let rounded = source.to_i32_round::<i32>();
+    let oriented = transform.transform_size(rounded.size);
+    (rounded.to_f64() == source && (oriented.w, oriented.h) == (bounds.size.w, bounds.size.h))
+        .then_some(rounded)
+}
+
+impl SampledLayer {
+    pub(crate) fn filtered(&self) -> bool {
+        aligned_source(self.source, self.transform, self.bounds).is_none()
+    }
 }
 
 /// A presented layer's footprint and timeline, without an attachment or SHM
@@ -33,7 +50,7 @@ pub(crate) struct LayerStamp {
     attachment: Id,
     commit: CommitCounter,
     raster: Size<i32, BufferCoords>,
-    source: Rectangle<i32, BufferCoords>,
+    source: Rectangle<f64, BufferCoords>,
     transform: Transform,
     opacity: f32,
     opaque: bool,
@@ -170,14 +187,11 @@ impl SampledScene {
             if layers.len() >= Self::LAYER_LIMIT {
                 return None;
             }
-            // NEAREST is exact only for a texel-aligned 1:1 mapping. A
-            // fractional source or actual resize stays with GLES filtering.
-            let source = view.source.to_i32_round::<i32>();
-            let oriented = view.transform.transform_size(source.size);
-            if source.to_f64() != view.source
-                || source.is_empty()
-                || !Rectangle::from_size(view.dimensions).contains_rect(source)
-                || (oriented.w, oriented.h) != (bounds.size.w, bounds.size.h)
+            // Preserve fractional viewport edges. The worker checks whether the
+            // actual image or modifier supports the required linear sampler.
+            let source = view.source;
+            if source.is_empty()
+                || !Rectangle::from_size(view.dimensions.to_f64()).contains_rect(source)
                 || !(0.0..=1.0).contains(&view.opacity)
                 || (primary && view.opacity != 1.)
             {
@@ -185,7 +199,7 @@ impl SampledScene {
             }
             let prime = smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok();
             let opaque = if let Some(layout) = prime {
-                // PRIME uses the same validated, integer-aligned source and
+                // PRIME uses the same validated viewport source and
                 // destination mapping as SHM. Check the full import extent.
                 if !sampleable_layout(layout, primary) || layout.size() != view.dimensions {
                     return None;

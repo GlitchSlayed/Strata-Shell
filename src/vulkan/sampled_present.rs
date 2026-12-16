@@ -77,14 +77,14 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
     };
     let dimensions = mapping.transform_size(layer.source.size);
     let texel = |x, y| {
-        let point: Point<i32, Buffer> = (x, y).into();
+        let point: Point<f64, Buffer> = (x, y).into();
         let pos = layer.source.loc + mapping.transform_point_in(point, &dimensions);
         [
             pos.x as f32 / layer.raster.w as f32,
             pos.y as f32 / layer.raster.h as f32,
         ]
     };
-    let origin = texel(0, 0);
+    let origin = texel(0., 0.);
     let delta = |edge: [f32; 2]| [edge[0] - origin[0], edge[1] - origin[1]];
     let bounds = layer.bounds;
     Sample {
@@ -99,8 +99,8 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
             },
         },
         origin,
-        dx: delta(texel(dimensions.w, 0)),
-        dy: delta(texel(0, dimensions.h)),
+        dx: delta(texel(dimensions.w, 0.)),
+        dy: delta(texel(0., dimensions.h)),
         opacity: layer.opacity,
     }
 }

@@ -692,7 +692,7 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
 #[cfg(feature = "vulkan")]
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
-fn fullscreen_shm_captures_children_and_rotation_but_rejects_rescale_and_translucent_root() {
+fn fullscreen_shm_filters_scaled_and_fractional_views_but_rejects_translucent_roots() {
     use crate::client_scene::SampledScene;
     use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
     use smithay::wayland::compositor::get_parent;
@@ -713,10 +713,15 @@ fn fullscreen_shm_captures_children_and_rotation_but_rejects_rescale_and_translu
                 .find(|s| get_parent(s).is_none()).unwrap();
             let tree = SurfaceTreeSnapshot::capture(root);
             let candidate = |pixels| SampledScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
-            let layers = candidate((64, 64).into()).map_or(0, |scene| scene.layers.len());
-            assert_eq!(layers, [1, 2, 1, 1, 0, 1, 0, 1, 0][step], "step {step}");
+            let scene = candidate((64, 64).into());
+            let layers = scene.as_ref().map_or(0, |scene| scene.layers.len());
+            assert_eq!(layers, [1, 2, 1, 1, 1, 1, 1, 1, 0][step], "step {step}");
+            if let Some(scene) = scene {
+                assert_eq!(scene.layers[0].filtered(), matches!(step, 4 | 6), "step {step}");
+            }
             assert!(candidate((63, 64).into()).is_none());
-            assert!(SampledScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25).is_none());
+            let scaled = SampledScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25);
+            assert_eq!(scaled.as_ref().is_some_and(|s| s.layers[0].filtered()), step != 8);
             step += 1;
         },
         |s| {
@@ -916,8 +921,7 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
                     assert_eq!(scene.layers.len(), 1);
                     assert!(scene.layers[0].prime.is_some());
                 } else if let Some(scene) = scene {
-                    // A KMS overlay need not be one-to-one. If it is, the
-                    // sampled tree must include both attachments, never just the root.
+                    // A sampled tree must include the overlay, even when scaled.
                     assert_eq!(scene.layers.len(), 2, "{name}");
                     assert_eq!(scene.staged().count(), 0, "{name}");
                 }
@@ -927,12 +931,11 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
                     let clipped = Candidate::surface(root, (64, 64).into(), mode.into(), scale);
                     assert_eq!(clipped.is_some(), route == Primary, "{name}, mode {mode:?}");
                     #[cfg(feature = "vulkan")]
-                    if clipped.is_some() {
+                    {
                         let scene = sampled(mode.into()).expect("clipped PRIME root");
                         assert_eq!(scene.output_size, mode.into());
                         assert_ne!(scene.output_size, (80, 80).into());
-                    } else {
-                        assert!(sampled(mode.into()).is_none());
+                        assert_eq!(scene.layers[0].filtered(), clipped.is_none(), "{name}");
                     }
                 }
                 assert!(
@@ -1026,7 +1029,7 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
             child.destroy();
             root.commit();
             check(s, "fullscreen root only", 1, Primary);
-            // A 79-pixel input stretched to an 80-pixel raster needs GLES sampling.
+            // A 79-pixel input on an 80-pixel grid needs filtering, not direct scanout.
             root.attach(Some(&s.rgb(&dma, (79, 79), Fourcc::Xrgb8888)), 0, 0);
             root.commit();
             check(s, "undersized raster", 1, Compose);

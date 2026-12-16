@@ -55,6 +55,7 @@ pub(super) struct Source {
     backing: Backing,
     view: vk::ImageView,
     sampler: vk::Sampler,
+    linear: bool,
     pool: vk::DescriptorPool,
     pub layout: vk::DescriptorSetLayout,
     pub set: vk::DescriptorSet,
@@ -71,6 +72,37 @@ impl Drop for Source {
         }
         // The backing owns the image and outlives its view.
     }
+}
+
+fn supports_linear(gpu: &PhysicalDevice, backing: &Backing) -> bool {
+    let features = match backing {
+        Backing::Staged(_) => {
+            let mut props = vk::FormatProperties2::default();
+            // SAFETY: same physical device, core format, no pNext chain.
+            unsafe { gpu.get_format_properties(FORMAT, &mut props) };
+            props.format_properties.optimal_tiling_features
+        }
+        Backing::Imported { image, .. } => image.tiling_features,
+    };
+    features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+}
+
+fn sampler(device: &Device, linear: bool) -> Result<vk::Sampler, Error> {
+    let filter = if linear {
+        vk::Filter::LINEAR
+    } else {
+        vk::Filter::NEAREST
+    };
+    Ok(unsafe {
+        device.create_sampler(
+            &vk::SamplerCreateInfo::default()
+                .min_filter(filter)
+                .mag_filter(filter)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+            None,
+        )?
+    })
 }
 
 impl Source {
@@ -110,7 +142,7 @@ impl Source {
                     })?);
             device.bind_image_memory(source.image, memory.memory(), memory.offset())?;
         }
-        Self::with_backing(device, Backing::Staged(source), false, size)
+        Self::with_backing(device, Backing::Staged(source), false, size, false)
     }
 
     pub fn from_dmabuf(
@@ -120,17 +152,27 @@ impl Source {
         buffer: Dmabuf,
         expected: vk::Extent2D,
     ) -> Result<Self, Error> {
+        Self::from_client(gpu, device, family, buffer, expected, false)
+    }
+
+    pub fn from_client(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        buffer: Dmabuf,
+        expected: vk::Extent2D,
+        linear: bool,
+    ) -> Result<Self, Error> {
         if buffer.width() != expected.width || buffer.height() != expected.height {
             return Err("unexpected DMA-BUF sampling extent".into());
         }
         let opaque = matches!(buffer.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888);
         let image = Imported::new(gpu, device, buffer, vk::ImageUsageFlags::SAMPLED)?;
-        Self::with_backing(
-            device,
-            Backing::Imported { image, family },
-            opaque,
-            expected,
-        )
+        let backing = Backing::Imported { image, family };
+        if linear && !supports_linear(gpu, &backing) {
+            return Err("DMA-BUF modifier lacks linear filtering".into());
+        }
+        Self::with_backing(device, backing, opaque, expected, linear)
     }
 
     fn with_backing(
@@ -138,6 +180,7 @@ impl Source {
         backing: Backing,
         opaque: bool,
         extent: vk::Extent2D,
+        linear: bool,
     ) -> Result<Self, Error> {
         let (image, format) = match &backing {
             Backing::Staged(upload) => (upload.image, FORMAT),
@@ -149,6 +192,7 @@ impl Source {
             backing,
             view: vk::ImageView::null(),
             sampler: vk::Sampler::null(),
+            linear,
             pool: vk::DescriptorPool::null(),
             layout: vk::DescriptorSetLayout::null(),
             set: vk::DescriptorSet::null(),
@@ -168,14 +212,7 @@ impl Source {
                     .subresource_range(COLOR),
                 None,
             )?;
-            source.sampler = device.create_sampler(
-                &vk::SamplerCreateInfo::default()
-                    .min_filter(vk::Filter::NEAREST)
-                    .mag_filter(vk::Filter::NEAREST)
-                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
-                None,
-            )?;
+            source.sampler = sampler(device, linear)?;
             let kinds = [
                 vk::DescriptorType::SAMPLED_IMAGE,
                 vk::DescriptorType::SAMPLER,
@@ -218,6 +255,31 @@ impl Source {
             device.update_descriptor_sets(&writes, &[]);
         }
         Ok(source)
+    }
+
+    /// Called only after the previous slot fence has retired reads of this
+    /// descriptor. Changing a viewport must not reupload unchanged SHM texels.
+    pub fn select_filter(&mut self, gpu: &PhysicalDevice, linear: bool) -> Result<bool, Error> {
+        if linear == self.linear {
+            return Ok(true);
+        }
+        if linear && !supports_linear(gpu, &self.backing) {
+            return Ok(false);
+        }
+        let next = sampler(&self.device, linear)?;
+        let image = [vk::DescriptorImageInfo::default().sampler(next)];
+        let update = vk::WriteDescriptorSet::default()
+            .dst_set(self.set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .image_info(&image);
+        unsafe {
+            self.device.update_descriptor_sets(&[update], &[]);
+            self.device.destroy_sampler(self.sampler, None);
+        }
+        self.sampler = next;
+        self.linear = linear;
+        Ok(true)
     }
 
     pub fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {

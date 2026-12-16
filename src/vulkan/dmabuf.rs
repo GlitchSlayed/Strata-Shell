@@ -104,6 +104,7 @@ pub(super) struct Imported {
     device: Device,
     pub(super) image: vk::Image,
     pub(super) format: vk::Format,
+    pub(super) tiling_features: vk::FormatFeatureFlags,
     memory: vk::DeviceMemory,
     _attachment: Dmabuf,
 }
@@ -211,6 +212,7 @@ impl Imported {
                 device: device.clone(),
                 image: ScopeGuard::into_inner(image),
                 format,
+                tiling_features: caps.drm_format_modifier_tiling_features,
                 memory: ScopeGuard::into_inner(memory),
                 _attachment: buffer,
             })

@@ -36,6 +36,9 @@ class FullscreenPresenter(unittest.TestCase):
                 check_route("sampled", "tree", [name], 0)
         with self.assertRaises(ValueError):
             check_route("sampled", "resized", route, 0)
+        with self.assertRaises(ValueError):
+            check_route("sampled", "resized", ["desktop"], 0)
+        self.assertEqual(check_route("sampled", "resized", ["vulkan-fullscreen-shm"], 0), 1)
 
     def test_tree_preserves_premultiplied_alpha_order_and_clipping(self):
         blue = (16, 64, 128)

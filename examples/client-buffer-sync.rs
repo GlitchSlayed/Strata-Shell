@@ -36,6 +36,8 @@ use wayland_protocols::{
 mod churn;
 #[path = "client-buffer-sync/cursor.rs"]
 mod cursor;
+#[path = "client-buffer-sync/filtered.rs"]
+mod filtered;
 #[path = "client-buffer-sync/fullscreen.rs"]
 mod fullscreen;
 #[path = "client-buffer-sync/overlay.rs"]

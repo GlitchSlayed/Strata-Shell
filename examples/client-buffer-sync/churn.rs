@@ -193,8 +193,8 @@ pub(super) fn run(
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
     let test_view = std::env::var("STRATA_TEST_PRIME_VIEW").as_deref() == Ok("1");
     let partial = std::env::var("STRATA_TEST_PRIME_DAMAGE").as_deref() == Ok("1");
-    if test_view && (partial || s.surface.version() < 2) {
-        return Err("PRIME view needs wl_surface v2 and a separate run from partial damage".into());
+    if test_view && (partial || s.surface.version() < 4) {
+        return Err("PRIME view needs wl_surface v4 and a separate run from partial damage".into());
     }
     if partial && (w < 1280 || h < 800 || s.surface.version() < 4) {
         return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
@@ -300,86 +300,106 @@ pub(super) fn run(
     for point in 1..=36u32 {
         // Same logical window, alternating groups of GPU frames and viewport
         // scaling. Every frame owns a fresh allocation and release point.
-        let (width, height) = if !partial && point % 3 == 0 {
-            if test_view {
-                s.surface
-                    .set_buffer_transform(wayland_client::protocol::wl_output::Transform::Normal);
-                view.set_source(-1., -1., -1., -1.);
-            }
-            (w / 2, h / 2)
-        } else if test_view {
+        let (width, height) = if test_view {
             use wayland_client::protocol::wl_output::Transform::*;
             let transforms = [
                 Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270,
             ];
-            let index = ((point - 1) / 3) as usize % transforms.len();
+            let group = (point - 1) as usize / 3;
+            let index = group % transforms.len();
             s.surface.set_buffer_transform(transforms[index]);
-            // The viewport source is specified *after* buffer transformation.
-            // Unequal margins make an inverse or swapped-axis bug observable.
-            view.set_source(7., 11., f64::from(w), f64::from(h));
-            if index % 2 == 0 {
+            // Viewport coordinates follow the buffer transformation. On each
+            // third frame magnify a fractional crop or reduce a twofold raster.
+            // Preserve any scale-rounding overhang until output clipping.
+            let oriented = if point % 3 != 0 {
+                view.set_source(7., 11., f64::from(w), f64::from(h));
                 (w + 17, h + 23)
+            } else if group < 8 {
+                view.set_source(2.25, 3.25, f64::from(w) / 2., f64::from(h) / 2.);
+                (w / 2 + 6, h / 2 + 8)
             } else {
-                (h + 23, w + 17)
+                // Reduce both axes at 0/180°, only Y at 90/270°. This also
+                // avoids a 2566-row allocation which GBM refused for an
+                // advertised two-plane modifier on NAVI10.
+                let src_w = if index % 2 == 0 { 2 * w } else { w };
+                view.set_source(2., 3., f64::from(src_w), f64::from(2 * h));
+                (src_w + 6, 2 * h + 8)
+            };
+            if index % 2 == 0 {
+                oriented
+            } else {
+                (oriented.1, oriented.0)
             }
+        } else if !partial && point % 3 == 0 {
+            (w / 2, h / 2)
         } else {
             (w, h)
         };
         // Each layout gets three fresh allocations. Only the ordinary test
         // scales the third one; partial damage needs uninterrupted history.
         let modifier = layouts[((point - 1) / 3) as usize % layouts.len()];
-        let bo = gbm.create_buffer_object_with_modifiers::<()>(
-            width,
-            height,
-            format,
-            [modifier].into_iter(),
-        )?;
+        let bo = gbm
+            .create_buffer_object_with_modifiers::<()>(
+                width,
+                height,
+                format,
+                [modifier].into_iter(),
+            )
+            .map_err(|e| {
+                format!("Frame {point} {width}x{height} {modifier:?} GBM allocate: {e}")
+            })?;
         let mut input = GbmBuffer::from_bo(bo, false);
-        input.map_mut(0, 0, width, height, |map| {
-            let pitch = map.stride() as usize;
-            if partial {
-                // The new allocation has the same background, but the patch
-                // in the last visible row and column changes on every commit.
-                scanout::paint(map.buffer_mut(), pitch, (width, height), 0);
-                let pixel = [point as u8, 127, 241 - point as u8, 255];
-                for row in map.buffer_mut().chunks_exact_mut(pitch).skip(771).take(29) {
-                    for px in row[1243 * 4..1280 * 4].chunks_exact_mut(4) {
-                        px.copy_from_slice(&pixel);
+        input
+            .map_mut(0, 0, width, height, |map| {
+                let pitch = map.stride() as usize;
+                if partial {
+                    // The new allocation has the same background, but the patch
+                    // in the last visible row and column changes on every commit.
+                    scanout::paint(map.buffer_mut(), pitch, (width, height), 0);
+                    let pixel = [point as u8, 127, 241 - point as u8, 255];
+                    for row in map.buffer_mut().chunks_exact_mut(pitch).skip(771).take(29) {
+                        for px in row[1243 * 4..1280 * 4].chunks_exact_mut(4) {
+                            px.copy_from_slice(&pixel);
+                        }
+                    }
+                } else if point % 3 != 0 {
+                    // An erroneously stretched last row/column cannot hide in a
+                    // solid image. Vary the red channel between successive frames.
+                    scanout::paint(map.buffer_mut(), pitch, (width, height), (point % 7) as u8);
+                } else if test_view {
+                    filtered::paint(map.buffer_mut(), pitch, (width, height), point as u8);
+                } else {
+                    // A genuinely scaled control remains uniform so this test does
+                    // not encode a driver-specific reconstruction filter.
+                    let pixel = [point as u8, 127, 241 - point as u8, 255];
+                    let row = pixel.repeat(width as usize);
+                    for dst in map
+                        .buffer_mut()
+                        .chunks_exact_mut(pitch)
+                        .take(height as usize)
+                    {
+                        dst[..row.len()].copy_from_slice(&row);
                     }
                 }
-            } else if point % 3 != 0 {
-                // An erroneously stretched last row/column cannot hide in a
-                // solid image. Vary the red channel between successive frames.
-                scanout::paint(map.buffer_mut(), pitch, (width, height), (point % 7) as u8);
-            } else {
-                // A genuinely scaled control remains uniform so this test does
-                // not encode a driver-specific reconstruction filter.
-                let pixel = [point as u8, 127, 241 - point as u8, 255];
-                let row = pixel.repeat(width as usize);
-                for dst in map
-                    .buffer_mut()
-                    .chunks_exact_mut(pitch)
-                    .take(height as usize)
-                {
-                    dst[..row.len()].copy_from_slice(&row);
-                }
-            }
-            if xbgr {
-                // Keep the independent RGB oracle unchanged. XBGR stores red
-                // first in memory; the X lane is padding, not transparency.
-                for row in map
-                    .buffer_mut()
-                    .chunks_exact_mut(pitch)
-                    .take(height as usize)
-                {
-                    for pixel in row.chunks_exact_mut(4).take(width as usize) {
-                        pixel.swap(0, 2);
-                        pixel[3] = 0;
+                if xbgr {
+                    // Keep the independent RGB oracle unchanged. XBGR stores red
+                    // first in memory; the X lane is padding, not transparency.
+                    for row in map
+                        .buffer_mut()
+                        .chunks_exact_mut(pitch)
+                        .take(height as usize)
+                    {
+                        for pixel in row.chunks_exact_mut(4).take(width as usize) {
+                            pixel.swap(0, 2);
+                            pixel[3] = 0;
+                        }
                     }
                 }
-            }
-        })?;
-        let layout = input.export()?;
+            })
+            .map_err(|e| format!("Frame {point} {width}x{height} {modifier:?} GBM map: {e}"))?;
+        let layout = input
+            .export()
+            .map_err(|e| format!("Frame {point} {width}x{height} {modifier:?} GBM export: {e}"))?;
         if layout.format().code != format
             || layout.format().modifier != modifier
             || layout.offsets().next() != Some(0)
@@ -496,7 +516,13 @@ pub(super) fn run(
         blue.destroy();
         red.destroy();
     }
+    if test_view {
+        view.set_source(-1., -1., -1., -1.);
+    }
     fullscreen::rotated(s, (w, h), &card, reader)?;
+    if test_view {
+        filtered::run(s, &view, (w, h))?;
+    }
     s.surface.attach(None, 0, 0);
     s.surface.commit();
     s.until("final release", |_| Ok(card.point(reader)? == 36))?;

@@ -20,6 +20,40 @@ impl From<&SampledLayer> for LayerStamp {
     }
 }
 
+impl LayerStamp {
+    /// Project raw damage before clipping it against the output and covering layers.
+    /// A linear sample may see a changed texel just outside the viewport, so
+    /// expand first. The exact grid path must not pay for that extra footprint.
+    fn project(
+        &self,
+        dirty: smithay::utils::Rectangle<i32, super::BufferCoords>,
+    ) -> Option<Region> {
+        use smithay::utils::{Physical, Rectangle};
+        if let Some(source) = super::aligned_source(self.source, self.transform, self.bounds) {
+            return aligned_damage(dirty, source, self.transform);
+        }
+        let mut footprint = dirty.to_f64();
+        footprint.loc.x -= 1.;
+        footprint.loc.y -= 1.;
+        footprint.size.w += 2.;
+        footprint.size.h += 2.;
+        let clipped = footprint.intersection(self.source)?;
+        let size = self.transform.transform_size(self.source.size);
+        let start = clipped.loc - self.source.loc;
+        let finish = start + clipped.size;
+        let project = |point| {
+            let p = self.transform.transform_point_in(point, &self.source.size);
+            smithay::utils::Point::<f64, Physical>::from((
+                p.x * f64::from(self.bounds.size.w) / size.w,
+                p.y * f64::from(self.bounds.size.h) / size.h,
+            ))
+        };
+        Rectangle::bounding_box([project(start), project(finish)])
+            .to_i32_up::<i32>()
+            .intersection(Region::from_size(self.bounds.size))
+    }
+}
+
 #[derive(Default)]
 struct Projection {
     damage: DamageSet,
@@ -102,8 +136,7 @@ impl SampledScene {
                 }
             } else if let Some(changes) = layer.damage.damage_since(Some(old.commit)) {
                 for rect in changes.iter() {
-                    if let Some(mut changed) = aligned_damage(*rect, stamp.source, stamp.transform)
-                    {
+                    if let Some(mut changed) = stamp.project(*rect) {
                         changed.loc += stamp.bounds.loc;
                         result.mark(&next, index, changed, output);
                     }
@@ -127,12 +160,79 @@ mod tests {
             attachment: Id::new(),
             commit: Default::default(),
             raster: (w, h).into(),
-            source: Rectangle::from_size((w, h).into()),
+            source: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
             transform: Transform::Normal,
             opacity: 1.,
             opaque: true,
             bounds: Region::new((x, y).into(), (w, h).into()),
         }
+    }
+
+    #[test]
+    fn filtered_damage_includes_every_contributing_texel_in_all_orientations() {
+        use Transform::*;
+        for transform in [
+            Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270,
+        ] {
+            for (w, h) in [(11, 9), (4, 3), (9, 4)] {
+                let mut layer = stamp(0, 0, w, h);
+                layer.source = Rectangle::new((1.25, 2.5).into(), (5.5, 3.75).into());
+                layer.transform = transform;
+                layer.raster = (9, 9).into();
+                for y in 0..h {
+                    for x in 0..w {
+                        let u = (f64::from(x) + 0.5) / f64::from(w);
+                        let v = (f64::from(y) + 0.5) / f64::from(h);
+                        // Independent inverse UV oracle, not the forward projection.
+                        let (u, v) = match transform {
+                            Normal => (u, v),
+                            _90 => (v, 1. - u),
+                            _180 => (1. - u, 1. - v),
+                            _270 => (1. - v, u),
+                            Flipped => (1. - u, v),
+                            Flipped90 => (v, u),
+                            Flipped180 => (u, 1. - v),
+                            Flipped270 => (1. - v, 1. - u),
+                        };
+                        let sx = 1.25 + 5.5 * u - 0.5;
+                        let sy = 2.5 + 3.75 * v - 0.5;
+                        for ty in [sy.floor(), sy.ceil()] {
+                            for tx in [sx.floor(), sx.ceil()] {
+                                let dirty =
+                                    Rectangle::new((tx as i32, ty as i32).into(), (1, 1).into());
+                                let patch = layer.project(dirty).expect("contributing texel");
+                                assert!(
+                                    patch.contains((x, y)),
+                                    "{transform:?} {dirty:?} -> {patch:?}"
+                                );
+                                assert!(layer.bounds.contains_rect(patch));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filtered_damage_does_not_expand_aligned_or_unrelated_texels() {
+        let mut layer = stamp(0, 0, 64, 64);
+        let dirty = |x| Rectangle::new((x, 7).into(), (1, 1).into());
+        assert_eq!(
+            layer.project(dirty(6)),
+            Some(Region::new((6, 7).into(), (1, 1).into()))
+        );
+        layer.source = Rectangle::new((4.25, 4.).into(), (32., 32.).into());
+        assert_eq!(layer.project(dirty(2)), None);
+        // A neighboring texel outside the nominal crop can influence the first pixel.
+        assert_eq!(
+            layer.project(dirty(3)),
+            Some(Region::new((0, 4).into(), (2, 6).into()))
+        );
+        assert_eq!(
+            layer.project(dirty(6)),
+            Some(Region::new((1, 4).into(), (7, 6).into()))
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ struct Vertex {
 }
 
 @group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var nearest: sampler;
+@group(0) @binding(1) var layer_sampler: sampler;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, @location(0) bounds: vec4<f32>,
@@ -19,6 +19,6 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) bounds: vec4<f32>,
 
 @fragment
 fn fragment(input: Vertex) -> @location(0) vec4<f32> {
-    // SHM colors are already premultiplied. Scale color and alpha together.
-    return textureSample(image, nearest, input.uv) * input.opacity;
+    // Client colors are already premultiplied. Scale color and alpha together.
+    return textureSample(image, layer_sampler, input.uv) * input.opacity;
 }

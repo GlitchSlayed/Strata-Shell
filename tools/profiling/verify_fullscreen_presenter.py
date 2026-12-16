@@ -144,6 +144,7 @@ def check_route(mode, source, routes, before):
         expected = {
             "prime": "vulkan-fullscreen-client",
             "shm": "vulkan-fullscreen-shm",
+            "resized": "vulkan-fullscreen-shm",
             "tree": "vulkan-fullscreen-shm-tree",
         }.get(source)
     if len(routes) <= before:

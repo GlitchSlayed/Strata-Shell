@@ -1,4 +1,4 @@
-"""Verify fresh fullscreen PRIME buffers, viewport fallback and release under churn."""
+"""Verify fresh fullscreen PRIME buffers, viewport filtering and release under churn."""
 import argparse
 import csv
 import io
@@ -30,9 +30,24 @@ def pattern(stage, size=(1280, 800)):
 
 
 def view_geometry(point, raster):
-    index = (point - 1) // 3 % 8
-    padded = (raster[0] + 17, raster[1] + 23)
+    group = (point - 1) // 3
+    index = group % 8
+    w, h = raster
+    if point % 3:
+        padded = w + 17, h + 23
+    elif group < 8:
+        padded = w // 2 + 6, h // 2 + 8
+    else:
+        padded = (w if index % 2 else 2 * w) + 6, 2 * h + 8
     return index, padded[::-1] if index % 2 else padded
+
+
+def filtered_pattern(point, size):
+    w, h = size
+    red = Image.new("L", size, 241 - point)
+    green = Image.frombytes("L", size, bytes(8 * (x % 31) for x in range(w)) * h)
+    blue = Image.frombytes("L", size, b"".join(bytes([8 * (y % 29)]) * w for y in range(h)))
+    return Image.merge("RGB", (red, green, blue))
 
 
 def expected_pixels(point, partial=False, view=None):
@@ -40,8 +55,6 @@ def expected_pixels(point, partial=False, view=None):
         image = pattern(0)
         image.paste((241 - point, 127, point), (1243, 771, 1280, 800))
         return image
-    if point % 3 == 0:
-        return Image.new("RGB", (1280, 800), (241 - point, 127, point))
     if view is not None:
         index, size = view_geometry(point, view)
         orientation = (
@@ -50,10 +63,21 @@ def expected_pixels(point, partial=False, view=None):
             Image.Transpose.TRANSPOSE, Image.Transpose.FLIP_TOP_BOTTOM,
             Image.Transpose.TRANSVERSE,
         )[index]
-        image = pattern(point % 7, size)
+        image = pattern(point % 7, size) if point % 3 else filtered_pattern(point, size)
         if orientation is not None:
             image = image.transpose(orientation)
-        return image.crop((7, 11, 1287, 811))
+        if point % 3:
+            return image.crop((7, 11, 1287, 811))
+        # At exactly 2:1 reduction a linear sample averages two adjacent texels per reduced axis.
+        # At 1:2, the quarter-texel source origin puts every other pixel on a
+        # texel center. Evaluate only visible pixels, not the rounded overhang.
+        if point <= 24:
+            return image.resize((1280, 800), Image.Resampling.BILINEAR,
+                                box=(2.25, 3.25, 642.25, 403.25))
+        right = 1282 if index % 2 else 2562
+        return image.resize((1280, 800), Image.Resampling.BOX, box=(2, 3, right, 1603))
+    if point % 3 == 0:
+        return Image.new("RGB", (1280, 800), (241 - point, 127, point))
     return pattern(point % 7)
 
 
@@ -113,7 +137,7 @@ def descriptors(pid):
 def check_descriptors(counts):
     if len(counts) != 36:
         raise ValueError("Expected 36 descriptor counts")
-    # Each complete cycle presents two direct buffers and one scaled buffer.
+    # Each ordinary cycle presents two aligned buffers and a scaled buffer.
     # Ignore the first warm-up cycle. Check for persistent growth, not a
     # machine-specific descriptor limit or a claim that all leaks are absent.
     floors = [min(counts[i:i + 3]) for i in range(3, 36, 3)]
@@ -140,6 +164,61 @@ def check_partial(row, mixed):
     if not patch <= changed <= limit or not changed <= repaired <= 1280 * 800:
         raise ValueError(f"Unexpected PRIME damage: {changed} changed, {repaired} repaired")
     return repaired < 1280 * 800
+
+
+def filtered_edits(raster):
+    image = filtered_pattern(49, raster)
+    w, h = raster
+    # Patches use raw buffer coordinates. Damage includes a one-texel filter
+    # footprint projected into visible output pixels, never into the upload.
+    patches = {
+        2: ((15, 11, 23, 17), 20 * 17),
+        3: ((1, 30, 2, 38), 2 * 21),
+        6: ((28, 18, 35, 23), 14 * 19),
+        8: ((33, h - 21, 37, h - 15), 16 * 13),
+    }
+    for step in range(10):
+        upload, damage = (w * h * 4 if step == 0 else 0), 1280 * 800
+        if step in patches:
+            (x, y, right, bottom), damage = patches[step]
+            image.paste((16 * step, 64, 32), (x, y, right, bottom))
+            upload = (right - x) * (bottom - y) * 4
+        if step in (0, 4, 9):
+            expected = image.crop((0, 0, 1280, 800))
+        else:
+            oriented = image
+            if step in (5, 6):
+                oriented = image.transpose(Image.Transpose.TRANSPOSE)
+            elif step in (7, 8):
+                oriented = image.transpose(Image.Transpose.ROTATE_270)
+            expected = oriented.resize((1280, 800), Image.Resampling.BILINEAR,
+                                       box=(2, 3.25, 642, 403.25))
+        yield step, expected, upload, damage
+
+
+def verify_filtered(p, args, before, raster):
+    sampled = args.presenter == "sampled"
+    for step, expected, upload, damage in filtered_edits(raster):
+        line = p.stdout.readline().strip()
+        if line != f"filtered {step}":
+            raise ValueError(f"Unexpected filtered damage response: {line!r}")
+        pixels(args.capture, f"filtered {step}", expected)
+        rows = read_submitted(args.trace)
+        if len(rows) <= before:
+            raise ValueError(f"Filtered {step}: no redraw")
+        row = rows[-1]
+        route = row["view"] if row["view"].startswith("vulkan-fullscreen-") else None
+        if route != ("vulkan-fullscreen-shm" if sampled else None):
+            raise ValueError(f"Filtered {step}: unexpected route {route}")
+        if sampled:
+            metrics = tuple(int(row[key]) for key in (
+                "client_shm_uploads", "client_shm_upload_bytes", "damage_pixels"))
+            if metrics != (int(upload > 0), upload, damage):
+                raise ValueError(f"Filtered {step}: got {metrics}, expected upload={upload}, damage={damage}")
+        before = len(rows)
+        p.stdin.write("\n")
+        p.stdin.flush()
+    print(f"Verified 10 filtered SHM frames, including outside-crop damage ({args.presenter})")
 
 
 def verify_opacity(p, args, before, direct, route, partial, view, alias):
@@ -203,8 +282,7 @@ def run(args, disconnect):
             for point in range(1, 37):
                 divisor = 2 if not partial and point % 3 == 0 else 1
                 source = tuple(v // divisor for v in raster)
-                scaled = divisor == 2
-                if view is not None and not scaled:
+                if view is not None:
                     _, source = view_geometry(point, view)
                 size = " ".join(map(str, source))
                 line = p.stdout.readline().strip()
@@ -228,7 +306,7 @@ def run(args, disconnect):
                             raise ValueError(f"Expected exactly {staged} initial child uploads")
                     if point % 3 == 2 and (calls or volume):
                         raise ValueError(f"Frame {point}: unnecessary SHM upload after movement")
-                expect_direct = args.presenter == "sampled" and not scaled and not alias
+                expect_direct = args.presenter == "sampled" and not alias
                 if (len(routes) <= before or direct != expect_direct
                         or (not direct and routes[-1].startswith("vulkan-fullscreen-"))):
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")
@@ -261,6 +339,8 @@ def run(args, disconnect):
                     before = len(routes)
                     p.stdin.write("\n")
                     p.stdin.flush()
+                if view is not None:
+                    verify_filtered(p, args, before, raster)
                 if p.stdout.readline().strip() != "36 releases verified":
                     raise RuntimeError("Final release missing")
             if p.wait(timeout=6) != 0:

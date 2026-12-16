@@ -1,7 +1,7 @@
 import unittest
 
 from verify_fullscreen_churn import (
-    check_descriptors, check_partial, expected_pixels, geometry, mixed_pixels, rotated_pixels,
+    check_descriptors, check_partial, expected_pixels, filtered_edits, geometry, mixed_pixels, rotated_pixels,
 )
 
 
@@ -42,7 +42,28 @@ class FullscreenChurn(unittest.TestCase):
         quarter = expected_pixels(4, view=(1280, 800))
         self.assertEqual(normal.getpixel((0, 0)), (68, 7, 11))
         self.assertEqual(quarter.getpixel((1279, 799)), (149, 93, 10))
-        self.assertEqual(expected_pixels(3, view=(1280, 800)), expected_pixels(3))
+        magnified = expected_pixels(3, view=(1280, 800))
+        self.assertEqual(magnified.getpixel((0, 0)), (238, 16, 24))
+        self.assertEqual(magnified.getpixel((1, 1)), (238, 20, 28))
+        self.assertEqual(magnified, expected_pixels(3, view=(1281, 801)))
+        reduced = expected_pixels(27, view=(1280, 800))
+        self.assertEqual(reduced.getpixel((0, 0)), (214, 20, 28))
+        self.assertEqual(reduced.getpixel((1, 1)), (214, 36, 44))
+
+    def test_filtered_edits_keep_mapping_changes_separate_from_raw_uploads(self):
+        from PIL import ImageChops
+        for raster in [(1280, 800), (1281, 801)]:
+            previous = None
+            for step, image, upload, damage in filtered_edits(raster):
+                self.assertEqual(image.size, (1280, 800))
+                if step == 3:
+                    # x=1 is outside the crop, yet contributes to column zero.
+                    self.assertEqual(ImageChops.difference(previous, image).getbbox(), (0, 53, 1, 70))
+                    self.assertEqual((upload, damage), (32, 42))
+                if step in (1, 4, 5, 7, 9):
+                    self.assertEqual(upload, 0)
+                    self.assertNotEqual(image, previous)
+                previous = image
 
     def test_only_bottom_right_prime_patch_changes(self):
         from PIL import ImageChops
