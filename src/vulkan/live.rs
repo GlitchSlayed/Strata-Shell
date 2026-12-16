@@ -5,11 +5,7 @@ use super::{
 use crate::output_damage::{DamageHistory, DamageSet, Region};
 use smithay::{
     backend::{
-        allocator::{
-            Buffer, Fourcc, Modifier,
-            dmabuf::{AsDmabuf, Dmabuf},
-            gbm::{GbmBuffer, GbmDevice},
-        },
+        allocator::{Buffer, Modifier, dmabuf::Dmabuf, gbm::GbmDevice},
         egl::{EGLContext, EGLDisplay},
         renderer::{
             Bind, Frame, Renderer,
@@ -158,25 +154,6 @@ impl Presentation {
         <(i32, i32)>::from(self.surface.host.window().surface_size()).into()
     }
 
-    fn allocate_stage(
-        &mut self,
-        extent: vk::Extent2D,
-        modifier: Modifier,
-    ) -> Result<Dmabuf, Error> {
-        let bo = self.gbm.create_buffer_object_with_modifiers::<()>(
-            extent.width,
-            extent.height,
-            Fourcc::Argb8888,
-            [modifier].into_iter(),
-        )?;
-        let mut stage = GbmBuffer::from_bo(bo, false).export()?;
-        if stage.format().modifier != modifier {
-            return Err("GBM returned a different modifier than requested".into());
-        }
-        drop(self.renderer.bind(&mut stage)?);
-        Ok(stage)
-    }
-
     // Once the producer can render to an advertised layout, an import or
     // pipeline failure is an error, not a reason to skip verification.
     fn import_stage(
@@ -252,7 +229,12 @@ impl Presentation {
         let mut selected = None;
         for index in 0..self.modifiers.len() {
             let modifier = self.modifiers[index];
-            match self.allocate_stage(info.image_extent, modifier) {
+            match super::modifiers::allocate_stage(
+                &self.gbm,
+                &mut self.renderer,
+                info.image_extent,
+                modifier,
+            ) {
                 Ok(stage) => {
                     selected = Some(stage);
                     break;
@@ -530,7 +512,7 @@ impl Presentation {
                 Transfer::Sampled(source) => source.record(
                     device,
                     slot,
-                    image,
+                    super::sampled_present::Destination::Swapchain(image),
                     output.views[index as usize],
                     client,
                     age.is_some(),
@@ -700,7 +682,12 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
             width: size.w as u32,
             height: size.h as u32,
         };
-        let stage = match presenter.allocate_stage(extent, modifier) {
+        let stage = match super::modifiers::allocate_stage(
+            &presenter.gbm,
+            &mut presenter.renderer,
+            extent,
+            modifier,
+        ) {
             Ok(stage) => stage,
             Err(error) => {
                 eprintln!(

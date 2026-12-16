@@ -22,6 +22,7 @@ mod nested;
 mod offscreen;
 mod quad;
 mod sampled_present;
+mod scanout;
 mod texture;
 mod upload;
 
@@ -126,6 +127,7 @@ fn run_probe(
     with_device(gpu, surface, probe, |device, family| {
         if probe == Probe::DmaBuf {
             dmabuf::verify(gpu, device, family)?;
+            scanout::verify(gpu, device, family)?;
         }
         offscreen::verify(gpu, device, family, &[None; 4])?;
         println!(

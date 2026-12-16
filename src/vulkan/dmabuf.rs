@@ -21,6 +21,7 @@ const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFl
 pub(super) enum ImageUse {
     CopySource,
     CopyTarget,
+    ColorTarget,
     BlitSource,
     Sampled,
 }
@@ -198,6 +199,11 @@ impl Imported {
                 Layout::TRANSFER_DST_OPTIMAL,
                 Stage::COPY,
                 Access::TRANSFER_WRITE,
+            ),
+            ImageUse::ColorTarget => (
+                Layout::COLOR_ATTACHMENT_OPTIMAL,
+                Stage::COLOR_ATTACHMENT_OUTPUT,
+                Access::COLOR_ATTACHMENT_READ | Access::COLOR_ATTACHMENT_WRITE,
             ),
             ImageUse::BlitSource => (
                 Layout::TRANSFER_SRC_OPTIMAL,

@@ -1,7 +1,8 @@
-//! Lossless stage replacement for the opt-in sampled nested presenter.
+//! Lossless stage replacement for WSI and shared DRM output images.
 //! The stage remains GLES-owned outside one acquired graphics submission.
 use super::{
     Error, PhysicalDevice,
+    dmabuf::{ImageUse, Imported},
     frames::Slot,
     quad::{Blend, Pipeline, Sample, TEXTURE_STRIDE},
     texture::Source,
@@ -17,6 +18,43 @@ pub(super) const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     base_array_layer: 0,
     layer_count: 1,
 };
+
+/// WSI and DRM have different ownership and return layouts. Only swapchain
+/// images can use PRESENT_SRC_KHR. External images always return to FOREIGN.
+pub(super) enum Destination<'a> {
+    Swapchain(vk::Image),
+    Shared(&'a Imported, u32),
+}
+
+impl Destination<'_> {
+    fn barriers(self, preserved: bool) -> [vk::ImageMemoryBarrier2<'static>; 2] {
+        use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+        let image = match self {
+            Self::Shared(image, family) => return image.ownership(family, ImageUse::ColorTarget),
+            Self::Swapchain(image) => image,
+        };
+        let dest = vk::ImageMemoryBarrier2::default()
+            .image(image)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .subresource_range(COLOR);
+        let begin = dest
+            .old_layout(if preserved {
+                Layout::PRESENT_SRC_KHR
+            } else {
+                Layout::UNDEFINED
+            })
+            .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+            .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(Access::COLOR_ATTACHMENT_READ | Access::COLOR_ATTACHMENT_WRITE);
+        let end = dest
+            .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+            .new_layout(Layout::PRESENT_SRC_KHR)
+            .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+            .src_access_mask(Access::COLOR_ATTACHMENT_WRITE);
+        [begin, end]
+    }
+}
 
 pub(super) struct Sampled {
     pipeline: Pipeline,
@@ -48,13 +86,13 @@ impl Sampled {
         &self,
         device: &Device,
         slot: &mut Slot,
-        image: vk::Image,
+        target: Destination<'_>,
         view: vk::ImageView,
         client: Option<&Source>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
-        use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+        use vk::ImageLayout as Layout;
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
@@ -79,20 +117,7 @@ impl Sampled {
         }
         .pack(&mut data[offset..], extent);
         let cmd = slot.cmd;
-        let dest = vk::ImageMemoryBarrier2::default()
-            .image(image)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .subresource_range(COLOR);
-        let begin = dest
-            .old_layout(if preserved {
-                Layout::PRESENT_SRC_KHR
-            } else {
-                Layout::UNDEFINED
-            })
-            .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
-            .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-            .dst_access_mask(Access::COLOR_ATTACHMENT_READ | Access::COLOR_ATTACHMENT_WRITE);
+        let [begin, end] = target.barriers(preserved);
         let attachment = vk::RenderingAttachmentInfo::default()
             .image_view(view)
             .image_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
@@ -135,10 +160,6 @@ impl Sampled {
             device.cmd_end_rendering(cmd);
         }
         source.release(cmd);
-        Ok(dest
-            .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
-            .new_layout(Layout::PRESENT_SRC_KHR)
-            .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-            .src_access_mask(Access::COLOR_ATTACHMENT_WRITE))
+        Ok(end)
     }
 }

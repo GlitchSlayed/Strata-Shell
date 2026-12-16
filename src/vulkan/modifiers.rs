@@ -1,7 +1,11 @@
 //! Negotiate internal shared buffers, not client protocol formats.
 use super::{Error, PhysicalDevice, external_image, vk};
 use smithay::backend::{
-    allocator::{Fourcc, Modifier, dmabuf::Dmabuf},
+    allocator::{
+        Buffer, Fourcc, Modifier,
+        dmabuf::{AsDmabuf, Dmabuf},
+        gbm::{GbmBuffer, GbmDevice},
+    },
     renderer::{Bind, gles::GlesRenderer},
 };
 
@@ -16,6 +20,26 @@ fn ordered(producer: &[Modifier], consumer: impl IntoIterator<Item = Modifier>) 
     }
     shared.sort_by_key(|m| *m != Modifier::Linear);
     shared
+}
+
+pub(super) fn allocate_stage(
+    gbm: &GbmDevice<std::fs::File>,
+    renderer: &mut GlesRenderer,
+    extent: vk::Extent2D,
+    modifier: Modifier,
+) -> Result<Dmabuf, Error> {
+    let bo = gbm.create_buffer_object_with_modifiers::<()>(
+        extent.width,
+        extent.height,
+        Fourcc::Argb8888,
+        [modifier].into_iter(),
+    )?;
+    let mut stage = GbmBuffer::from_bo(bo, false).export()?;
+    if stage.format().modifier != modifier {
+        return Err("GBM returned a different modifier than requested".into());
+    }
+    drop(renderer.bind(&mut stage)?);
+    Ok(stage)
 }
 
 pub(super) fn sampled(
