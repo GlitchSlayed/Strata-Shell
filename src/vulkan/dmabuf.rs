@@ -30,7 +30,9 @@ fn import_format(code: Fourcc, usage: vk::ImageUsageFlags) -> Result<vk::Format,
         Fourcc::Argb8888 | Fourcc::Xrgb8888 => Ok(vk::Format::B8G8R8A8_UNORM),
         // Scanout targets and bridge transfers still have BGRA-specific
         // pipelines. Only sampled client views can use a distinct format.
-        Fourcc::Xbgr8888 if usage == vk::ImageUsageFlags::SAMPLED => Ok(vk::Format::R8G8B8A8_UNORM),
+        Fourcc::Xbgr8888 | Fourcc::Abgr8888 if usage == vk::ImageUsageFlags::SAMPLED => {
+            Ok(vk::Format::R8G8B8A8_UNORM)
+        }
         _ => Err("unsupported DMA-BUF format for this image usage".into()),
     }
 }
@@ -605,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_order_is_explicit_and_xbgr_is_sampled_only() {
+    fn channel_order_is_explicit_and_red_first_is_sampled_only() {
         use vk::ImageUsageFlags as Usage;
         for code in [Fourcc::Xrgb8888, Fourcc::Argb8888] {
             assert_eq!(
@@ -613,18 +615,19 @@ mod tests {
                 vk::Format::B8G8R8A8_UNORM
             );
         }
-        assert_eq!(
-            import_format(Fourcc::Xbgr8888, Usage::SAMPLED).unwrap(),
-            vk::Format::R8G8B8A8_UNORM
-        );
-        for flags in [
-            Usage::TRANSFER_SRC,
-            Usage::COLOR_ATTACHMENT,
-            Usage::SAMPLED | Usage::TRANSFER_DST,
-        ] {
-            assert!(import_format(Fourcc::Xbgr8888, flags).is_err());
+        for code in [Fourcc::Xbgr8888, Fourcc::Abgr8888] {
+            assert_eq!(
+                import_format(code, Usage::SAMPLED).unwrap(),
+                vk::Format::R8G8B8A8_UNORM
+            );
+            for flags in [
+                Usage::TRANSFER_SRC,
+                Usage::COLOR_ATTACHMENT,
+                Usage::SAMPLED | Usage::TRANSFER_DST,
+            ] {
+                assert!(import_format(code, flags).is_err());
+            }
         }
-        assert!(import_format(Fourcc::Abgr8888, Usage::SAMPLED).is_err());
     }
 
     #[test]
@@ -643,7 +646,9 @@ mod tests {
         let plain = DmabufFlags::empty();
         let rgb = Fourcc::Xrgb8888;
         assert!(valid((32, 32), rgb, linear, plain, 128));
-        assert!(valid((31, 32), Fourcc::Argb8888, linear, plain, 160));
+        for format in crate::client_scene::SAMPLED_PRIME_FORMATS {
+            assert!(valid((31, 32), format, linear, plain, 160));
+        }
         assert!(!valid((32, 32), rgb, linear, plain, 127));
         assert!(!valid((32, 0), rgb, linear, plain, 128));
         assert!(!valid((32, 4097), rgb, linear, plain, 128));

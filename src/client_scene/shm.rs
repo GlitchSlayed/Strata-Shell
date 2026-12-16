@@ -1,7 +1,9 @@
 //! Eligibility, damage and upload lifetime for a captured fullscreen tree.
 //! Only metadata from successful presentations survives on the output worker.
 use super::{ClientScene, Coverage, SurfaceTreeSnapshot, Window, physical_bounds};
-use smithay::backend::allocator::{Buffer as _, Fourcc, Modifier, dmabuf::Dmabuf};
+use smithay::backend::allocator::{
+    Buffer as _, Fourcc, Modifier, dmabuf::Dmabuf, format::has_alpha,
+};
 use smithay::{
     backend::renderer::{
         element::Id,
@@ -160,13 +162,18 @@ fn opaque_root_requires_a_complete_bounded_union() {
     assert!(!fully_covered(size, &strips));
 }
 
+/// The worker probes sampling preferences only for formats the scene can retain.
+pub(crate) const SAMPLED_PRIME_FORMATS: [Fourcc; 4] = [
+    Fourcc::Xrgb8888,
+    Fourcc::Argb8888,
+    Fourcc::Xbgr8888,
+    Fourcc::Abgr8888,
+];
+
 /// Full device- and plane-specific checks remain on the rendering worker.
 fn sampleable_layout(layout: &Dmabuf) -> bool {
     layout.flags().is_empty()
-        && matches!(
-            layout.format().code,
-            Fourcc::Xrgb8888 | Fourcc::Xbgr8888 | Fourcc::Argb8888
-        )
+        && SAMPLED_PRIME_FORMATS.contains(&layout.format().code)
         && layout.format().modifier != Modifier::Invalid
         && (1..=4).contains(&layout.num_planes())
         && layout.offsets().next() == Some(0)
@@ -286,7 +293,7 @@ impl SampledScene {
                 }
                 (
                     LayerStorage::Prime(layout.clone()),
-                    layout.format().code != Fourcc::Argb8888,
+                    !has_alpha(layout.format().code),
                 )
             } else {
                 with_buffer_contents(view.buffer, |_, _, info| {

@@ -206,10 +206,12 @@ pub(super) fn run(
     let alpha_mode = std::env::var("STRATA_TEST_ARGB");
     let blended = alpha_mode.as_deref() == Ok("blend");
     let argb = blended || alpha_mode.as_deref() == Ok("1");
-    if argb && (xbgr || test_view) {
-        return Err("Use ARGB without XBGR or a potentially filtered crop".into());
+    if argb && (test_view || (xbgr && !blended)) {
+        return Err("Alpha roots cannot use a filtered crop; XBGR requires blend mode here".into());
     }
-    let format = if blended {
+    let format = if blended && xbgr {
+        DrmFourcc::Abgr8888
+    } else if blended {
         DrmFourcc::Argb8888
     } else if argb {
         let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 1..=5, ())?;
@@ -227,17 +229,11 @@ pub(super) fn run(
     let mut layouts = vec![Modifier::Linear];
     if vary_modifiers || xbgr || argb {
         s.queue.roundtrip(&mut s.state)?;
-        let advertised = if argb {
-            &s.state.argb_modifiers
-        } else if xbgr {
-            &s.state.xbgr_modifiers
-        } else {
-            &s.state.xrgb_modifiers
-        };
-        layouts = advertised
+        layouts = s
+            .state
+            .legacy
             .iter()
-            .copied()
-            .map(Modifier::from)
+            .filter_map(|&(code, m)| (code == format as u32).then_some(Modifier::from(m)))
             .filter(|m| *m != Modifier::Invalid)
             .collect();
         if !layouts.contains(&Modifier::Linear) || (vary_modifiers && layouts.len() < 2) {
@@ -272,7 +268,9 @@ pub(super) fn run(
     } else {
         String::new()
     };
-    let tag = if blended {
+    let tag = if blended && xbgr {
+        " ABGR-blend"
+    } else if blended {
         " ARGB-blend"
     } else if argb {
         " ARGB"
@@ -412,32 +410,26 @@ pub(super) fn run(
                         dst[..row.len()].copy_from_slice(&row);
                     }
                 }
-                if blended {
-                    // The producer supplies premultiplied ARGB, not straight
-                    // alpha. Keep half of the blue layer visible below it.
+                if blended || xbgr {
+                    // Feed the same RGB reference in each byte order. ABGR
+                    // retains premultiplied alpha; XBGR's X is ignored.
                     for row in map
                         .buffer_mut()
                         .chunks_exact_mut(pitch)
                         .take(height as usize)
                     {
                         for pixel in row.chunks_exact_mut(4).take(width as usize) {
-                            for byte in &mut pixel[..3] {
-                                *byte = ((u16::from(*byte) * 128 + 127) / 255) as u8;
+                            if xbgr {
+                                pixel.swap(0, 2);
                             }
-                            pixel[3] = 128;
-                        }
-                    }
-                } else if xbgr {
-                    // Keep the independent RGB oracle unchanged. XBGR stores red
-                    // first in memory; the X lane is padding, not transparency.
-                    for row in map
-                        .buffer_mut()
-                        .chunks_exact_mut(pitch)
-                        .take(height as usize)
-                    {
-                        for pixel in row.chunks_exact_mut(4).take(width as usize) {
-                            pixel.swap(0, 2);
-                            pixel[3] = 0;
+                            if blended {
+                                for byte in &mut pixel[..3] {
+                                    *byte = ((u16::from(*byte) * 128 + 127) / 255) as u8;
+                                }
+                                pixel[3] = 128;
+                            } else {
+                                pixel[3] = 0;
+                            }
                         }
                     }
                 }

@@ -311,10 +311,11 @@ def run(args, disconnect):
             logical, raster = geometry(args.units)
             view = raster if os.environ.get("STRATA_TEST_PRIME_VIEW") == "1" else None
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
-            if os.environ.get("STRATA_TEST_XBGR") == "1":
-                expected += " XBGR"
+            xbgr = os.environ.get("STRATA_TEST_XBGR") == "1"
             if blended:
-                expected += " ARGB-blend"
+                expected += " ABGR-blend" if xbgr else " ARGB-blend"
+            elif xbgr:
+                expected += " XBGR"
             elif os.environ.get("STRATA_TEST_ARGB") == "1":
                 expected += " ARGB"
             if prime_children:

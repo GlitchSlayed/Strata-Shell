@@ -11,7 +11,6 @@ type Pair = (u32, u64);
 
 #[derive(Default)]
 pub(super) struct Report {
-    pub legacy: BTreeSet<Pair>,
     table: Vec<Pair>,
     main: Option<Vec<u8>>,
     target: Option<Vec<u8>>,
@@ -77,8 +76,7 @@ impl Dispatch<Feedback, ()> for Client {
 pub(super) fn verify(s: &mut Session, device: libc::dev_t, sampled: bool) -> Result<()> {
     let q = s.queue.handle();
     s.queue.roundtrip(&mut s.state)?;
-    let legacy = std::mem::take(&mut s.state.feedback.legacy);
-    assert!(!legacy.is_empty());
+    assert!(!s.state.legacy.is_empty());
     let mut reference = None;
     for version in 4..=6 {
         let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, version..=version, ())?;
@@ -110,12 +108,15 @@ pub(super) fn verify(s: &mut Session, device: libc::dev_t, sampled: bool) -> Res
                     );
                 }
             }
-            assert_eq!(listed, legacy, "feedback lost or added a legacy modifier");
+            assert_eq!(
+                listed, s.state.legacy,
+                "feedback lost or added a legacy modifier"
+            );
             assert_eq!(report.table.len(), listed.len());
             assert!(!report.tranches.is_empty() && report.tranches.len() <= 2);
             let first = &report.tranches[0].2;
             if sampled {
-                assert!(first.len() <= 24);
+                assert!(first.len() <= 32);
                 for &(code, modifier) in first {
                     use smithay::backend::allocator::Modifier;
                     assert_ne!(Modifier::from(modifier), Modifier::Invalid);
@@ -123,7 +124,8 @@ pub(super) fn verify(s: &mut Session, device: libc::dev_t, sampled: bool) -> Res
                         [
                             DrmFourcc::Argb8888,
                             DrmFourcc::Xrgb8888,
-                            DrmFourcc::Xbgr8888
+                            DrmFourcc::Xbgr8888,
+                            DrmFourcc::Abgr8888,
                         ]
                         .iter()
                         .any(|f| *f as u32 == code)
@@ -139,7 +141,7 @@ pub(super) fn verify(s: &mut Session, device: libc::dev_t, sampled: bool) -> Res
     eprintln!(
         "Verified v3 modifiers and v4–v6 default + surface feedback: {} of {} first, sampled={sampled}",
         reference.unwrap().len(),
-        legacy.len()
+        s.state.legacy.len()
     );
     Ok(())
 }

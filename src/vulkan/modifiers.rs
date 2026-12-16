@@ -185,7 +185,7 @@ pub(super) fn client_formats(
 fn probe_layouts(formats: &FormatSet, mut verify: impl FnMut(Format) -> bool) -> FormatSet {
     // Bound startup work even on drivers with a long modifier list. Anything
     // we did not test stays available in the regular fallback tranche.
-    [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888]
+    crate::client_scene::SAMPLED_PRIME_FORMATS
         .into_iter()
         .flat_map(|code| {
             formats
@@ -208,6 +208,7 @@ mod tests {
             Fourcc::Xrgb8888,
             Fourcc::Argb8888,
             Fourcc::Xbgr8888,
+            Fourcc::Abgr8888,
             Fourcc::Nv12,
         ];
         let all: FormatSet = candidates
@@ -223,9 +224,9 @@ mod tests {
             tried.push(f);
             f.code != Fourcc::Xbgr8888
         });
-        assert_eq!(tried.len(), 3);
+        assert_eq!(tried.len(), 4);
         assert!(tried.iter().all(|f| f.modifier == Modifier::Linear));
-        assert_eq!(chosen.iter().count(), 2);
+        assert_eq!(chosen.iter().count(), 3);
         assert!(
             chosen
                 .iter()

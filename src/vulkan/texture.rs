@@ -10,7 +10,7 @@ use gpu_allocator::{
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
 use smithay::{
-    backend::allocator::{Buffer, Fourcc, dmabuf::Dmabuf},
+    backend::allocator::{Buffer, dmabuf::Dmabuf, format::has_alpha},
     reexports::ash::Device,
 };
 
@@ -166,7 +166,7 @@ impl Source {
         if buffer.width() != expected.width || buffer.height() != expected.height {
             return Err("unexpected DMA-BUF sampling extent".into());
         }
-        let opaque = matches!(buffer.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888);
+        let opaque = !has_alpha(buffer.format().code);
         let image = Imported::new(gpu, device, buffer, vk::ImageUsageFlags::SAMPLED)?;
         let backing = Backing::Imported { image, family };
         if linear && !supports_linear(gpu, &backing) {

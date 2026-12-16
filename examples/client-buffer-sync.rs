@@ -58,9 +58,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Client {
     configured: bool,
     enter_serial: Option<u32>,
-    xrgb_modifiers: Vec<u64>,
-    xbgr_modifiers: Vec<u64>,
-    argb_modifiers: Vec<u64>,
+    legacy: std::collections::BTreeSet<(u32, u64)>,
     feedback: feedback::Report,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
@@ -146,19 +144,7 @@ impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
         } = event
         {
             let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
-            state.feedback.legacy.insert((format, value));
-            let layouts = if format == DrmFourcc::Xrgb8888 as u32 {
-                &mut state.xrgb_modifiers
-            } else if format == DrmFourcc::Xbgr8888 as u32 {
-                &mut state.xbgr_modifiers
-            } else if format == DrmFourcc::Argb8888 as u32 {
-                &mut state.argb_modifiers
-            } else {
-                return;
-            };
-            if !layouts.contains(&value) {
-                layouts.push(value);
-            }
+            state.legacy.insert((format, value));
         }
     }
 }
