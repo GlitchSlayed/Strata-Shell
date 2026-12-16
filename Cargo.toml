@@ -22,7 +22,7 @@ resvg = { version = "0.45", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = "0.4"
 chrono-tz = "0.10"
-shlex = "1"
+shlex = "2"
 fuzzy-matcher = "0.3"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
