@@ -75,6 +75,7 @@ mod capture;
 mod clipboard;
 mod client_scene;
 mod client_sync;
+mod shm_pixels;
 mod gpu_trace;
 mod profiling;
 mod osd;

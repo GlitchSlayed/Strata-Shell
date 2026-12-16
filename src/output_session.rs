@@ -317,7 +317,10 @@ pub fn init_output(
         let scale_changed = scale != output.current_scale().fractional_scale();
         if scale_changed {
             let previous = state.space.output_geometry(&output).unwrap();
-            if primary { state.output_scale = scale; }
+            if primary {
+                state.output_scale = scale;
+                state.refresh_nested_cursor();
+            }
             output.change_current_state(
                 None,
                 None,
@@ -609,6 +612,9 @@ pub fn init_output(
                         if size.w > 0 && size.h > 0 {
                             state.output_geometry_changed(&window_output, previous);
                         }
+                    }
+                    WinitEvent::CursorApplied { serial, applied } => {
+                        state.cursor_applied(serial, applied, &window_callbacks);
                     }
                     WinitEvent::Focus(false) => {
                         state.release_nested_keyboard();

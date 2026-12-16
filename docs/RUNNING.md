@@ -189,6 +189,12 @@ To check the client's actual Wayland preferred scale, viewport sizing, GPU route
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-scales --render-node /dev/dri/renderD128
 ```
 
+For nested cursor tests, use Weston 15 with its development headers, a C compiler, pkg-config, Python 3 and the same two debug binaries. The script loads a test module **only on a private headless host with a fake seat**. It checks the submitted cursor buffer, hotspot and callback at each step, not the user's desktop. No screenshot tool or DRM primary node is used.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-cursors
+```
+
 The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.
 
 ## Provenance

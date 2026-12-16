@@ -17,7 +17,11 @@ fi
 client=
 node=
 pixels=no
-if [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales ) && $bridge == no ]]; then
+if [[ ${1:-} == --client-cursors && $bridge == no && $# == 1 ]]; then
+    pixels=cursors
+    shift
+    pkg-config --exists libweston-15 || { echo 'Cursor test requires libweston-15 headers.' >&2; exit 2; }
+elif [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales ) && $bridge == no ]]; then
     pixels=yes
     if [[ $1 == --client-scales ]]; then pixels=scales; fi
     shift
@@ -26,7 +30,7 @@ if [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales ) && $bridge == n
 fi
 if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge | --client-pixels | --client-scales] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
@@ -105,9 +109,22 @@ check() {
     grep -v '\[Vulkan Loader\]' "$log"
 }
 weston_options=()
-if [[ $pixels != no ]]; then weston_options+=(--debug); fi
-weston "${weston_options[@]}" --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
-    --width=1280 --height=800 --socket=strata-wsi --idle-time=0 >"$tmp/weston.log" 2>&1 &
+if [[ $pixels == cursors ]]; then
+    # Compile only for this optional Weston 15 test. The private directory
+    # and opt-in guard prevent this module from using another server's seat.
+    cc -shared -fPIC tools/profiling/weston-cursor.c -o "$tmp/cursor.so" $(pkg-config --cflags --libs libweston-15)
+    weston_options+=(--fake-seat --modules="$tmp/cursor.so")
+elif [[ $pixels != no ]]; then
+    weston_options+=(--debug)
+fi
+(
+    if [[ $pixels == cursors ]]; then
+        cd "$tmp"
+        ulimit -c 0
+        export STRATA_CURSOR_TEST=1
+    fi
+    exec weston "${weston_options[@]}" --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
+        --width=1280 --height=800 --socket=strata-wsi --idle-time=0) >"$tmp/weston.log" 2>&1 &
 weston=$!
 wait_for_socket "$weston" "$tmp/weston.log" strata-wsi
 if [[ $pixels != no ]]; then
@@ -124,12 +141,17 @@ rm -- "$1"
 CAPTURE
     mkdir -p "$XDG_CONFIG_HOME/strata-shell"
     printf '%s\n' '{"output_scale":1.0,"import_clocks":false}' >"$XDG_CONFIG_HOME/strata-shell/settings.json"
-    "$bin" --shared-session-bus --fullscreen >"$tmp/outer.log" 2>&1 &
-    strata=$!
-    wait_for_socket "$strata" "$tmp/outer.log"
+    if [[ $pixels != cursors ]]; then
+        "$bin" --shared-session-bus --fullscreen >"$tmp/outer.log" 2>&1 &
+        strata=$!
+        wait_for_socket "$strata" "$tmp/outer.log"
+    fi
     outer=$WAYLAND_DISPLAY
     modes=(gles:120:1.0 blit:120:1.0 sampled:120:1.0)
-    if [[ $pixels == scales ]]; then
+    if [[ $pixels == cursors ]]; then
+        export WAYLAND_DEBUG=client
+        modes=({gles,blit,sampled}:{120:1.0,150:1.25,180:1.5,210:1.75,240:2.0})
+    elif [[ $pixels == scales ]]; then
         modes=(sampled:120:1.0 sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
     fi
     for spec in "${modes[@]}"; do
@@ -165,7 +187,12 @@ CAPTURE
             tail -n 30 "$log" >&2
             exit 1
         fi
-        if [[ $pixels != scales ]]; then
+        if [[ $pixels == cursors ]]; then
+            if ! env -u WAYLAND_DEBUG python3 -B tools/profiling/verify_nested_cursor.py "$client" "$log" "$mode" "$units"; then
+                tail -n 8 "$tmp/weston.log" >&2
+                exit 1
+            fi
+        elif [[ $pixels != scales ]]; then
             for suite in precommit-child stack; do
                 if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
                     --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \
@@ -185,7 +212,7 @@ CAPTURE
                 echo "$mode presenter or validation missing" >&2
                 exit 1
             fi
-            if [[ $pixels != scales ]]; then
+            if [[ $pixels == yes ]]; then
                 python3 -B tools/profiling/compare_presenters.py "$tmp/gles" "$tmp/$mode"
             fi
         fi

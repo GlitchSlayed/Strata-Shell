@@ -1,7 +1,7 @@
 mod activation;
 pub(crate) use activation::TouchActivation;
 mod compositor;
-mod cursor;
+pub(crate) mod cursor;
 mod dialog;
 mod xdg_shell;
 

@@ -34,6 +34,8 @@ use wayland_protocols::{
 
 #[path = "client-buffer-sync/churn.rs"]
 mod churn;
+#[path = "client-buffer-sync/cursor.rs"]
+mod cursor;
 #[path = "client-buffer-sync/fullscreen.rs"]
 mod fullscreen;
 #[path = "client-buffer-sync/overlay.rs"]
@@ -47,6 +49,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Default)]
 struct Client {
     configured: bool,
+    enter_serial: Option<u32>,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -351,7 +354,7 @@ fn main() -> Result<()> {
     let mode = mode.as_deref().and_then(|v| v.to_str());
     let card = match mode {
         Some(
-            "--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
+            "--shm" | "--cursor" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
         ) => None,
         Some("--render-node" | "--fullscreen-render-node" | "--fullscreen-churn") => {
             Some(args.next().ok_or("Expected a DRM render node")?)
@@ -361,7 +364,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --fullscreen-churn RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
+                "Usage: client-buffer-sync --idle | --cursor | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --fullscreen-churn RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
                     .into(),
             );
         }
@@ -393,6 +396,7 @@ fn main() -> Result<()> {
         mode,
         Some(
             "--scanout-card"
+                | "--cursor"
                 | "--scanout-cadence"
                 | "--overlay-card"
                 | "--fullscreen-render-node"
@@ -421,7 +425,9 @@ fn main() -> Result<()> {
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         );
     }
-    if mode == Some("--stack-tree") {
+    if mode == Some("--cursor") {
+        cursor::run(&mut session, &comp)?;
+    } else if mode == Some("--stack-tree") {
         tree::stacking(&mut session)?;
     } else if mode == Some("--position-tree") {
         tree::positions(&mut session)?;

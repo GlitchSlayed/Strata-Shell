@@ -88,6 +88,8 @@ pub struct Smallvil {
 
     pub seat: Seat<Self>,
     pub(crate) cursor_request: smithay::input::pointer::CursorImageStatus,
+    pub(crate) cursor_epoch: u64,
+    pub(crate) cursor_markers: crate::frame_callbacks::FrameCallbacks,
 }
 
 impl Smallvil {
@@ -211,6 +213,8 @@ impl Smallvil {
             popups,
             seat,
             cursor_request: smithay::input::pointer::CursorImageStatus::default_named(),
+            cursor_epoch: 0,
+            cursor_markers: Default::default(),
         }
     }
 

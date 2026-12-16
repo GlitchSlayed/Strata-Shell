@@ -78,7 +78,7 @@ impl OutputCallbacks {
         window.user_data().get::<CallbackQueue>().is_some()
     }
 
-    pub(super) fn mapped(&self, state: &Smallvil) -> bool {
+    pub(crate) fn mapped(&self, state: &Smallvil) -> bool {
         state.space.outputs().any(|output| output == &self.output)
     }
 
