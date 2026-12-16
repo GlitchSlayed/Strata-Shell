@@ -124,7 +124,9 @@ impl Slot {
             let staging = guard(
                 device.create_buffer(
                     &vk::BufferCreateInfo::default().size(capacity as u64).usage(
-                        vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
+                        vk::BufferUsageFlags::TRANSFER_SRC
+                            | vk::BufferUsageFlags::TRANSFER_DST
+                            | vk::BufferUsageFlags::VERTEX_BUFFER,
                     ),
                     None,
                 )?,

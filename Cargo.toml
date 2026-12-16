@@ -41,8 +41,11 @@ adw = { package = "libadwaita", version = "0.8", features = ["v1_4"], optional =
 relm4 = { version = "0.10", default-features = false, optional = true }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 
+[build-dependencies]
+naga = { version = "31", features = ["wgsl-in", "spv-out"], optional = true }
+
 [features]
-vulkan = ["smithay/backend_vulkan", "dep:gpu-allocator", "dep:scopeguard"]
+vulkan = ["smithay/backend_vulkan", "dep:gpu-allocator", "dep:scopeguard", "dep:naga"]
 settings-app = ["dep:adw","dep:roxmltree","dep:relm4"]
 
 [[bin]]

@@ -14,6 +14,7 @@ mod live;
 pub(crate) use live::Presentation;
 mod nested;
 mod offscreen;
+mod solid;
 mod upload;
 
 type Error = Box<dyn std::error::Error>;

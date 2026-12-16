@@ -190,8 +190,15 @@ impl Surface {
                 // Reacquisition of this image protects reuse of its presentation semaphore.
                 targets.push((view, semaphore()?));
             }
-            let mut frames =
-                super::frames::Frames::new(gpu, device, family, usize::try_from(bytes)?)?;
+            let solids = super::solid::Solids::new(device, info.image_format)?;
+            let mut frames = super::frames::Frames::new(
+                gpu,
+                device,
+                family,
+                usize::try_from(bytes)?
+                    .checked_add(offscreen::INSTANCE_BYTES)
+                    .ok_or("staging overflow")?,
+            )?;
             let drain = guard((), |_| {
                 let _ = device.device_wait_idle();
             });
@@ -205,7 +212,7 @@ impl Surface {
                     vk::Fence::null(),
                 )?;
                 let (view, done) = &targets[index as usize];
-                for pixel in slot.mapped()?.chunks_exact_mut(4) {
+                for pixel in offscreen::prepare(slot.mapped()?, extent).chunks_exact_mut(4) {
                     pixel.copy_from_slice(&[255, 0, 0, 255]);
                 }
                 offscreen::upload_image(
@@ -219,9 +226,16 @@ impl Surface {
                         depth: 1,
                     },
                 );
-                let present =
-                    offscreen::render(device, cmd, images[index as usize], **view, extent)
-                        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+                let present = offscreen::render(
+                    device,
+                    &solids,
+                    slot.staging,
+                    cmd,
+                    images[index as usize],
+                    **view,
+                    extent,
+                )
+                .new_layout(vk::ImageLayout::PRESENT_SRC_KHR);
                 device.cmd_pipeline_barrier2(
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&[present]),

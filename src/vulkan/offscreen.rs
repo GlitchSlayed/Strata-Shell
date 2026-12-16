@@ -1,4 +1,5 @@
 //! Deterministic dynamic-rendering and host-readback check for the selected graphics queue.
+use super::solid::{self, Quad, Solids};
 use super::{Error, PhysicalDevice, upload, vk};
 use gpu_allocator::{
     MemoryLocation,
@@ -25,6 +26,36 @@ const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     base_array_layer: 0,
     layer_count: 1,
 };
+
+const QUADS: [Quad; 2] = [
+    Quad {
+        bounds: vk::Rect2D {
+            offset: vk::Offset2D { x: 4, y: 5 },
+            extent: vk::Extent2D {
+                width: 66,
+                height: 35,
+            },
+        },
+        rgba: [1., 0., 0., 1.],
+    },
+    Quad {
+        bounds: vk::Rect2D {
+            offset: vk::Offset2D { x: 31, y: 16 },
+            extent: vk::Extent2D {
+                width: 21,
+                height: 12,
+            },
+        },
+        rgba: [0., 128. / 255., 0., 128. / 255.],
+    },
+];
+pub(super) const INSTANCE_BYTES: usize = QUADS.len() * solid::STRIDE;
+
+pub(super) fn prepare(bytes: &mut [u8], extent: vk::Extent2D) -> &mut [u8] {
+    let (pixels, instances) = bytes.split_at_mut(bytes.len() - INSTANCE_BYTES);
+    solid::pack(instances, extent, &QUADS);
+    pixels
+}
 
 pub(super) fn verify(
     gpu: &PhysicalDevice,
@@ -104,10 +135,18 @@ pub(super) fn verify(
         unsafe { device.create_image_view(&view_info, None)? },
         |view| unsafe { device.destroy_image_view(view, None) },
     );
-    let mut frames = super::frames::Frames::new(gpu, device, family, BYTES as usize)?;
+    let solids = Solids::new(device, FORMAT)?;
+    let mut frames =
+        super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
     for &client in clients {
         let slot = frames.begin()?;
-        let dst = slot.mapped()?;
+        let dst = prepare(
+            slot.mapped()?,
+            vk::Extent2D {
+                width: SIZE.width,
+                height: SIZE.height,
+            },
+        );
         if let Some((buffer, _)) = client {
             with_buffer_contents(buffer, |ptr, len, data| {
                 if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
@@ -131,7 +170,15 @@ pub(super) fn verify(
             }
             unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
         }
-        record(device, slot.cmd, *image, *view, *buffer, slot.staging);
+        record(
+            device,
+            &solids,
+            slot.cmd,
+            *image,
+            *view,
+            *buffer,
+            slot.staging,
+        );
         slot.submit(
             device,
             unsafe { device.get_device_queue(family, 0) },
@@ -157,7 +204,9 @@ pub(super) fn verify(
         for (index, pixel) in pixels[..BYTES as usize].chunks_exact(4).enumerate() {
             let x = index % SIZE.width as usize;
             let y = index / SIZE.width as usize;
-            let expected = if (13..70).contains(&x) && (9..40).contains(&y) {
+            let expected = if (31..52).contains(&x) && (16..28).contains(&y) {
+                [0, 128, 127, 255]
+            } else if (13..70).contains(&x) && (9..40).contains(&y) {
                 [0, 0, 255, 255]
             } else {
                 client.map_or([255, 0, 0, 255], |(_, color)| color)
@@ -172,6 +221,7 @@ pub(super) fn verify(
 
 fn record(
     device: &Device,
+    solids: &Solids,
     cmd: vk::CommandBuffer,
     image: vk::Image,
     view: vk::ImageView,
@@ -189,6 +239,8 @@ fn record(
     upload_image(device, cmd, staging, image, SIZE);
     let transition = render(
         device,
+        solids,
+        staging,
         cmd,
         image,
         view,
@@ -224,6 +276,8 @@ fn record(
 
 pub(super) fn render(
     device: &Device,
+    solids: &Solids,
+    staging: vk::Buffer,
     cmd: vk::CommandBuffer,
     image: vk::Image,
     view: vk::ImageView,
@@ -242,25 +296,19 @@ pub(super) fn render(
         .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
         .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE | Access::COLOR_ATTACHMENT_READ);
-    let color = |float32| vk::ClearValue {
-        color: vk::ClearColorValue { float32 },
-    };
     let attachment = vk::RenderingAttachmentInfo::default()
         .image_view(view)
         .image_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .load_op(vk::AttachmentLoadOp::LOAD)
         .store_op(vk::AttachmentStoreOp::STORE);
     let area = vk::Rect2D::default().extent(extent);
-    let rect = vk::ClearRect::default().layer_count(1).rect(vk::Rect2D {
+    let clip = vk::Rect2D {
         offset: vk::Offset2D { x: 13, y: 9 },
         extent: vk::Extent2D {
-            width: 57,
-            height: 31,
+            width: extent.width - 13,
+            height: extent.height - 9,
         },
-    });
-    let red = vk::ClearAttachment::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .clear_value(color([1., 0., 0., 1.]));
+    };
     // All commands use one graphics family. The view and attachment cover the same single color layer.
     unsafe {
         device.cmd_pipeline_barrier2(
@@ -274,7 +322,14 @@ pub(super) fn render(
                 .layer_count(1)
                 .color_attachments(&[attachment]),
         );
-        device.cmd_clear_attachments(cmd, &[red], &[rect]);
+        solids.draw(
+            cmd,
+            extent,
+            clip,
+            staging,
+            u64::from(extent.width) * u64::from(extent.height) * 4,
+            QUADS.len() as u32,
+        );
         device.cmd_end_rendering(cmd);
     }
     transition
