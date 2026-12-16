@@ -42,6 +42,8 @@ mod filtered;
 mod fullscreen;
 #[path = "client-buffer-sync/overlay.rs"]
 mod overlay;
+#[path = "client-buffer-sync/popups.rs"]
+mod popups;
 #[path = "client-buffer-sync/scanout.rs"]
 mod scanout;
 #[path = "client-buffer-sync/tree.rs"]
@@ -227,7 +229,7 @@ impl Session {
         &mut self,
         path: &std::ffi::OsStr,
         render_node: bool,
-        fullscreen: bool,
+        fullscreen_parent: Option<(&xdg_wm_base::XdgWmBase, &xdg_surface::XdgSurface)>,
         manager: &manager::WpLinuxDrmSyncobjManagerV1,
     ) -> Result<()> {
         use smithay::backend::drm::{DrmNode, NodeType};
@@ -238,6 +240,7 @@ impl Session {
         let q = self.queue.handle();
         let dma: dma::ZwpLinuxDmabufV1 = self.globals.bind(&q, 3..=3, ())?;
         let mut storage = None;
+        let fullscreen = fullscreen_parent.is_some();
         let (w, h) = if fullscreen {
             let (w, h) = self.state.size;
             if !render_node || w == 0 || h == 0 || w > 8192 || h > 8192 {
@@ -340,8 +343,8 @@ impl Session {
             Ok(s.frames == 2 && card.point(reader)? == 1)
         })?;
         binding.destroy();
-        if fullscreen {
-            fullscreen::run(self, &card, reader, (w, h))?;
+        if let Some((wm, parent)) = fullscreen_parent {
+            fullscreen::run(self, &card, reader, (w, h), wm, parent)?;
         }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
@@ -486,7 +489,7 @@ fn main() -> Result<()> {
         session.timelines(
             &card,
             matches!(mode, Some("--render-node" | "--fullscreen-render-node")),
-            mode == Some("--fullscreen-render-node"),
+            (mode == Some("--fullscreen-render-node")).then_some((&wm, &xdg)),
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         )?;
     } else {

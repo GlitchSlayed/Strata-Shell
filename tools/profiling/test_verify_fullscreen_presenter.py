@@ -5,7 +5,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from verify_fullscreen_presenter import (
-    check_damage, check_occlusion, check_route, check_uploads, expected_frame, pattern, verify,
+    check_damage, check_occlusion, check_popup, check_route, check_uploads, expected_frame, pattern, verify,
 )
 
 
@@ -115,6 +115,31 @@ class FullscreenPresenter(unittest.TestCase):
                      (37, 1, 49152, 12384), (38, 0, 0, 12288), (41, 2, 73728, 9216)):
             with self.assertRaises(ValueError):
                 check_occlusion(*args)
+
+    def test_popup_geometry_child_stacking_and_nested_role_removal(self):
+        menu = expected_frame(43)
+        self.assertEqual(menu.getpixel((296, 196)), (16, 64, 128))
+        self.assertEqual(menu.getpixel((295, 196)), pattern(6).getpixel((295, 196)))
+        self.assertEqual(expected_frame(44).getpixel((288, 204)), (253, 100, 11))
+        self.assertEqual(expected_frame(45).getpixel((288, 204)), pattern(6).getpixel((288, 204)))
+        self.assertEqual(expected_frame(46).getpixel((318, 220)), (254, 50, 5))
+        self.assertEqual(expected_frame(47).getpixel((318, 220)), (253, 100, 11))
+        self.assertEqual(expected_frame(48).tobytes(), menu.tobytes())
+        self.assertEqual(expected_frame(49).tobytes(), pattern(6).tobytes())
+        self.assertEqual(expected_frame(50).getpixel((1279, 799)), (74, 184, 128))
+        self.assertEqual(expected_frame(51).tobytes(), pattern(6).tobytes())
+
+    def test_popup_reuse_clipping_and_old_and_new_button_damage(self):
+        check_popup(43, 1, 17472, 4368)
+        check_popup(45, 0, 0, 1496)
+        check_popup(45, 0, 0, 848)
+        check_popup(47, 0, 0, 1050)
+        check_popup(50, 1, 6144, 100)
+        for args in ((43, 0, 0, 4368), (45, 1, 1728, 1496), (45, 0, 0, 432),
+                     (47, 0, 0, 0), (49, 1, 4096000, 4368), (50, 1, 6144, 1536),
+                     (51, 0, 0, 1280 * 800)):
+            with self.assertRaises(ValueError):
+                check_popup(*args)
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

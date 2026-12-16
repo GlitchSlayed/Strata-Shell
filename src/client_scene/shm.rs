@@ -133,12 +133,12 @@ impl ClientScene {
         scale: f64,
     ) -> Option<SampledScene> {
         let content = self.0.get(window)?;
-        if location != content.geometry_origin || !content.popups.is_empty() {
+        if location != content.geometry_origin {
             return None;
         }
-        SampledScene::capture(
+        SampledScene::capture_trees(
             window.toplevel()?.wl_surface(),
-            &content.root,
+            content.trees(scale),
             logical,
             pixels,
             scale,
@@ -153,9 +153,26 @@ impl SampledScene {
         self.layers.iter().filter(|layer| layer.prime.is_none())
     }
 
+    #[cfg(test)]
     pub(crate) fn capture(
         root: &WlSurface,
         tree: &SurfaceTreeSnapshot,
+        logical: Size<i32, Logical>,
+        pixels: Size<i32, Physical>,
+        scale: f64,
+    ) -> Option<Self> {
+        Self::capture_trees(
+            root,
+            std::iter::once(((0, 0).into(), tree)),
+            logical,
+            pixels,
+            scale,
+        )
+    }
+
+    fn capture_trees<'a>(
+        root: &WlSurface,
+        trees: impl Iterator<Item = (Point<i32, Physical>, &'a SurfaceTreeSnapshot)>,
         logical: Size<i32, Logical>,
         pixels: Size<i32, Physical>,
         scale: f64,
@@ -166,15 +183,19 @@ impl SampledScene {
         let output = Rectangle::from_size(pixels);
         let mut coverage = Coverage::new(pixels);
         let mut layers = Vec::new();
-        // These iterators share the very same applied attachment snapshot used
-        // by the GLES fallback. No live surface state is queried on the worker.
-        for ((surface, rect), view) in tree
-            .surfaces()
-            .zip(tree.destinations())
-            .zip(tree.buffer_views())
-        {
+        // WindowContent::trees supplies popup-first stacking and the physical
+        // window-geometry offsets used by the GLES fallback. Round each local
+        // rectangle before adding that separately rounded tree origin.
+        let visible = trees.flat_map(|(offset, tree)| {
+            tree.surfaces()
+                .zip(tree.destinations())
+                .zip(tree.buffer_views())
+                .map(move |((surface, rect), view)| (surface, rect, view, offset))
+        });
+        for (surface, rect, view, offset) in visible {
             let primary = surface == root;
-            let bounds = physical_bounds(rect.loc, rect.size, scale);
+            let mut bounds = physical_bounds(rect.loc, rect.size, scale);
+            bounds.loc += offset;
             if primary {
                 if rect.size != logical || bounds.loc != output.loc || !bounds.contains_rect(output)
                 {

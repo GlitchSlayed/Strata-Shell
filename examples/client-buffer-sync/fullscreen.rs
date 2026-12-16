@@ -8,6 +8,8 @@ pub(super) fn run(
     card: &Card,
     reader: syncobj::Handle,
     (w, h): (u32, u32),
+    wm: &xdg_wm_base::XdgWmBase,
+    parent: &xdg_surface::XdgSurface,
 ) -> Result<()> {
     let q = s.queue.handle();
     let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
@@ -137,6 +139,7 @@ pub(super) fn run(
         if stage == 20 {
             damage(s, (w, h))?;
             occlusion(s, (w, h))?;
+            popups::run(s, wm, parent)?;
         }
         next.destroy();
     }

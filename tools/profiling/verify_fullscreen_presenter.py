@@ -86,7 +86,45 @@ def check_occlusion(stage, calls, volume, changed):
         raise ValueError("Clipped movement must reuse the two visible textures")
 
 
+def check_popup(stage, calls, volume, changed):
+    # A new attachment is uploaded once, even when part of it is off-screen.
+    # Moving a button and removing any role must reuse the surviving layers.
+    paper, button, submenu = 84 * 52, 24 * 18, 42 * 25
+    upload = {43: paper, 44: button, 46: submenu, 50: 48 * 32}.get(stage, 0)
+    if (calls, volume) != (int(upload != 0), upload * 4):
+        raise ValueError(f"Popup {stage}: unexpected staging work: {calls}, {volume} bytes")
+    visible = {43: paper, 44: button, 46: submenu, 47: submenu,
+               48: button, 49: paper, 50: 10 * 10, 51: 10 * 10}
+    if stage == 45:
+        # Both positions overlap by 4×2. Their bounding box is a valid
+        # conservative repair, as is any tighter cover of the changed pixels.
+        valid = 2 * (button - 4 * 2) <= changed <= 44 * 34
+    else:
+        valid = changed == visible[stage]
+    if not valid:
+        raise ValueError(f"Popup {stage}: invalid damage: {changed} pixels")
+
+
+def popup_frame(stage):
+    image = pattern(20 % 7)
+    if 43 <= stage <= 48:
+        # XDG places the menu's declared geometry at (300, 199). Its
+        # 4×3 inset lies inside the attached 84×52 surface, not outside.
+        image.paste((16, 64, 128), (296, 196, 380, 248))
+    if 44 <= stage <= 47:
+        x, y = (288, 204) if stage == 44 else (308, 220)
+        image.paste((253, 100, 11), (x, y, x + 24, y + 18))
+    if stage == 46:
+        submenu = Image.new("RGBA", (42, 25), (255, 0, 0, 128))
+        image.paste(submenu, (318, 219), submenu)
+    if stage == 50:
+        image.paste((74, 184, 128), (1270, 790, 1280, 800))
+    return image
+
+
 def expected_frame(stage):
+    if stage >= 43:
+        return popup_frame(stage)
     if stage >= 35:
         return occlusion_frame(stage)
     if stage >= 21:
@@ -164,6 +202,7 @@ def main(args):
                        "tree", "argb") + ("shm",) * 9 + ("resized", "shm")
             sources += ("tree",) * 8 + ("shm",) + ("tree",) * 4 + ("shm",)
             sources += ("tree",) * 7 + ("shm",)
+            sources += ("tree",) * 6 + ("shm", "tree", "shm")
             partial = 0
             calls = volume = 0
             for stage, source in enumerate(sources):
@@ -179,6 +218,12 @@ def main(args):
                 verify(args.capture, stage)
                 submitted = read_submitted(args.trace)
                 before = check_route(args.mode, source, [row["view"] for row in submitted], before)
+                if 43 <= stage <= 51 and args.mode == "sampled":
+                    row = submitted[-1]
+                    check_popup(stage, int(row["client_shm_uploads"]),
+                                int(row["client_shm_upload_bytes"]), int(row["damage_pixels"]))
+                    print(f"Popup {stage}: {row['client_shm_uploads']} uploads, "
+                          f"{row['client_shm_upload_bytes']} bytes, {row['damage_pixels']} changed pixels")
                 if 35 <= stage <= 41 and args.mode == "sampled":
                     row = submitted[-1]
                     check_occlusion(stage, int(row["client_shm_uploads"]),
@@ -203,7 +248,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, all transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, popups, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
 
 
 if __name__ == "__main__":
