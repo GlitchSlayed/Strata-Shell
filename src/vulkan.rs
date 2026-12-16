@@ -8,6 +8,7 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod dmabuf;
 mod frames;
 mod nested;
 mod offscreen;
@@ -18,12 +19,13 @@ type Error = Box<dyn std::error::Error>;
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let mut args = args.by_ref().peekable();
     let nested = args.next_if(|arg| arg == "--nested").is_some();
+    let dma = args.next_if(|arg| arg == "--dmabuf").is_some();
     let node = args
         .next()
         .map(|path| DrmNode::from_path(Path::new(&path)))
         .transpose()?;
     if args.next().is_some() {
-        return Err("Usage: strata-shell --check-vulkan [--nested] [DRM_NODE]".into());
+        return Err("Usage: strata-shell --check-vulkan [--nested] [--dmabuf] [DRM_NODE]".into());
     }
     let instance = if nested {
         // VK_KHR_wayland_surface depends on VK_KHR_surface.
@@ -56,7 +58,7 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             println!("  rejected: DRM node mismatch");
             continue;
         }
-        match probe(&gpu, surface.as_ref()) {
+        match probe(&gpu, surface.as_ref(), dma) {
             Ok(()) if nested => return Ok(()),
             Ok(()) => ready = true,
             Err(error) => println!("  rejected: {error}"),
@@ -68,8 +70,11 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     Ok(())
 }
 
-fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>) -> Result<(), Error> {
+fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>, dma: bool) -> Result<(), Error> {
     with_device(gpu, surface, |device, family| {
+        if dma {
+            dmabuf::verify(gpu, device, family)?;
+        }
         offscreen::verify(gpu, device, family, &[None])?;
         println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
         if let Some(surface) = surface {
