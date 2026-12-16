@@ -180,6 +180,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let shared_bus = std::env::args().any(|arg| arg == "--shared-session-bus");
     let mut state = Smallvil::new(&mut event_loop, display, shared_bus, if !kms.is_empty() { "seat0" } else { "winit" });
+    if kms.is_empty() {
+        state.enable_nested_cursors();
+    }
     if std::env::args().any(|arg| arg == "--inspect") {
         shell_inspector::start(&event_loop, &state.socket_name)?;
     }

@@ -87,6 +87,7 @@ pub struct Smallvil {
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
+    pub(crate) cursor_request: smithay::input::pointer::CursorImageStatus,
 }
 
 impl Smallvil {
@@ -209,6 +210,7 @@ impl Smallvil {
             data_device_state,
             popups,
             seat,
+            cursor_request: smithay::input::pointer::CursorImageStatus::default_named(),
         }
     }
 

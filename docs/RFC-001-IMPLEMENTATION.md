@@ -247,3 +247,9 @@ The [nested fixture](RUNNING.md#vulkan-composition-check) now changes a covered 
 Match layers by surface and mapping when a sibling is culled or restacked. Subtract fully opaque foreground coverage separately in the old and new scenes. If two surviving layers swap order, only their visible overlap changes. A mapping change still repairs both footprints. This is output damage, not an instruction to discard source texels that a later frame could expose.
 
 The same seven overlap states in ADR 020 now mark 67,776 changed pixels, down from 86,208, retaining 7 uploads / 221,184 bytes. Two nested runs matched 44,032,000 fullscreen RGB pixels per path. The fixture caps damage for a one-pixel reveal, a restack and a translucent reveal; a deterministic unit oracle also checks that every changed contributor is covered across 96 small scenes. These are fixture counts, not frame-time measurements.
+
+### ADR 022 — Keep named cursors on the nested host
+
+The nested display advertises the Wayland cursor shape protocol. Smithay checks the focused client and pointer serial. Strata applies named and hidden requests to the Winit window, not the desktop raster, so a shape change alone needs no new client frame. Reset the image when the focused surface or cursor disappears, the pointer leaves a client, or the session locks. The native backend does not advertise this extension: it has no native input seat yet.
+
+A private-socket test binds a real pointer and shape device, exercises stale and valid serials, switches between text, hidden and custom requests, destroys each surface and attempts a request after leaving. A two-output lock test verifies that a hidden cursor cannot persist into the lock. This establishes protocol state, not cursor pixels. Custom surface requests currently fall back to the default icon.

@@ -2,6 +2,7 @@
 //! Socket-backed planes model poll readiness. This fixture never imports them into GLES.
 mod child_position;
 mod child_stack;
+mod cursor;
 mod snapshot_churn;
 mod snapshot_markers;
 mod surface_scale;
@@ -162,6 +163,7 @@ fn serve_configured(
     let display = Display::<Smallvil>::new().unwrap();
     let mut dh = display.handle();
     let mut state = Smallvil::new(&mut events, display, false, "test");
+    state.enable_nested_cursors();
     state.kms_profile = profile;
     capabilities.advertise(&mut state, validate);
     let (server, client) = UnixStream::pair().unwrap();

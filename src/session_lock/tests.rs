@@ -99,8 +99,13 @@ fn independent_lock_surfaces_wait_for_every_current_output() {
                 .prepare(output, false, &mut FrameCallbacks::default())
                 .unwrap()
         };
+        use smithay::input::pointer::CursorImageStatus;
+        state.set_cursor_request(CursorImageStatus::Hidden);
         assert_eq!(step(state, "lock").locked, 0);
         assert!(state.lock.active);
+        assert_eq!(state.cursor_request, CursorImageStatus::default_named());
+        state.set_cursor_request(CursorImageStatus::Hidden);
+        assert_eq!(state.cursor_request, CursorImageStatus::default_named());
         assert!(state.output_needs_scene_redraw(&primary));
         assert!(state.output_needs_scene_redraw(&secondary));
         let (a, _, tree) = prep(state, &primary);

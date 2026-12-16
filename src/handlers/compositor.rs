@@ -56,6 +56,7 @@ impl CompositorHandler for Smallvil {
             self.client_scene_changed(true);
         }
         self.lock.surface_removed(surface);
+        self.cursor_surface_removed(surface);
         self.client_sync.destroyed(surface);
         self.modal_surfaces.remove(surface);
     }

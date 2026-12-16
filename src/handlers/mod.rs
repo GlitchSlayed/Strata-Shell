@@ -1,6 +1,7 @@
 mod activation;
 pub(crate) use activation::TouchActivation;
 mod compositor;
+mod cursor;
 mod dialog;
 mod xdg_shell;
 
@@ -34,9 +35,12 @@ impl SeatHandler for Smallvil {
 
     fn cursor_image(
         &mut self,
-        _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
+        seat: &Seat<Self>,
+        image: smithay::input::pointer::CursorImageStatus,
     ) {
+        if seat == &self.seat {
+            self.set_cursor_request(image);
+        }
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
