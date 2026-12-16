@@ -100,6 +100,16 @@ impl Surface {
         .into_iter()
         .find(|flag| caps.supported_composite_alpha.contains(*flag))
         .ok_or("unsupported surface alpha mode")?;
+        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
+        if !caps.supported_usage_flags.contains(usage) {
+            return Err(
+                "Wayland swapchain lacks transfer destination or color attachment support".into(),
+            );
+        }
+        let bytes = u64::from(extent.width)
+            .checked_mul(u64::from(extent.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or("swapchain extent overflow")?;
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.handle)
             .min_image_count(caps.min_image_count)
@@ -107,7 +117,7 @@ impl Surface {
             .image_color_space(format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
             .composite_alpha(alpha)
@@ -122,28 +132,11 @@ impl Surface {
             });
             let images = api.get_swapchain_images(*chain)?;
             let queue = device.get_device_queue(family, 0);
-            let pool = guard(
-                device.create_command_pool(
-                    &vk::CommandPoolCreateInfo::default().queue_family_index(family),
-                    None,
-                )?,
-                |pool| device.destroy_command_pool(pool, None),
-            );
-            let cmd = device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(*pool)
-                    .command_buffer_count(1),
-            )?[0];
             let semaphore = || {
                 device
                     .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
                     .map(|sem| guard(sem, |sem| device.destroy_semaphore(sem, None)))
             };
-            let acquired = semaphore()?;
-            let fence = guard(
-                device.create_fence(&vk::FenceCreateInfo::default(), None)?,
-                |fence| device.destroy_fence(fence, None),
-            );
             let mut targets = Vec::new();
             for &image in &images {
                 let view_info = vk::ImageViewCreateInfo::default()
@@ -162,39 +155,49 @@ impl Surface {
                 // Reacquisition of this image protects reuse of its presentation semaphore.
                 targets.push((view, semaphore()?));
             }
+            let mut frames =
+                super::frames::Frames::new(gpu, device, family, usize::try_from(bytes)?)?;
             let drain = guard((), |_| {
                 let _ = device.device_wait_idle();
             });
             for _ in 0..images.len() + 1 {
-                let (index, _) =
-                    api.acquire_next_image(*chain, 3_000_000_000, *acquired, vk::Fence::null())?;
-                let (view, done) = &targets[index as usize];
-                device.reset_command_pool(*pool, vk::CommandPoolResetFlags::empty())?;
-                device.begin_command_buffer(
-                    cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                let slot = frames.begin()?;
+                let cmd = slot.cmd;
+                let (index, _) = api.acquire_next_image(
+                    *chain,
+                    3_000_000_000,
+                    slot.acquired,
+                    vk::Fence::null(),
                 )?;
+                let (view, done) = &targets[index as usize];
+                for pixel in slot.mapped()?.chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[255, 0, 0, 255]);
+                }
+                offscreen::upload_image(
+                    device,
+                    cmd,
+                    slot.staging,
+                    images[index as usize],
+                    vk::Extent3D {
+                        width: extent.width,
+                        height: extent.height,
+                        depth: 1,
+                    },
+                );
                 let present =
-                    offscreen::render(device, cmd, images[index as usize], **view, extent, false)
+                    offscreen::render(device, cmd, images[index as usize], **view, extent)
                         .new_layout(vk::ImageLayout::PRESENT_SRC_KHR);
                 device.cmd_pipeline_barrier2(
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&[present]),
                 );
-                device.end_command_buffer(cmd)?;
                 let wait = [vk::SemaphoreSubmitInfo::default()
-                    .semaphore(*acquired)
-                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+                    .semaphore(slot.acquired)
+                    .stage_mask(vk::PipelineStageFlags2::COPY)];
                 let signal = [vk::SemaphoreSubmitInfo::default()
                     .semaphore(**done)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-                let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
-                let submit = vk::SubmitInfo2::default()
-                    .wait_semaphore_infos(&wait)
-                    .command_buffer_infos(&commands)
-                    .signal_semaphore_infos(&signal);
-                device.queue_submit2(queue, &[submit], *fence)?;
+                slot.submit(device, queue, &wait, &signal)?;
                 self.host.window().pre_present_notify();
                 api.queue_present(
                     queue,
@@ -203,8 +206,6 @@ impl Surface {
                         .swapchains(&[*chain])
                         .image_indices(&[index]),
                 )?;
-                device.wait_for_fences(&[*fence], true, 3_000_000_000)?;
-                device.reset_fences(&[*fence])?;
             }
             drop(drain);
             println!(

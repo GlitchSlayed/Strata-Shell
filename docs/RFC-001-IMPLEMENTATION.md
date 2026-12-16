@@ -70,4 +70,8 @@ The offscreen probe now stages a padded XRGB background into transfer memory bef
 
 Run `dbus-run-session -- cargo test --release --locked --features vulkan --bin strata-shell vulkan -- --include-ignored --nocapture` with temporary XDG directories, the validation settings above and one selected ICD per run. The xdg-shell fixture commits a 96×64 ARGB buffer followed by an XRGB replacement with a different pool offset. After the second commit a worker imports both retained snapshots and compares the rendered pixels, including alpha. The packing test exercises padding, invalid stride and pool truncation. Both tests passed on RADV and llvmpipe with no reported validation errors or synchronization hazards.
 
-The diagnostic uses a dedicated staging allocation per image. Persistent upload storage and desktop integration remain open.
+### ADR 002 — Bound uploads by submission lifetime
+
+The Vulkan diagnostic rotates two persistent submission slots. Each owns a mapped staging allocation, command pool, primary command buffer, acquire semaphore and completion fence. A slot waits for its own submission before resetting its pool or exposing writable bytes again. Noncoherent memory is flushed per dedicated allocation. Binding each allocation to a single slot keeps simultaneously active writes on separate memory objects. Presentation semaphores follow swapchain image indices independently of this ring.
+
+The nested fixture fills and transfers the background through both slots and waits on image acquisition at the copy stage. On both drivers, four Mesa Wayland buffer attachments exercised two trips around the ring on a three-image swapchain. The offscreen fixture waits for each readback because all frames share one verification target. Desktop integration and sizing the ring from measured workloads remain open.

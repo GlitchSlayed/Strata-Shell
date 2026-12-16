@@ -8,6 +8,7 @@ use smithay::{
 };
 use std::{ffi::OsString, path::Path};
 
+mod frames;
 mod nested;
 mod offscreen;
 mod upload;
@@ -69,7 +70,7 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
 
 fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>) -> Result<(), Error> {
     with_device(gpu, surface, |device, family| {
-        offscreen::verify(gpu, device, family, None)?;
+        offscreen::verify(gpu, device, family, &[None])?;
         println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
         if let Some(surface) = surface {
             surface.present(gpu, device, family)?;
@@ -227,10 +228,11 @@ pub(crate) fn verify_client_uploads(
         .next()
         .ok_or("missing Vulkan device")?;
     with_device(&gpu, None, |device, family| {
-        for (tree, expected) in [(previous, [20, 40, 80, 128]), (current, [16, 32, 64, 255])] {
-            let buffer = tree.buffers().next().ok_or("missing captured attachment")?;
-            offscreen::verify(&gpu, device, family, Some((buffer, expected)))?;
-        }
-        Ok(())
+        let old = previous.buffers().next().ok_or("missing old attachment")?;
+        let new = current.buffers().next().ok_or("missing new attachment")?;
+        let first = Some((&**old, [20, 40, 80, 128]));
+        let second = Some((&**new, [16, 32, 64, 255]));
+        // Change the contents of both slots on the second trip around the ring.
+        offscreen::verify(&gpu, device, family, &[first, second, second, first])
     })
 }

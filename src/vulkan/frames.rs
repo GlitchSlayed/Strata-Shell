@@ -1,0 +1,210 @@
+//! Reusable graphics submissions. Swapchain images have independent presentation lifetimes.
+use super::{Error, PhysicalDevice, vk};
+use gpu_allocator::{
+    MemoryLocation,
+    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
+};
+use scopeguard::{ScopeGuard, guard};
+use smithay::reexports::ash::Device;
+
+pub(super) struct Frames<'a> {
+    device: &'a Device,
+    allocator: Allocator,
+    slots: Vec<Slot>,
+    next: usize,
+}
+
+pub(super) struct Slot {
+    pool: vk::CommandPool,
+    pub cmd: vk::CommandBuffer,
+    pub acquired: vk::Semaphore,
+    pub staging: vk::Buffer,
+    memory: Allocation,
+    fence: vk::Fence,
+    pending: bool,
+    capacity: usize,
+}
+
+impl<'a> Frames<'a> {
+    pub fn new(
+        gpu: &PhysicalDevice,
+        device: &'a Device,
+        family: u32,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        let allocator = Allocator::new(&AllocatorCreateDesc {
+            instance: gpu.instance().handle().clone(),
+            device: device.clone(),
+            physical_device: gpu.handle(),
+            debug_settings: Default::default(),
+            buffer_device_address: false,
+            allocation_sizes: Default::default(),
+        })?;
+        let mut frames = Self {
+            device,
+            allocator,
+            slots: Vec::with_capacity(2),
+            next: 0,
+        };
+        for _ in 0..2 {
+            frames
+                .slots
+                .push(Slot::new(device, &mut frames.allocator, family, capacity)?);
+        }
+        Ok(frames)
+    }
+
+    pub fn begin(&mut self) -> Result<&mut Slot, Error> {
+        let count = self.slots.len();
+        let slot = &mut self.slots[self.next];
+        slot.wait(self.device)?;
+        // Only this worker records into this pool, after all its commands have retired.
+        unsafe {
+            self.device
+                .reset_command_pool(slot.pool, vk::CommandPoolResetFlags::empty())?;
+            self.device.begin_command_buffer(
+                slot.cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
+        self.next = (self.next + 1) % count;
+        Ok(slot)
+    }
+}
+
+impl Drop for Frames<'_> {
+    fn drop(&mut self) {
+        for mut slot in self.slots.drain(..) {
+            unsafe {
+                if slot.wait(self.device).is_err() {
+                    let _ = self.device.device_wait_idle();
+                }
+                self.device.destroy_command_pool(slot.pool, None);
+                self.device.destroy_semaphore(slot.acquired, None);
+                self.device.destroy_fence(slot.fence, None);
+                self.device.destroy_buffer(slot.staging, None);
+            }
+            if let Err(error) = self.allocator.free(slot.memory) {
+                eprintln!("Vulkan staging cleanup failed: {error}");
+            }
+        }
+    }
+}
+
+impl Slot {
+    fn new(
+        device: &Device,
+        allocator: &mut Allocator,
+        family: u32,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        // Guards unwind partially constructed slots before the allocator or device is released.
+        unsafe {
+            let pool = guard(
+                device.create_command_pool(
+                    &vk::CommandPoolCreateInfo::default().queue_family_index(family),
+                    None,
+                )?,
+                |pool| device.destroy_command_pool(pool, None),
+            );
+            let cmd = device.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(*pool)
+                    .command_buffer_count(1),
+            )?[0];
+            let acquired = guard(
+                device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
+                |sem| device.destroy_semaphore(sem, None),
+            );
+            let fence = guard(
+                device.create_fence(&vk::FenceCreateInfo::default(), None)?,
+                |fence| device.destroy_fence(fence, None),
+            );
+            let staging = guard(
+                device.create_buffer(
+                    &vk::BufferCreateInfo::default()
+                        .size(capacity as u64)
+                        .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+                    None,
+                )?,
+                |buffer| device.destroy_buffer(buffer, None),
+            );
+            let memory = allocator.allocate(&AllocationCreateDesc {
+                name: "frame upload",
+                requirements: device.get_buffer_memory_requirements(*staging),
+                location: MemoryLocation::CpuToGpu,
+                linear: true,
+                allocation_scheme: AllocationScheme::DedicatedBuffer(*staging),
+            })?;
+            if let Err(error) =
+                device.bind_buffer_memory(*staging, memory.memory(), memory.offset())
+            {
+                drop(staging);
+                allocator.free(memory)?;
+                return Err(error.into());
+            }
+            Ok(Self {
+                pool: ScopeGuard::into_inner(pool),
+                cmd,
+                acquired: ScopeGuard::into_inner(acquired),
+                fence: ScopeGuard::into_inner(fence),
+                staging: ScopeGuard::into_inner(staging),
+                memory,
+                pending: false,
+                capacity,
+            })
+        }
+    }
+
+    pub fn mapped(&mut self) -> Result<&mut [u8], Error> {
+        if self.pending {
+            return Err("upload still in flight".into());
+        }
+        let bytes = self
+            .memory
+            .mapped_slice_mut()
+            .ok_or("upload memory is unmapped")?;
+        Ok(&mut bytes[..self.capacity])
+    }
+
+    pub fn submit(
+        &mut self,
+        device: &Device,
+        queue: vk::Queue,
+        wait: &[vk::SemaphoreSubmitInfo<'_>],
+        signal: &[vk::SemaphoreSubmitInfo<'_>],
+    ) -> Result<(), Error> {
+        let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(self.cmd)];
+        let submit = vk::SubmitInfo2::default()
+            .command_buffer_infos(&commands)
+            .wait_semaphore_infos(wait)
+            .signal_semaphore_infos(signal);
+        unsafe {
+            device.end_command_buffer(self.cmd)?;
+            if !self
+                .memory
+                .memory_properties()
+                .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+            {
+                device.flush_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
+                    .memory(self.memory.memory())
+                    .size(vk::WHOLE_SIZE)])?;
+            }
+            device.queue_submit2(queue, &[submit], self.fence)?;
+        }
+        self.pending = true;
+        Ok(())
+    }
+
+    pub fn wait(&mut self, device: &Device) -> Result<(), Error> {
+        if self.pending {
+            unsafe {
+                device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+                device.reset_fences(&[self.fence])?;
+            }
+            self.pending = false;
+        }
+        Ok(())
+    }
+}
