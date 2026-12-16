@@ -11,6 +11,8 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 use std::time::Instant;
+mod workspace;
+use workspace::Slide;
 type Rect = Rectangle<i32, Physical>;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -208,7 +210,7 @@ enum Motion {
     Popup(Rect, bool),
     SwitcherFade(Rect, Option<Rect>),
     Overview(bool),
-    Workspace(bool),
+    Workspace(Slide),
     Grid(bool),
     Blend,
 }
@@ -224,7 +226,7 @@ impl Motion {
         if let (Some(from), Some(to)) = (a.picker_workspace, b.picker_workspace)
             && from != to
         {
-            return Some(Self::Workspace(to > from));
+            return Some(Self::Workspace(Slide::new(from, to)));
         }
         if a.folder_motion_allowed && b.folder_motion_allowed {
             match (a.folder, b.folder) {
@@ -252,6 +254,7 @@ impl Motion {
     fn progress(self, seconds: f32, speed: f32) -> f32 {
         let (duration, exponent) = match self {
             Self::Folder(_) => return (seconds * speed / 0.200).clamp(0., 1.),
+            Self::Workspace(slide) => return slide.progress(f64::from(seconds) * f64::from(speed)),
             Self::SwitcherFade(..) => (0.100, 2),
             Self::Popup(..) => (0.150, 2),
             _ => (0.250, 3),
@@ -420,7 +423,13 @@ impl Stage {
             self.motion = None;
             self.old = None;
         }
+        // Old and new page textures must share the same physical card bounds.
+        let card_changed = previous.is_some_and(|v| {
+            v.scale != next.scale || v.workspace_radius != next.workspace_radius
+        });
         if !enabled
+            || (card_changed && (matches!(self.motion, Some((Motion::Workspace(_), _)))
+                || matches!(change, Some(Motion::Workspace(_)))))
             || (change.is_none()
                 && !next.folder_motion_allowed
                 && matches!(self.motion, Some((Motion::Folder(_), _))))
@@ -431,7 +440,21 @@ impl Stage {
             self.motion = None;
             self.old = None;
         } else if let Some(mut motion) = change {
-            if let Motion::Folder(next) = &mut motion
+            let mut reverse_page = false;
+            if let Motion::Workspace(slide) = &mut motion
+                && let Some((running, started)) = self.motion
+            {
+                let previous_slide = match running {
+                    Motion::Workspace(last) => {
+                        Some((last, started.elapsed().as_secs_f64() * f64::from(speed)))
+                    }
+                    _ => None,
+                };
+                reverse_page = slide.interrupt(previous_slide);
+            }
+            if reverse_page {
+                std::mem::swap(&mut self.current, &mut self.old);
+            } else if let Motion::Folder(next) = &mut motion
                 && let Some((previous @ Motion::Folder(last), started)) = self.motion
                 && last.bounds == next.bounds
                 && last.open != next.open
@@ -668,7 +691,7 @@ impl Stage {
                             Some((dst, radius)),
                         )?;
                     }
-                    Motion::Workspace(forward) => {
+                    Motion::Workspace(slide) => {
                         let logical = (
                             (size.w as f64 / scale).round() as i32,
                             (size.h as f64 / scale).round() as i32,
@@ -678,7 +701,7 @@ impl Stage {
                             scale,
                         );
                         let viewport = Rect::new((x, y).into(), (w, h).into());
-                        let direction = if forward != crate::typography::right_to_left() {
+                        let direction = if slide.forward() != crate::typography::right_to_left() {
                             1
                         } else {
                             -1
