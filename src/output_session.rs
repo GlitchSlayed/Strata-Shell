@@ -610,12 +610,12 @@ pub fn init_output(
                         }
                     }
                     WinitEvent::Focus(false) => {
+                        state.release_nested_keyboard();
                         state.shell.island.cancel_drag();
                         state.close_window_menu();
                         state.last_client_key = None;
                         state.finish_switch(false);
                         state.adjust_window(smithay::input::keyboard::keysyms::KEY_Escape, false);
-                        state.shell.super_tap = false;
                         state.cancel_client_touches();
                         state.touch_target = None;
                         state.keyboard_edge = None;

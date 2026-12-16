@@ -5,7 +5,7 @@ use smithay::{
         InputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::{
-        keyboard::FilterResult,
+        keyboard::{FilterResult, KeyboardSource},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -15,6 +15,16 @@ use smithay::{
 use crate::state::Smallvil;
 
 impl Smallvil {
+    pub(crate) fn release_nested_keyboard(&mut self) {
+        // The Wayland host stops sending key events when the nested window loses focus.
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keyboard.release_source(self, KeyboardSource::MAIN);
+        let still_pressed = keyboard.pressed_keys();
+        self.intercepted_keys.retain(|key| still_pressed.contains(key));
+        self.shell.super_tap = false;
+        self.shell.last_super_tap = None;
+    }
+
     pub(crate) fn cancel_client_touches(&mut self) {
         self.last_client_touch = None;
         self.client_touches.clear();
@@ -794,7 +804,7 @@ impl Smallvil {
         );
         pointer.frame(self);
     }
-    fn pointer_button(
+    pub(crate) fn pointer_button(
         &mut self,
         button: u32,
         button_state: ButtonState,
@@ -1373,10 +1383,17 @@ impl Smallvil {
         }
 
         if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-            if let Some((window, _loc)) = self
-                .window_under(pointer.current_location())
-                .map(|(w, l)| (w.clone(), l))
-            {
+            let pos = pointer.current_location();
+            let client = self.window_under(pos);
+            let mods = keyboard.modifier_state();
+            let target = if button == 0x110 && !(mods.logo || mods.ctrl || mods.alt || mods.shift) {
+                self.border_resize_target(pos, client)
+            } else {
+                None
+            };
+            let target = target.map(|(window, edge)| (window, Some(edge)))
+                .or_else(|| client.map(|(window, _)| (window.clone(), None)));
+            if let Some((window, border)) = target {
                 let modal=self.modal_target(&window).clone();
                 if modal!=window{
                     self.space.raise_element(&window,false);
@@ -1393,7 +1410,7 @@ impl Smallvil {
                 self.space.elements().for_each(|window| {
                     window.toplevel().unwrap().send_pending_configure();
                 });
-                if self.wm_pointer_action(&window, button, time, serial) {
+                if self.wm_pointer_action(&window, button, time, serial, border) {
                     return;
                 }
             } else {

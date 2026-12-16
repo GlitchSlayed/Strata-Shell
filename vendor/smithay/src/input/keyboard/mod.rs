@@ -1153,18 +1153,35 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// This is a teardown-only path: the releases are forwarded directly and do not run
     /// the compositor's input filter, so a departing source can't trigger a key binding
     pub fn release_source(&self, data: &mut D, source: KeyboardSource) {
-        let (transitioned, mods) = {
+        let (released, modifiers_changed, led_state) = {
             let mut guard = self.arc.internal.lock().unwrap();
-            let transitioned = guard.release_source_keys(source);
-            (transitioned, guard.mods_state)
+            let (previous_modifiers, previous_leds) = (guard.mods_state, guard.led_state);
+            let mut released = guard.release_source_keys(source);
+            released.retain(|key| guard.forwarded_pressed_keys.contains(key));
+            (
+                released,
+                previous_modifiers != guard.mods_state,
+                (previous_leds != guard.led_state).then_some(guard.led_state),
+            )
         };
-        let _ = mods;
+        if let Some(led_state) = led_state {
+            let seat = self.get_seat(data);
+            data.led_state_changed(&seat, led_state);
+        }
+        if released.is_empty() && modifiers_changed {
+            self.advertise_modifier_state(data);
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let time = InputTime::now();
-        for keycode in transitioned {
-            // modifiers may have changed as a modifier key was released; let input_forward
-            // re-derive and send the current state.
-            self.input_forward(data, keycode, KeyState::Released, serial, time, true);
+        for (index, keycode) in released.into_iter().enumerate() {
+            self.input_forward(
+                data,
+                keycode,
+                KeyState::Released,
+                serial,
+                time,
+                index == 0 && modifiers_changed,
+            );
         }
     }
 

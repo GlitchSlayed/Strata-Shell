@@ -17,8 +17,8 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::xdg::shell::client::{
@@ -53,7 +53,11 @@ struct Client {
     bounds: (i32, i32),
     fullscreen: bool,
     maximized: bool,
+    resizing: bool,
     pointer: Option<(f64, f64)>,
+    pointer_presses: Vec<u32>,
+    pointer_releases: usize,
+    keys: Vec<wayland_client::WEnum<wl_keyboard::KeyState>>,
     touch_down: Option<(f64, f64)>,
     touch_motion: Option<(f64, f64)>,
     popup: Option<(i32, i32, i32, i32)>,
@@ -88,6 +92,20 @@ impl Dispatch<wl_callback::WlCallback, u32> for Client {
     }
 }
 delegate_noop!(Client: ignore wl_seat::WlSeat);
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
+    fn event(
+        this: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key { state, .. } = event {
+            this.keys.push(state);
+        }
+    }
+}
 impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     fn event(
         s: &mut Self,
@@ -109,6 +127,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 ..
             } => s.pointer = Some((surface_x, surface_y)),
             wl_pointer::Event::Leave { .. } => s.pointer = None,
+            wl_pointer::Event::Button { serial, state, .. } => {
+                match state {
+                    wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed) => {
+                        s.pointer_presses.push(serial);
+                    }
+                    wayland_client::WEnum::Value(wl_pointer::ButtonState::Released) => {
+                        s.pointer_releases += 1;
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -187,6 +216,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
                 this.size = (width, height);
                 this.fullscreen = has(xdg_toplevel::State::Fullscreen);
                 this.maximized = has(xdg_toplevel::State::Maximized);
+                this.resizing = has(xdg_toplevel::State::Resizing);
             }
             xdg_toplevel::Event::ConfigureBounds { width, height } => this.bounds = (width, height),
             _ => {}
@@ -228,6 +258,7 @@ enum Request {
     MapLeftPopup,
     MapSubsurface,
     Geometry(i32, i32, i32, i32),
+    ClientResize,
     Stop,
 }
 
@@ -246,6 +277,7 @@ fn client(socket: UnixStream, commands: mpsc::Receiver<Request>, samples: mpsc::
     });
     assert_eq!(outputs.len(), 2);
     let seat: wl_seat::WlSeat = globals.bind(&q, 1..=7, ()).unwrap();
+    let _keyboard = seat.get_keyboard(&q, ());
     let _pointer = seat.get_pointer(&q, ());
     let _touch = seat.get_touch(&q, ());
     let mut state = Client::default();
@@ -275,6 +307,9 @@ fn client(socket: UnixStream, commands: mpsc::Receiver<Request>, samples: mpsc::
         match req {
             Request::Sync => {}
             Request::Geometry(x, y, w, h) => xdg.set_window_geometry(x, y, w, h),
+            Request::ClientResize => {
+                top.resize(&seat, *state.pointer_presses.last().unwrap(), xdg_toplevel::ResizeEdge::Right);
+            }
             Request::WatchOutputs => {
                 let manager: ScaleManager = globals.bind(&q, 1..=1, ()).unwrap();
                 state.monitors.root = surface.id().protocol_id();
@@ -451,6 +486,110 @@ fn with_desktop(test: impl FnOnce(&mut Smallvil, [Output; 2], &mut Sample<'_>)) 
     test(&mut state, [primary, secondary], &mut sample);
     tx.send(Request::Stop).unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated desktop test session"]
+fn nested_focus_loss_releases_super_and_client_clicks_still_work() {
+    use smithay::{
+        backend::input::{ButtonState, InputEvent, InputTime, KeyState},
+        input::keyboard::{FilterResult, keysyms},
+        utils::SERIAL_COUNTER,
+    };
+
+    with_desktop(|state, [primary, _], sample| {
+        sample(state, None);
+        let window = state.space.elements().next().unwrap().clone();
+        state.set_window_position(&window, (200, 200).into());
+        let keyboard = state.seat.get_keyboard().unwrap();
+        let key = keyboard.keycode_for_keysym(keysyms::KEY_Super_L.into()).unwrap();
+        let ctrl = keyboard.keycode_for_keysym(keysyms::KEY_Control_L.into()).unwrap();
+        let time = InputTime::now();
+        let surface = window.toplevel().unwrap().wl_surface().clone();
+        keyboard.set_focus(state, Some(surface), SERIAL_COUNTER.next_serial());
+        keyboard.input::<(), _>(state, ctrl, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, |_, _, _| {
+            FilterResult::Forward
+        });
+        keyboard.input(state, key, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, |_, _, _| {
+            FilterResult::Intercept(())
+        });
+        state.intercepted_keys.insert(key);
+        state.shell.super_tap = true;
+        assert!(keyboard.modifier_state().logo);
+
+        state.release_nested_keyboard();
+        assert!(!keyboard.modifier_state().logo);
+        assert!(keyboard.pressed_keys().is_empty());
+        assert!(state.intercepted_keys.is_empty());
+        assert!(!state.shell.super_tap);
+        assert!(!state.shell.overview);
+
+        state.process_input_event::<input::Backend>(&primary, InputEvent::PointerMotionAbsolute {
+            event: input::Position(250. / 800., 250. / 600.),
+        });
+        state.pointer_button(0x110, ButtonState::Pressed, time);
+        state.process_input_event::<input::Backend>(&primary, InputEvent::PointerMotionAbsolute {
+            event: input::Position(270. / 800., 270. / 600.),
+        });
+        state.pointer_button(0x110, ButtonState::Released, time);
+        let s = sample(state, Some(Request::Sync));
+        assert_eq!(s.keys, [
+            wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
+            wayland_client::WEnum::Value(wl_keyboard::KeyState::Released),
+        ]);
+        assert_eq!(s.pointer_presses.len(), 1);
+        assert_eq!(s.pointer_releases, 1);
+        assert_eq!(s.pointer, Some((70., 70.)));
+        assert_eq!(state.space.element_location(&window), Some((200, 200).into()));
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated desktop test session"]
+fn unmodified_border_grabs_resize_and_preserve_client_requested_resize() {
+    use smithay::backend::input::{ButtonState, InputEvent, InputTime};
+
+    with_desktop(|state, [primary, _], sample| {
+        sample(state, None);
+        let window = state.space.elements().next().unwrap().clone();
+        state.set_window_position(&window, (200, 200).into());
+        let motion = |state: &mut Smallvil, x, y| {
+            state.process_input_event::<input::Backend>(&primary, InputEvent::PointerMotionAbsolute {
+                event: input::Position(x / 800., y / 600.),
+            });
+        };
+        let time = InputTime::now();
+        // Pull the exterior bottom-right corner, then exercise an edge on the window itself.
+        for (start, end, expected) in [
+            ((361., 301.), (381., 331.), (180, 130)),
+            ((200., 250.), (180., 250.), (180, 100)),
+        ] {
+            motion(state, start.0, start.1);
+            state.pointer_button(0x110, ButtonState::Pressed, time);
+            assert_eq!(state.wm_drag_button, Some(0x110));
+            motion(state, end.0, end.1);
+            let s = sample(state, Some(Request::Sync));
+            assert!(s.resizing);
+            assert_eq!(s.size, expected);
+            assert!(s.pointer_presses.is_empty());
+            state.pointer_button(0x110, ButtonState::Released, time);
+            assert!(!sample(state, Some(Request::Sync)).resizing);
+            assert!(!state.seat.get_pointer().unwrap().is_grabbed());
+            state.set_window_position(&window, (200, 200).into());
+        }
+
+        // A client-side handle lies outside the xdg geometry but inside the buffer.
+        sample(state, Some(Request::Geometry(8, 0, 144, 100)));
+        state.set_window_position(&window, (200, 200).into());
+        motion(state, 347., 250.);
+        state.pointer_button(0x110, ButtonState::Pressed, time);
+        assert_eq!(sample(state, Some(Request::Sync)).pointer_presses.len(), 1);
+        assert!(sample(state, Some(Request::ClientResize)).resizing);
+        motion(state, 367., 250.);
+        assert_eq!(sample(state, Some(Request::Sync)).size, (164, 100));
+        state.pointer_button(0x110, ButtonState::Released, time);
+        assert!(!sample(state, Some(Request::Sync)).resizing);
+    });
 }
 
 #[test]
