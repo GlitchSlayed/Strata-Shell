@@ -85,8 +85,11 @@ impl Host {
         Ok(match self {
             Self::Nested(host) => {
                 #[cfg(feature = "vulkan")]
-                if std::env::args_os().any(|arg| arg == "--vulkan-present") {
-                    return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(host)?)));
+                {
+                    let sampled = std::env::args_os().any(|arg| arg == "--vulkan-sampled-present");
+                    if sampled || std::env::args_os().any(|arg| arg == "--vulkan-present") {
+                        return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(host, sampled)?)));
+                    }
                 }
                 let create = |version| {
                     host.graphics_with_renderer::<GlesRenderer>(GlAttributes {

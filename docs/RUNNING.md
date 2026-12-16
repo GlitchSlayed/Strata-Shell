@@ -164,7 +164,14 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/check-vulkan-nested.sh
 ```
 
-`--bridge` additionally checks GLES-to-Vulkan partial repairs and swapchain replacement on a compatible render node. The software-only Vulkan check skips the bridge and does not establish DMA-BUF support.
+With `--bridge`, the script checks both blit and sampled presentation, including partial repairs, translucent pixels and swapchain replacement. To run SHM and DRM timeline clients against the default backend and a second Strata desktop using sampled presentation:
+
+```sh
+cargo build --locked --example client-buffer-sync
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --bridge --render-node /dev/dri/renderD128
+```
+
+These tests require a compatible render node. The software-only Vulkan check skips the bridge and does not establish DMA-BUF support.
 
 ## Provenance
 
@@ -172,4 +179,4 @@ Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vend
 
 ### Experimental nested Vulkan presentation
 
-In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This mode uses GLES for composition and Vulkan for presenting the result. It requires a shared render node, a renderable linear ARGB8888 GBM buffer, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Unsupported configurations report an error. Omit the flag to use the default GLES path. Native KMS does not support this flag.
+In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This uses a Vulkan blit. Replace `--vulkan-present` with `--vulkan-sampled-present` to draw the same shared image directly into a swapchain color attachment using a textured quad. Both use GLES for composition and Vulkan for presentation. It requires a shared render node, a renderable linear ARGB8888 GBM buffer, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Unsupported configurations report an error. Omit the flag to use the default GLES path. Neither option supports native KMS.

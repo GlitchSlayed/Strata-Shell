@@ -32,7 +32,9 @@ for tool in weston dbus-run-session timeout; do
 done
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/strata-test-system-bus
-export GSETTINGS_BACKEND=memory
+# Keep GLib's optional desktop services from mounting a GVfs directory in the
+# throwaway runtime tree and racing teardown of the private bus.
+export GSETTINGS_BACKEND=memory GIO_USE_VFS=local
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
@@ -50,8 +52,9 @@ node=$4
 tmp=$XDG_RUNTIME_DIR
 strata=
 weston=
+sampled=
 cleanup() {
-    for pid in ${strata:-} ${weston:-}; do
+    for pid in ${sampled:-} ${strata:-} ${weston:-}; do
         kill "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
     done
@@ -98,9 +101,30 @@ wait_for_socket "$strata" "$tmp/host.log"
 check --nested --composition
 if [[ $bridge == yes ]]; then
     check --bridge
+    check --sampled-bridge
 fi
 if [[ -n $client ]]; then
     timeout 20s "$client" --shm
     timeout 20s "$client" --render-node "$node"
+    if [[ $bridge == yes ]]; then
+        # A live Strata child now presents its desktop through sampled quads to
+        # the outer Strata host. Exercise real clients on that child's socket.
+        VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 \
+            VK_LOADER_DEBUG=layer "$bin" --shared-session-bus --vulkan-sampled-present \
+            --quick-settings >"$tmp/sampled.log" 2>&1 &
+        sampled=$!
+        wait_for_socket "$sampled" "$tmp/sampled.log"
+        timeout 20s "$client" --shm
+        timeout 20s "$client" --render-node "$node"
+        if ! kill -0 "$sampled" 2>/dev/null ||
+            ! grep -q 'Inserted device layer "VK_LAYER_KHRONOS_validation"' "$tmp/sampled.log" ||
+            ! grep -q 'GLES composition via sampled quads' "$tmp/sampled.log" ||
+            grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|panicked' "$tmp/sampled.log"; then
+            cat "$tmp/sampled.log" >&2
+            echo 'Live sampled presentation failed or validation was not inserted.' >&2
+            exit 1
+        fi
+        echo 'Verified SHM and timeline clients on live sampled presentation.'
+    fi
 fi
 SESSION

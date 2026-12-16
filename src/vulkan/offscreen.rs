@@ -73,7 +73,7 @@ impl Scene {
     fn with_source(device: &Device, format: vk::Format, source: Source) -> Result<Self, Error> {
         Ok(Self {
             solids: Pipeline::solid(device, format)?,
-            textures: Pipeline::sampled(device, format, source.layout)?,
+            textures: Pipeline::sampled(device, format, source.layout, super::quad::Blend::Over)?,
             source,
         })
     }

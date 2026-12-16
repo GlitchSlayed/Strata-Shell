@@ -75,6 +75,12 @@ impl Sample {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Blend {
+    Over,
+    Replace,
+}
+
 impl Pipeline {
     pub fn solid(device: &Device, format: vk::Format) -> Result<Self, Error> {
         Self::new(
@@ -83,6 +89,7 @@ impl Pipeline {
             include_bytes!(concat!(env!("OUT_DIR"), "/solid.spv")),
             &[],
             [0, 1],
+            Blend::Over,
         )
     }
 
@@ -90,6 +97,7 @@ impl Pipeline {
         device: &Device,
         format: vk::Format,
         layout: vk::DescriptorSetLayout,
+        blend: Blend,
     ) -> Result<Self, Error> {
         Self::new(
             device,
@@ -97,6 +105,7 @@ impl Pipeline {
             include_bytes!(concat!(env!("OUT_DIR"), "/texture.spv")),
             &[layout],
             [0, 1, 2],
+            blend,
         )
     }
 
@@ -106,6 +115,7 @@ impl Pipeline {
         bytes: &[u8],
         sets: &[vk::DescriptorSetLayout],
         locations: [u32; N],
+        blend: Blend,
     ) -> Result<Self, Error> {
         let code = read_spv(&mut std::io::Cursor::new(bytes))?;
         unsafe {
@@ -153,7 +163,7 @@ impl Pipeline {
             let samples = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let attachments = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(true)
+                .blend_enable(blend == Blend::Over)
                 .src_color_blend_factor(vk::BlendFactor::ONE)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)

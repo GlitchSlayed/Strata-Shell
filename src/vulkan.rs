@@ -18,6 +18,7 @@ pub(crate) use live::Presentation;
 mod nested;
 mod offscreen;
 mod quad;
+mod sampled_present;
 mod texture;
 mod upload;
 
@@ -46,11 +47,11 @@ enum Probe {
 
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let mut args = args.by_ref().peekable();
-    if args.next_if(|arg| arg == "--bridge").is_some() {
+    if let Some(mode) = args.next_if(|arg| arg == "--bridge" || arg == "--sampled-bridge") {
         if args.next().is_some() {
-            return Err("--bridge takes no additional arguments".into());
+            return Err("bridge checks take no additional arguments".into());
         }
-        return live::verify();
+        return live::verify(mode == "--sampled-bridge");
     }
     let nested = args.next_if(|arg| arg == "--nested").is_some();
     let probe = if args.next_if(|arg| arg == "--composition").is_some() {

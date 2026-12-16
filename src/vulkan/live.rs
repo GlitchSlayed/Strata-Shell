@@ -37,12 +37,18 @@ pub(crate) struct Presentation {
     output: Option<Output>,
     expected: Option<Vec<u8>>,
     partial_checks: usize,
+    sampled: bool,
     pub renderer: GlesRenderer,
     gbm: GbmDevice<File>,
     family: u32,
     device: LogicalDevice,
     surface: nested::Surface,
     gpu: PhysicalDevice,
+}
+
+enum Transfer {
+    Blit(Imported),
+    Sampled(Box<super::sampled_present::Sampled>),
 }
 
 struct Output {
@@ -53,7 +59,8 @@ struct Output {
     presented: Vec<vk::Semaphore>,
     producer: vk::Semaphore,
     frames: Frames,
-    source: Imported,
+    source: Transfer,
+    views: Vec<vk::ImageView>,
     stage: Dmabuf,
     size: Size<i32, Physical>,
     recreate: bool,
@@ -69,6 +76,9 @@ impl Drop for Output {
             for sem in self.presented.drain(..) {
                 self.device.destroy_semaphore(sem, None);
             }
+            for view in self.views.drain(..) {
+                self.device.destroy_image_view(view, None);
+            }
             self.device.destroy_semaphore(self.producer, None);
             self.api.destroy_swapchain(self.chain, None);
         }
@@ -76,16 +86,17 @@ impl Drop for Output {
 }
 
 impl Presentation {
-    pub fn new(host: WinitHost) -> Result<Self, Error> {
+    pub fn new(host: WinitHost, sampled: bool) -> Result<Self, Error> {
         let instance = nested::instance()?;
         let surface = nested::Surface::from_host(&instance, host)?;
-        Self::create(&instance, surface, false)
+        Self::create(&instance, surface, false, sampled)
     }
 
     fn create(
         instance: &super::Instance,
         surface: nested::Surface,
         verify: bool,
+        sampled: bool,
     ) -> Result<Self, Error> {
         let mut failures = Vec::new();
         for gpu in PhysicalDevice::enumerate(instance)? {
@@ -108,13 +119,15 @@ impl Presentation {
             match prepare() {
                 Ok((renderer, device, family, gbm)) => {
                     eprintln!(
-                        "Nested Vulkan presentation on {} with GLES composition",
-                        gpu.name()
+                        "Nested Vulkan presentation on {} with GLES composition via {}",
+                        gpu.name(),
+                        if sampled { "sampled quads" } else { "blit" }
                     );
                     let mut result = Self {
                         output: None,
                         expected: verify.then(Vec::new),
                         partial_checks: 0,
+                        sampled,
                         renderer,
                         device,
                         family,
@@ -139,31 +152,41 @@ impl Presentation {
         let device = &self.device.0;
         let width = u32::try_from(size.w)?;
         let height = u32::try_from(size.h)?;
+        let mut usage = if self.sampled {
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+        } else {
+            vk::ImageUsageFlags::TRANSFER_DST
+        };
+        if self.expected.is_some() {
+            usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
         // Partial repair requires preservation of pixels even when a host occludes the window.
         let info = self
             .surface
-            .swapchain_info(&self.gpu, width, height, self.expected.is_some())?
+            .swapchain_info(&self.gpu, width, height, usage)?
             .clipped(false);
-        let properties = unsafe {
-            self.gpu
-                .instance()
-                .handle()
-                .get_physical_device_format_properties(self.gpu.handle(), info.image_format)
-        };
-        if !properties
-            .optimal_tiling_features
-            .contains(vk::FormatFeatureFlags::BLIT_DST)
-            || !self
-                .gpu
-                .get_format_modifier_properties(info.image_format)?
-                .iter()
-                .any(|m| {
-                    m.drm_format_modifier == u64::from(Modifier::Linear)
-                        && m.drm_format_modifier_tiling_features
-                            .contains(vk::FormatFeatureFlags::BLIT_SRC)
-                })
-        {
-            return Err("Vulkan presentation requires linear BGRA8 blit source and optimal blit destination".into());
+        if !self.sampled {
+            let properties = unsafe {
+                self.gpu
+                    .instance()
+                    .handle()
+                    .get_physical_device_format_properties(self.gpu.handle(), info.image_format)
+            };
+            if !properties
+                .optimal_tiling_features
+                .contains(vk::FormatFeatureFlags::BLIT_DST)
+                || !self
+                    .gpu
+                    .get_format_modifier_properties(info.image_format)?
+                    .iter()
+                    .any(|m| {
+                        m.drm_format_modifier == u64::from(Modifier::Linear)
+                            && m.drm_format_modifier_tiling_features
+                                .contains(vk::FormatFeatureFlags::BLIT_SRC)
+                    })
+            {
+                return Err("Vulkan presentation requires linear BGRA8 blit source and optimal blit destination".into());
+            }
         }
         if info.image_extent.width != width || info.image_extent.height != height {
             return Err("unsupported nested extent".into());
@@ -176,12 +199,23 @@ impl Presentation {
         )?;
         let mut stage = GbmBuffer::from_bo(bo, false).export()?;
         drop(self.renderer.bind(&mut stage)?);
-        let source = Imported::new(
-            &self.gpu,
-            device,
-            stage.clone(),
-            vk::ImageUsageFlags::TRANSFER_SRC,
-        )?;
+        let source = if self.sampled {
+            Transfer::Sampled(Box::new(super::sampled_present::Sampled::new(
+                &self.gpu,
+                device,
+                self.family,
+                stage.clone(),
+                info.image_format,
+                info.image_extent,
+            )?))
+        } else {
+            Transfer::Blit(Imported::new(
+                &self.gpu,
+                device,
+                stage.clone(),
+                vk::ImageUsageFlags::TRANSFER_SRC,
+            )?)
+        };
         let api = khr::swapchain::Device::new(self.gpu.instance().handle(), device);
         let capacity = if let Some(expected) = &mut self.expected {
             let bytes = (width as usize)
@@ -191,7 +225,14 @@ impl Presentation {
             expected.resize(bytes, 0);
             bytes
         } else {
-            4
+            0
+        };
+        let capacity = if self.sampled {
+            capacity
+                .checked_add(super::quad::TEXTURE_STRIDE)
+                .ok_or("sample instance overflow")?
+        } else {
+            capacity.max(4)
         };
         let frames = if self.expected.is_some() {
             Frames::for_readback(&self.gpu, device, self.family, capacity)?
@@ -209,6 +250,7 @@ impl Presentation {
             size,
             frames,
             images: vec![],
+            views: vec![],
             presented: vec![],
             producer: vk::Semaphore::null(),
             recreate: false,
@@ -221,7 +263,19 @@ impl Presentation {
             output.images = output.api.get_swapchain_images(output.chain)?;
             let semaphore = || device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
             output.producer = semaphore()?;
-            for _ in &output.images {
+            for &image in &output.images {
+                if self.sampled {
+                    output.views.push(
+                        device.create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(image)
+                                .format(info.image_format)
+                                .view_type(vk::ImageViewType::TYPE_2D)
+                                .subresource_range(super::sampled_present::COLOR),
+                            None,
+                        )?,
+                    );
+                }
                 output.presented.push(semaphore()?);
                 output.ages.push(None);
             }
@@ -320,62 +374,76 @@ impl Presentation {
                 .repair(&changed, age, Region::from_size(output.size));
             let image = output.images[index as usize];
             let done = output.presented[index as usize];
-            let [acquire, release] = output
-                .source
-                .ownership(self.family, super::dmabuf::ImageUse::BlitSource);
-            let dest = vk::ImageMemoryBarrier2::default()
-                .image(image)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .subresource_range(acquire.subresource_range);
-            let begin = dest
-                .old_layout(if age.is_some() {
-                    vk::ImageLayout::PRESENT_SRC_KHR
-                } else {
-                    vk::ImageLayout::UNDEFINED
-                })
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .dst_stage_mask(vk::PipelineStageFlags2::BLIT)
-                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
-            device.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[acquire, begin]),
-            );
             let layer = vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1);
-            let offset = |x, y, z| vk::Offset3D { x, y, z };
             let h = output.size.h;
-            // GLES stores the bottom row first. Damage is already in top-left physical coordinates.
-            let regions: Vec<_> = repair
-                .as_slice()
-                .iter()
-                .map(|r| {
-                    let (x, y) = (r.loc.x, r.loc.y);
-                    let (right, bottom) = (x + r.size.w, y + r.size.h);
-                    vk::ImageBlit::default()
-                        .src_subresource(layer)
-                        .dst_subresource(layer)
-                        .src_offsets([offset(x, h - y, 0), offset(right, h - bottom, 1)])
-                        .dst_offsets([offset(x, y, 0), offset(right, bottom, 1)])
-                })
-                .collect();
-            if !regions.is_empty() {
-                device.cmd_blit_image(
-                    cmd,
-                    output.source.image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            let mut end = match &output.source {
+                Transfer::Sampled(source) => source.record(
+                    device,
+                    slot,
                     image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &regions,
-                    vk::Filter::NEAREST,
-                );
-            }
-            let mut end = dest
-                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
-                .src_stage_mask(vk::PipelineStageFlags2::BLIT)
-                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+                    output.views[index as usize],
+                    age.is_some(),
+                    repair.as_slice(),
+                )?,
+                Transfer::Blit(source) => {
+                    let [acquire, release] =
+                        source.ownership(self.family, super::dmabuf::ImageUse::BlitSource);
+                    let dest = vk::ImageMemoryBarrier2::default()
+                        .image(image)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .subresource_range(acquire.subresource_range);
+                    let begin = dest
+                        .old_layout(if age.is_some() {
+                            vk::ImageLayout::PRESENT_SRC_KHR
+                        } else {
+                            vk::ImageLayout::UNDEFINED
+                        })
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .dst_stage_mask(vk::PipelineStageFlags2::BLIT)
+                        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+                    device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&[acquire, begin]),
+                    );
+                    let offset = |x, y, z| vk::Offset3D { x, y, z };
+                    // GLES stores the bottom row first. Damage is already in top-left physical coordinates.
+                    let regions: Vec<_> = repair
+                        .as_slice()
+                        .iter()
+                        .map(|r| {
+                            let (x, y) = (r.loc.x, r.loc.y);
+                            let (right, bottom) = (x + r.size.w, y + r.size.h);
+                            vk::ImageBlit::default()
+                                .src_subresource(layer)
+                                .dst_subresource(layer)
+                                .src_offsets([offset(x, h - y, 0), offset(right, h - bottom, 1)])
+                                .dst_offsets([offset(x, y, 0), offset(right, bottom, 1)])
+                        })
+                        .collect();
+                    if !regions.is_empty() {
+                        device.cmd_blit_image(
+                            cmd,
+                            source.image,
+                            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                            image,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &regions,
+                            vk::Filter::NEAREST,
+                        );
+                    }
+                    device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&[release]),
+                    );
+                    dest.old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                        .src_stage_mask(vk::PipelineStageFlags2::BLIT)
+                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                }
+            };
             if self.expected.is_some() {
                 let read = end
                     .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
@@ -418,7 +486,7 @@ impl Presentation {
             }
             device.cmd_pipeline_barrier2(
                 cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[release, end]),
+                &vk::DependencyInfo::default().image_memory_barriers(&[end]),
             );
             let signal = vk::SemaphoreSubmitInfo::default()
                 .semaphore(done)
@@ -436,7 +504,10 @@ impl Presentation {
             // GLES can write the shared stage again only after Vulkan relinquishes ownership.
             slot.wait(device)?;
             if let Some(expected) = &self.expected {
-                let actual = slot.readback(device)?;
+                let actual = slot
+                    .readback(device)?
+                    .get(..expected.len())
+                    .ok_or("incomplete swapchain readback")?;
                 if let Some((i, (got, want))) = actual
                     .chunks_exact(4)
                     .zip(expected.chunks_exact(4))
@@ -463,10 +534,10 @@ impl Presentation {
     }
 }
 
-pub(super) fn verify() -> Result<(), Error> {
+pub(super) fn verify(sampled: bool) -> Result<(), Error> {
     let instance = nested::instance()?;
     let surface = nested::Surface::new(&instance)?;
-    let mut presenter = Presentation::create(&instance, surface, true)?;
+    let mut presenter = Presentation::create(&instance, surface, true, sampled)?;
     let size = presenter.size();
     if size.w < 180 || size.h < 100 {
         return Err("bridge test surface too small".into());
@@ -481,26 +552,24 @@ pub(super) fn verify() -> Result<(), Error> {
         } else {
             Region::new((i * 13, 5 + i * 6).into(), (11, 9).into())
         };
+        // Translucent red would turn opaque purple if the stage were blended
+        // onto blue rather than replacing it. Repeat after recreation.
+        let rgba = match i {
+            0 => [0u8, 0, 255, 255],
+            1 | 7 => [128, 0, 0, 128],
+            _ => [255, 0, 0, 255],
+        };
         {
             let (renderer, mut fb) = presenter.bind(size)?;
             let mut frame = renderer.render(&mut fb, size, Transform::Flipped180)?;
-            let color = if i == 0 {
-                [0., 0., 1., 1.]
-            } else {
-                [1., 0., 0., 1.]
-            };
-            frame.clear(color.into(), &[rect])?;
+            frame.clear(rgba.map(|c| f32::from(c) / 255.).into(), &[rect])?;
             drop(frame.finish()?);
         }
         let expected = presenter.expected.as_mut().unwrap();
         for y in rect.loc.y..rect.loc.y + rect.size.h {
             for x in rect.loc.x..rect.loc.x + rect.size.w {
                 let offset = ((y * size.w + x) * 4) as usize;
-                expected[offset..offset + 4].copy_from_slice(if i == 0 {
-                    &[255, 0, 0, 255]
-                } else {
-                    &[0, 0, 255, 255]
-                });
+                expected[offset..offset + 4].copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
             }
         }
         presenter.submit(&[rect])?;
@@ -509,7 +578,8 @@ pub(super) fn verify() -> Result<(), Error> {
         return Err("no partial swapchain repairs observed".into());
     }
     eprintln!(
-        "Verified 12 bridge frames including {} partial repairs",
+        "Verified 12 {} bridge frames including {} partial repairs",
+        if sampled { "sampled" } else { "blit" },
         presenter.partial_checks
     );
     Ok(())

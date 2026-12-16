@@ -1,0 +1,137 @@
+//! Lossless stage replacement for the opt-in sampled nested presenter.
+//! The stage remains GLES-owned outside one acquired graphics submission.
+use super::{
+    Error, PhysicalDevice,
+    frames::Slot,
+    quad::{Blend, Pipeline, Sample, TEXTURE_STRIDE},
+    texture::Source,
+    vk,
+};
+use crate::output_damage::Region;
+use smithay::{backend::allocator::dmabuf::Dmabuf, reexports::ash::Device};
+
+pub(super) const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
+
+pub(super) struct Sampled {
+    pipeline: Pipeline,
+    source: Source,
+    extent: vk::Extent2D,
+}
+
+impl Sampled {
+    pub fn new(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        stage: Dmabuf,
+        format: vk::Format,
+        extent: vk::Extent2D,
+    ) -> Result<Self, Error> {
+        let source = Source::from_dmabuf(gpu, device, family, stage, extent)?;
+        // Each repair must replace the full RGBA value, not source-over it onto
+        // stale pixels from the previous use of this swapchain image.
+        let pipeline = Pipeline::sampled(device, format, source.layout, Blend::Replace)?;
+        Ok(Self {
+            pipeline,
+            source,
+            extent,
+        })
+    }
+
+    pub fn record(
+        &self,
+        device: &Device,
+        slot: &mut Slot,
+        image: vk::Image,
+        view: vk::ImageView,
+        preserved: bool,
+        repair: &[Region],
+    ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
+        use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+        let extent = self.extent;
+        let area = vk::Rect2D::default().extent(extent);
+        let data = slot.mapped()?;
+        // In verification mode the readback occupies the prefix; the last
+        // instance is a separate, non-overlapping vertex-buffer range.
+        let offset = data
+            .len()
+            .checked_sub(TEXTURE_STRIDE)
+            .ok_or("missing sample instance")?;
+        Sample {
+            bounds: area,
+            origin: [0., 1.],
+            dx: [1., 0.],
+            dy: [0., -1.],
+            opacity: 1.,
+        }
+        .pack(&mut data[offset..], extent);
+        let cmd = slot.cmd;
+        let dest = vk::ImageMemoryBarrier2::default()
+            .image(image)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .subresource_range(COLOR);
+        let begin = dest
+            .old_layout(if preserved {
+                Layout::PRESENT_SRC_KHR
+            } else {
+                Layout::UNDEFINED
+            })
+            .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+            .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(Access::COLOR_ATTACHMENT_READ | Access::COLOR_ATTACHMENT_WRITE);
+        let attachment = vk::RenderingAttachmentInfo::default()
+            .image_view(view)
+            .image_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(if preserved {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            })
+            .clear_value(vk::ClearValue {
+                color: vk::ClearColorValue { float32: [0.; 4] },
+            })
+            .store_op(vk::AttachmentStoreOp::STORE);
+        self.source.prepare(cmd, slot.staging);
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&[begin]),
+            );
+            device.cmd_begin_rendering(
+                cmd,
+                &vk::RenderingInfo::default()
+                    .render_area(area)
+                    .layer_count(1)
+                    .color_attachments(&[attachment]),
+            );
+            self.pipeline.bind_source(cmd, self.source.set);
+            for region in repair {
+                let clip = vk::Rect2D::default()
+                    .offset(vk::Offset2D {
+                        x: region.loc.x,
+                        y: region.loc.y,
+                    })
+                    .extent(vk::Extent2D {
+                        width: region.size.w as u32,
+                        height: region.size.h as u32,
+                    });
+                self.pipeline
+                    .draw(cmd, extent, clip, slot.staging, offset as u64, 1);
+            }
+            device.cmd_end_rendering(cmd);
+        }
+        self.source.release(cmd);
+        Ok(dest
+            .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
+            .new_layout(Layout::PRESENT_SRC_KHR)
+            .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+            .src_access_mask(Access::COLOR_ATTACHMENT_WRITE))
+    }
+}
