@@ -19,6 +19,7 @@ impl Drop for Pipeline {
 }
 
 pub(super) const SOLID_STRIDE: usize = 2 * 16;
+pub(super) const ROUNDED_STRIDE: usize = 4 * 16;
 pub(super) const TEXTURE_STRIDE: usize = 3 * 16;
 
 pub(super) struct Solid {
@@ -63,6 +64,41 @@ impl Solid {
     }
 }
 
+/// Resolve shared edges before deriving half extents. The Vulkan conversion
+/// takes straight-alpha shell inks; the blend pipeline consumes premultiplied RGBA.
+pub(super) fn pack_rounded(
+    item: crate::shell_ui::rounded::Rounded,
+    scale: f64,
+    dst: &mut [u8],
+    extent: vk::Extent2D,
+) {
+    let (x, y, w, h) = crate::output_scale::rect(item.bounds, scale);
+    let bounds = vk::Rect2D {
+        offset: vk::Offset2D { x, y },
+        extent: vk::Extent2D {
+            width: w.max(0) as u32,
+            height: h.max(0) as u32,
+        },
+    };
+    let half_w = bounds.extent.width as f32 * 0.5;
+    let half_h = bounds.extent.height as f32 * 0.5;
+    let radius = (item.radius * scale as f32).clamp(0., half_w.min(half_h));
+    let (border, width) = item.stroke.unwrap_or(([0; 4], 0.));
+    let ink = |[r, g, b, a]: [u8; 4]| {
+        let alpha = f32::from(a) / 255.;
+        [r, g, b, 255].map(|c| f32::from(c) * alpha / 255.)
+    };
+    pack(
+        dst,
+        [
+            corners(bounds, extent),
+            [half_w, half_h, radius, width.max(0.) * scale as f32],
+            ink(item.fill),
+            ink(border),
+        ],
+    );
+}
+
 impl Sample {
     pub fn pack(&self, dst: &mut [u8], extent: vk::Extent2D) {
         pack(
@@ -90,6 +126,17 @@ impl Pipeline {
             include_bytes!(concat!(env!("OUT_DIR"), "/solid.spv")),
             &[],
             [0, 1],
+            Blend::Over,
+        )
+    }
+
+    pub fn rounded(device: &Device, format: vk::Format) -> Result<Self, Error> {
+        Self::new(
+            device,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/rounded.spv")),
+            &[],
+            [0, 1, 2, 3],
             Blend::Over,
         )
     }

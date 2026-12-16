@@ -3,6 +3,29 @@ use crate::output_scale::{Raster, rect};
 
 type Color = [u8; 4];
 
+/// A logical, source-over shape. Keep cutouts separate: clearing existing
+/// content cannot be expressed as a transparent source-over fill.
+#[derive(Clone, Copy)]
+pub(crate) struct Rounded {
+    pub bounds: (i32, i32, i32, i32),
+    pub radius: f32,
+    pub fill: Color,
+    pub stroke: Option<(Color, f32)>,
+}
+
+impl Rounded {
+    pub fn paint(self, raster: &mut Raster) {
+        paint(
+            raster,
+            self.bounds,
+            self.radius,
+            Some(self.fill),
+            self.stroke,
+            0,
+        )
+    }
+}
+
 pub(crate) fn paint(
     raster: &mut Raster,
     bounds: (i32, i32, i32, i32),

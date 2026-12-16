@@ -14,6 +14,8 @@ use smithay::{
 };
 use std::os::fd::OwnedFd;
 
+mod controls;
+
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 pub(super) const SIZE: vk::Extent3D = vk::Extent3D {
     width: 96,
@@ -52,11 +54,13 @@ const QUADS: [Solid; 2] = [
     },
 ];
 const SOLID_BYTES: usize = QUADS.len() * SOLID_STRIDE;
-pub(super) const INSTANCE_BYTES: usize = SOLID_BYTES + 2 * TEXTURE_STRIDE;
+const CONTROL_OFFSET: usize = SOLID_BYTES + 2 * TEXTURE_STRIDE;
+pub(super) const INSTANCE_BYTES: usize = CONTROL_OFFSET + controls::BYTES_PER_BATCH;
 
 pub(super) struct Scene {
     solids: Pipeline,
     textures: Pipeline,
+    controls: Option<Pipeline>,
     source: Source,
 }
 
@@ -73,6 +77,7 @@ impl Scene {
     fn with_source(device: &Device, format: vk::Format, source: Source) -> Result<Self, Error> {
         Ok(Self {
             solids: Pipeline::solid(device, format)?,
+            controls: None,
             textures: Pipeline::sampled(device, format, source.layout, super::quad::Blend::Over)?,
             source,
         })
@@ -81,7 +86,7 @@ impl Scene {
 
 pub(super) fn prepare(bytes: &mut [u8], extent: vk::Extent2D) -> &mut [u8] {
     let (pixels, instances) = bytes.split_at_mut(bytes.len() - INSTANCE_BYTES);
-    let (solids, textures) = instances.split_at_mut(SOLID_BYTES);
+    let (solids, textures) = instances[..CONTROL_OFFSET].split_at_mut(SOLID_BYTES);
     for (dst, quad) in solids.chunks_exact_mut(SOLID_STRIDE).zip(&QUADS) {
         quad.pack(dst, extent);
     }
@@ -199,6 +204,38 @@ pub(super) fn verify(
             }
             Ok(Prepared::Staged {
                 color: client.map(|(_, color)| color),
+                controls: None,
+                seed,
+            })
+        },
+        |_| Ok(()),
+    )
+}
+
+pub(super) fn verify_controls(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+) -> Result<(), Error> {
+    let source = Source::new(gpu, device, EXTENT)?;
+    verify_frames(
+        gpu,
+        device,
+        family,
+        source,
+        controls::SCALES.len(),
+        |frame, dst, _| {
+            let seed = (frame as u8).wrapping_mul(67);
+            for (i, pixel) in dst.chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&pattern(
+                    i % SIZE.width as usize,
+                    i / SIZE.width as usize,
+                    seed,
+                ));
+            }
+            Ok(Prepared::Staged {
+                color: None,
+                controls: Some(controls::SCALES[frame]),
                 seed,
             })
         },
@@ -212,8 +249,15 @@ const EXTENT: vk::Extent2D = vk::Extent2D {
 };
 
 enum Prepared {
-    Staged { color: Option<[u8; 4]>, seed: u8 },
-    Imported { seed: u8, acquire: Option<OwnedFd> },
+    Staged {
+        color: Option<[u8; 4]>,
+        seed: u8,
+        controls: Option<f64>,
+    },
+    Imported {
+        seed: u8,
+        acquire: Option<OwnedFd>,
+    },
 }
 
 pub(super) fn verify_imported(
@@ -347,7 +391,7 @@ fn verify_frames(
         unsafe { device.create_image_view(&view_info, None)? },
         |view| unsafe { device.destroy_image_view(view, None) },
     );
-    let scene = Scene::with_source(device, FORMAT, source)?;
+    let mut scene = Scene::with_source(device, FORMAT, source)?;
     let mut frames =
         super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
     let mut release = None;
@@ -355,6 +399,21 @@ fn verify_frames(
         let slot = frames.begin()?;
         let dst = prepare(slot.mapped()?, EXTENT);
         let prepared = prepare_pixels(frame, dst, release.take())?;
+        let controls = if let Prepared::Staged {
+            controls: Some(scale),
+            seed,
+            ..
+        } = &prepared
+        {
+            if scene.controls.is_none() {
+                scene.controls = Some(Pipeline::rounded(device, FORMAT)?);
+            }
+            controls::pack(slot.mapped()?, *scale);
+            Some(controls::expected(*scale, *seed))
+        } else {
+            scene.controls = None;
+            None
+        };
         record(
             device,
             &scene,
@@ -365,7 +424,7 @@ fn verify_frames(
             slot.staging,
         );
         let (client, seed) = match prepared {
-            Prepared::Staged { color, seed } => {
+            Prepared::Staged { color, seed, .. } => {
                 slot.submit(
                     device,
                     unsafe { device.get_device_queue(family, 0) },
@@ -399,13 +458,26 @@ fn verify_frames(
         for (index, pixel) in pixels[..BYTES as usize].chunks_exact(4).enumerate() {
             let x = index % SIZE.width as usize;
             let y = index / SIZE.width as usize;
-            let (expected, tolerance) = reference(x, y, client, seed);
+            let (expected, tolerance) = if let Some(controls) = &controls {
+                // Fixed-function source-over may round a premultiplied source
+                // before blending. Do not change the original texture tolerances.
+                let expected = controls.raster[index];
+                if controls.matches_quantized(index, pixel) {
+                    continue;
+                }
+                (expected, u8::from(expected != pattern(x, y, seed)))
+            } else {
+                reference(x, y, client, seed)
+            };
             if pixel
                 .iter()
                 .zip(expected)
                 .any(|(&actual, expected)| actual.abs_diff(expected) > tolerance)
             {
-                return Err(format!("pixel ({x},{y}) expected {expected:?}, got {pixel:?}").into());
+                return Err(format!(
+                    "frame {frame}, pixel ({x},{y}) expected {expected:?}, got {pixel:?}"
+                )
+                .into());
             }
         }
     }
@@ -523,18 +595,29 @@ pub(super) fn render(
         scene
             .textures
             .draw(cmd, extent, area, staging, background, 1);
-        scene
-            .solids
-            .draw(cmd, extent, clip, staging, offset, QUADS.len() as u32);
-        scene.textures.bind_source(cmd, scene.source.set);
-        scene.textures.draw(
-            cmd,
-            extent,
-            clip,
-            staging,
-            background + TEXTURE_STRIDE as u64,
-            1,
-        );
+        if let Some(pipeline) = &scene.controls {
+            pipeline.draw(
+                cmd,
+                extent,
+                clip,
+                staging,
+                offset + CONTROL_OFFSET as u64,
+                controls::COUNT as u32,
+            );
+        } else {
+            scene
+                .solids
+                .draw(cmd, extent, clip, staging, offset, QUADS.len() as u32);
+            scene.textures.bind_source(cmd, scene.source.set);
+            scene.textures.draw(
+                cmd,
+                extent,
+                clip,
+                staging,
+                background + TEXTURE_STRIDE as u64,
+                1,
+            );
+        }
         device.cmd_end_rendering(cmd);
     }
     scene.source.release(cmd);

@@ -1244,13 +1244,11 @@ impl Shell {
                 );
                 if let Some(app) = item.filter(|app| self.app_running(&app.id)) {
                     let marker_y = (center_y + icon_size / 2 + 8).min(layout.dock.end - 3);
-                    crate::dash::draw_indicator(
-                        &mut pixels,
-                        size,
+                    crate::dash::indicator(
                         (center_x, marker_y),
                         slot,
                         self.focused_dash_app.as_ref() == Some(&app.id),
-                    );
+                    ).paint(&mut pixels);
                 }
             }
         }

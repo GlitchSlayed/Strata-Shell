@@ -141,6 +141,8 @@ The [build workflow](../.github/workflows/ci.yml) includes the shell and Setting
 
 Build with `cargo build --locked --features vulkan --bin strata-shell`. On a software Vulkan device or a host without a render node, run `target/debug/strata-shell --check-vulkan --composition` to check offscreen drawing and readback. Under a Wayland host, `--check-vulkan --nested --composition` also exercises FIFO presentation. Both require Vulkan 1.3, dynamic rendering and synchronization2.
 
+The composition probe also compares five instanced rounded shapes against the shell raster at 100%, 125%, 150%, 175% and 200%. It covers clipped white dash indicators, overlapping translucent fills and inset borders. See [ADR 050](RFC-001-IMPLEMENTATION.md#adr-050--batch-rounded-fills-and-borders-without-changing-solid-quads) for the blend rounding check.
+
 This opt-in check does not test Linux external memory or semaphore support. Use `--check-vulkan` for the full interop probe, or `--check-vulkan --dmabuf DRM_NODE` for the GBM round trip. Neither the default probe nor the live presenter falls back to composition-only checks.
 
 To run the synthetic scene and the retained Wayland SHM replacement fixture with synchronization validation, point `VK_DRIVER_FILES` at one ICD manifest, for example:

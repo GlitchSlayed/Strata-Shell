@@ -140,6 +140,8 @@ fn run_probe(
             scanout::verify(gpu, device, family)?;
         }
         offscreen::verify(gpu, device, family, &[None; 4])?;
+        offscreen::verify_controls(gpu, device, family)?;
+        println!("  verified 5 × 96x64 BGRA8 rounded control batches at 100%, 125%, 150%, 175% and 200%");
         println!(
             "  verified 4 × 96x64 BGRA8 frames: sampled crop, clipping, opacity and synchronized readback"
         );

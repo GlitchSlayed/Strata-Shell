@@ -22,22 +22,19 @@ pub fn draw_running_dot(pixels: &mut crate::output_scale::Raster, size: (i32, i3
 
 /// One white pill per running app, independent of the number of its windows.
 /// Leave the grid's small dots alone: the dash has a dedicated indicator row.
-pub fn draw_indicator(
-    pixels: &mut crate::output_scale::Raster,
-    size: (i32, i32),
+pub(crate) fn indicator(
     center: (i32, i32),
     slot: i32,
     focused: bool,
-) {
+) -> crate::shell_ui::rounded::Rounded {
     let width = (if focused { 24 } else { 12 }).min((slot - 4).max(1));
     let height = 4.min(width);
-    crate::theme::rounded(
-        pixels,
-        size,
-        (center.0 - width / 2, center.1 - height / 2, width, height),
-        height as f32 / 2.,
-        [255; 4],
-    );
+    crate::shell_ui::rounded::Rounded {
+        bounds: (center.0 - width / 2, center.1 - height / 2, width, height),
+        radius: height as f32 / 2.,
+        fill: [255; 4],
+        stroke: None,
+    }
 }
 
 pub fn favorites() -> Vec<Item> {
@@ -373,14 +370,14 @@ impl Smallvil {
 
 #[cfg(test)]
 mod tests {
-    use super::draw_indicator;
+    use super::indicator;
 
     #[test]
     fn indicators_are_centered_rounded_white_and_scale_with_the_dock() {
         for scale in [1., 1.25, 1.5, 1.75, 2.] {
             let mut pixels = crate::output_scale::Raster::new((128, 24), scale);
             for (x, focused) in [(32, false), (96, true)] {
-                draw_indicator(&mut pixels, (128, 24), (x, 12), 64, focused);
+                indicator((x, 12), 64, focused).paint(&mut pixels);
             }
             let width = (128. * scale) as usize;
             let row = (12. * scale) as usize;
