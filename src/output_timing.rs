@@ -54,6 +54,22 @@ pub struct FrameCost {
     pub flip_wait: Duration,
 }
 
+/// Dispatch admission is independent of the number of allocated scanout images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Admission {
+    pub mode: Mode,
+    pub lock_epoch: u64,
+    pub exclusive: bool,
+}
+
+impl Admission {
+    pub fn allows(self, limit: usize, pending: impl ExactSizeIterator<Item = Self>) -> bool {
+        pending.len() < limit
+            && (pending.len() == 0 || !self.exclusive)
+            && pending.into_iter().all(|previous| previous == self)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct FrameQueue {
     recovery: Option<(Mode, u8)>,
@@ -85,6 +101,25 @@ impl FrameQueue {
 mod tests {
     use super::*;
     use smithay::output::{PhysicalProperties, Subpixel};
+
+    #[test]
+    fn admission_drains_exclusive_frames_and_old_modes_or_lock_epochs() {
+        let mode = Mode { size: (800, 600).into(), refresh: 60_000 };
+        let frame = Admission { mode, lock_epoch: 1, exclusive: false };
+        let exclusive = Admission { exclusive: true, ..frame };
+        let changed = Admission { mode: Mode { refresh: 144_000, ..mode }, ..frame };
+        let unlocked = Admission { lock_epoch: 2, ..frame };
+
+        assert!(exclusive.allows(1, std::iter::empty()));
+        assert!(frame.allows(2, [frame].into_iter()));
+        assert!(!frame.allows(1, [frame].into_iter()));
+        assert!(!frame.allows(2, [frame, frame].into_iter()));
+        for boundary in [exclusive, changed, unlocked] {
+            assert!(!frame.allows(2, [boundary].into_iter()));
+            assert!(!boundary.allows(2, [frame].into_iter()));
+        }
+        assert!(!exclusive.allows(2, [exclusive].into_iter()));
+    }
 
     #[test]
     fn missing_host_rate_keeps_the_last_valid_mode() {

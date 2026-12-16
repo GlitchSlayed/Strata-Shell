@@ -5,7 +5,7 @@ mod shutdown;
 pub(crate) use shutdown::{handle_shutdown_signals, shutdown_requested};
 pub(crate) use timer::ServiceTimer;
 
-use crate::output_timing::{DEFAULT_REFRESH, FrameQueue, update_nested_mode};
+use crate::output_timing::{Admission, DEFAULT_REFRESH, FrameQueue, update_nested_mode};
 use std::time::Duration;
 
 use smithay::{
@@ -176,11 +176,9 @@ pub fn init_output(
         if matches!(host, Host::Kms(..)) { state.output_service.register(token); }
     }
     struct Feedback {
-        mode: Mode,
+        admission: Admission,
         callbacks: crate::frame_callbacks::visibility::SnapshotCallbacks,
-        lock_epoch: u64,
         lock_generation: Option<u64>,
-        exclusive: bool,
     }
     let pending = Rc::new(RefCell::new(std::collections::VecDeque::<Feedback>::new()));
     let extra_frames = Rc::new(std::cell::Cell::new(FrameQueue::default()));
@@ -214,17 +212,17 @@ pub fn init_output(
                 return;
             };
             let mut queue = load.get();
-            queue.presented(frame.mode, result.cost);
+            queue.presented(frame.admission.mode, result.cost);
             if let Some(trace) = &mut queue_trace {
                 let dynamic = state.shell.config.dynamic_triple_buffering;
-                let limit = queue.capacity(frame.mode, dynamic);
-                if let Err(error) = trace.record(frame.mode, result.cost, dynamic, limit, waiting.borrow().len(), result.callback_clock) {
+                let limit = queue.capacity(frame.admission.mode, dynamic);
+                if let Err(error) = trace.record(frame.admission.mode, result.cost, dynamic, limit, waiting.borrow().len(), result.callback_clock) {
                     eprintln!("Could not record output queue: {error}");
                     queue_trace = None;
                 }
             }
             load.set(queue);
-            if frame.lock_epoch == state.lock.epoch && frame.lock_generation.is_none_or(|generation| {
+            if frame.admission.lock_epoch == state.lock.epoch && frame.lock_generation.is_none_or(|generation| {
                 result.presented_lock_tree.is_some_and(|complete| state.confirm_lock_frame(&completed_output, generation, complete))
             }) {
                 frame.callbacks.complete(result.windows.as_ref(), &completed_callbacks, state, result.callback_clock);
@@ -232,7 +230,7 @@ pub fn init_output(
             if !state.lock.active {
                 if let Some(result) = result
                     .capture
-                    .filter(|_| frame.lock_epoch == state.lock.epoch)
+                    .filter(|_| frame.admission.lock_epoch == state.lock.epoch)
                 {
                     if let Err(e) = result
                         .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
@@ -268,14 +266,10 @@ pub fn init_output(
         let limit = extra_frames
             .get()
             .capacity(frame_mode, state.shell.config.dynamic_triple_buffering);
+        let admission = Admission { mode: frame_mode, lock_epoch: state.lock.epoch, exclusive };
         {
             let frames = pending.borrow();
-            if frames.len() >= limit
-                || (!frames.is_empty() && exclusive)
-                || frames
-                    .iter()
-                    .any(|f| f.exclusive || f.lock_epoch != state.lock.epoch)
-            {
+            if !admission.allows(limit, frames.iter().map(|frame| frame.admission)) {
                 deferred.set(true);
                 return;
             }
@@ -365,11 +359,9 @@ pub fn init_output(
             state.space.raise_element(&w, true);
         }
         let mut frame = Feedback {
-            mode: frame_mode,
+            admission,
             callbacks: Default::default(),
-            lock_epoch: state.lock.epoch,
             lock_generation: None,
-            exclusive,
         };
         let adaptive_sync = match &host {
             Host::Kms(output, _) => state.shell.config.native_adaptive_sync.get(&output.name).copied(),
