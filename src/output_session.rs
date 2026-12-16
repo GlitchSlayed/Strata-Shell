@@ -256,8 +256,10 @@ pub fn init_output(
     let native_lookahead = matches!(&host, Host::Kms(..))
         && std::env::var_os("STRATA_PROFILE_KMS_SERIAL").as_deref() != Some(std::ffi::OsStr::new("1"));
     let allow_scanout = matches!(&host, Host::Kms(..)) && std::env::var_os("STRATA_PROFILE_KMS_COMPOSE_ONLY").as_deref() != Some(std::ffi::OsStr::new("1"));
-    let allow_sample = cfg!(feature = "vulkan") && matches!(&host, Host::Nested(..))
-        && std::env::args_os().any(|arg| arg == "--vulkan-sampled-present");
+    let allow_sample = cfg!(feature = "vulkan") && match &host {
+        Host::Nested(..) => std::env::args_os().any(|arg| arg == "--vulkan-sampled-present"),
+        Host::Kms(..) => allow_scanout && std::env::args_os().any(|arg| arg == "--vulkan-kms-present"),
+    };
     let window_host = host.clone();
     let window_output = output.clone();
     let mut redraw = move |state: &mut Smallvil| {

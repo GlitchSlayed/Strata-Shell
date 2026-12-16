@@ -1,5 +1,7 @@
 //! Private linux-drm-syncobj-v1 connection. No display or primary node.
 use super::*;
+use crate::client_scene::SampledScene;
+use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
 use smithay::{
     backend::{
         allocator::Buffer as _,
@@ -26,7 +28,7 @@ pub(crate) fn with_timeline_buffer<R>(
     server: DrmDeviceFd,
     client: DrmDeviceFd,
     layout: Dmabuf,
-    consume: impl FnOnce(Buffer) -> R,
+    consume: impl FnOnce(Buffer, Vec<SampledScene>) -> R,
 ) -> R {
     let format = layout.format();
     let size = layout.size();
@@ -38,6 +40,8 @@ pub(crate) fn with_timeline_buffer<R>(
     let observer = client.clone();
     let mut result = None;
     let mut attachment = None;
+    let mut scenes = Vec::new();
+    let shared = format.code == Fourcc::Xrgb8888;
     let mut consume = Some(consume);
     serve_configured(
         ImportCapabilities {
@@ -57,6 +61,19 @@ pub(crate) fn with_timeline_buffer<R>(
         None,
         |state, mapped| {
             assert_eq!(point(&observer, reader), 0, "release before Vulkan read");
+            if shared && mapped > 0 {
+                let root = state
+                    .compositor_state
+                    .surfaces()
+                    .find(|s| smithay::wayland::compositor::get_parent(s).is_none())
+                    .unwrap();
+                let tree = SurfaceTreeSnapshot::capture(root);
+                let dims = (size.w, size.h);
+                let scene = SampledScene::capture(root, &tree, dims.into(), dims.into(), 1.)
+                    .expect("eligible synchronized scene");
+                assert_eq!(scene.layers.len(), mapped);
+                scenes.push(scene);
+            }
             match (mapped, attachment.take()) {
                 (0, None) => {} // The explicit acquire is still pending.
                 (1, None) => {
@@ -65,8 +82,12 @@ pub(crate) fn with_timeline_buffer<R>(
                     });
                     assert!(attachment.is_some());
                 }
+                (2, Some(held)) if shared => attachment = Some(held),
                 (0, Some(held)) => {
-                    result = Some(consume.take().expect("one sampled attachment")(held));
+                    result = Some(consume.take().expect("one sampled attachment")(
+                        held,
+                        std::mem::take(&mut scenes),
+                    ));
                 }
                 _ => panic!("unexpected explicit attachment transition"),
             }
@@ -105,12 +126,38 @@ pub(crate) fn with_timeline_buffer<R>(
             client.syncobj_timeline_signal(&[producer], &[1]).unwrap();
             session.check(0, 1);
             assert_eq!(point(&client, reader), 0);
+            let overlay = shared.then(|| {
+                use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+                let sub: WlSubcompositor = session.globals.bind(&q, 1..=1, ()).unwrap();
+                let child = session.surface();
+                let role = sub.get_subsurface(&child, &surface, &q, ());
+                let (wire, mut pixels) = session.shm_file(17, 11);
+                pixels
+                    .write_all(&[0, 30, 120, 128].repeat(17 * 11))
+                    .unwrap();
+                child.attach(Some(&wire), 0, 0);
+                child.commit();
+                for step in 0..16 {
+                    role.set_position((step * 17) % 99 - 7, (step * 13) % 67 - 4);
+                    surface.commit();
+                    session.check(0, 2);
+                    assert_eq!(point(&client, reader), 0);
+                }
+                child.attach(None, 0, 0);
+                child.commit();
+                (role, child, wire)
+            });
             surface.attach(None, 0, 0);
             surface.commit();
             session.check(0, 0);
             // The render worker compared every pixel after submission. By
             // now both the application and GPU have released the attachment.
             assert_eq!(point(&client, reader), 2);
+            if let Some((role, child, wire)) = overlay {
+                role.destroy();
+                child.destroy();
+                wire.destroy();
+            }
             binding.destroy();
             surface.destroy();
             wire.destroy();

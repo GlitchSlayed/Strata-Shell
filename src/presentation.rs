@@ -125,7 +125,38 @@ pub(crate) enum Graphics {
     Nested(WinitGraphicsBackend<GlesRenderer>),
     Kms(Box<native::Graphics>),
 }
+#[cfg(feature = "vulkan")]
+pub(crate) struct PresentedClient {
+    pub pixels: [i64; 2],
+    pub upload: crate::shell_ui::raster_texture::Upload,
+    pub flip_wait: std::time::Duration,
+}
+
 impl Graphics {
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn present_client(
+        &mut self,
+        scene: &crate::client_scene::SampledScene,
+        size: Size<i32, Physical>,
+    ) -> Result<Option<PresentedClient>, Error> {
+        if scene.output_size != size {
+            return Ok(None);
+        }
+        match self {
+            Self::Vulkan(presenter) => {
+                if !presenter.present_client(scene, size)? {
+                    return Ok(None);
+                }
+                Ok(Some(PresentedClient {
+                    pixels: presenter.client_pixels(),
+                    upload: presenter.client_upload(),
+                    flip_wait: std::time::Duration::ZERO,
+                }))
+            }
+            Self::Kms(native) => native.present_client(scene),
+            Self::Nested(_) => Ok(None),
+        }
+    }
     pub(crate) fn client_active(&self) -> bool {
         match self {
             #[cfg(feature = "vulkan")]

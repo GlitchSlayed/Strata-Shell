@@ -3,9 +3,9 @@
 use super::{
     Error, PhysicalDevice,
     dmabuf::Imported,
-    frames::Frames,
+    frames::{Frames, Slot},
     quad::TEXTURE_STRIDE,
-    sampled_present::{COLOR, Destination, Sampled},
+    sampled_present::{COLOR, Client, Destination, Sampled},
     vk,
 };
 use crate::output_damage::{DamageHistory, Region};
@@ -26,6 +26,12 @@ use smithay::{
     utils::Transform,
 };
 use std::{fs::File, os::fd::OwnedFd};
+
+mod client;
+#[cfg(test)]
+mod client_test;
+#[cfg(test)]
+pub(super) use client_test::verify_client;
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 
@@ -59,6 +65,33 @@ impl Target {
             view,
         })
     }
+
+    fn record(
+        &self,
+        sampled: &Sampled,
+        family: u32,
+        slot: &mut Slot,
+        layers: Option<&[Client<'_>]>,
+        preserved: bool,
+        repair: &[Region],
+    ) -> Result<(), Error> {
+        let release = sampled.record(
+            &self.device,
+            slot,
+            Destination::Shared(&self.image, family),
+            self.view,
+            layers,
+            preserved,
+            repair,
+        )?;
+        unsafe {
+            self.device.cmd_pipeline_barrier2(
+                slot.cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&[release]),
+            );
+        }
+        Ok(())
+    }
 }
 impl Drop for Target {
     fn drop(&mut self) {
@@ -91,7 +124,12 @@ impl OutputPair {
             Target::new(gpu, device, second, extent)?,
         ];
         let sampled = Sampled::new(gpu, device, family, stage, FORMAT, extent)?;
-        let frames = Frames::new(gpu, device, family, TEXTURE_STRIDE)?;
+        let frames = Frames::new(
+            gpu,
+            device,
+            family,
+            TEXTURE_STRIDE * crate::client_scene::SampledScene::LAYER_LIMIT,
+        )?;
         Ok(Self {
             frames,
             sampled,
@@ -113,21 +151,7 @@ impl OutputPair {
     ) -> Result<Option<OwnedFd>, Error> {
         let target = &self.targets[index];
         let slot = self.frames.begin()?;
-        let release = self.sampled.record(
-            device,
-            slot,
-            Destination::Shared(&target.image, self.family),
-            target.view,
-            None,
-            preserved,
-            repair,
-        )?;
-        unsafe {
-            device.cmd_pipeline_barrier2(
-                slot.cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[release]),
-            );
-        }
+        target.record(&self.sampled, self.family, slot, None, preserved, repair)?;
         slot.submit_external(gpu, device, self.family, acquire)
     }
 }
@@ -136,6 +160,7 @@ impl OutputPair {
 // Its command fence is independent of a sync_file handed to one or more
 // CRTCs, and of the much later flip that retires the output slot.
 pub(crate) struct NativeOutput {
+    clients: super::client::ClientCache,
     pair: OutputPair,
     stage: Dmabuf,
     slots: [GbmBuffer; 2],
@@ -190,6 +215,7 @@ impl NativeOutput {
                 [slots[0].export()?, slots[1].export()?],
             )?;
             let mut output = Self {
+                clients: Default::default(),
                 pair,
                 stage,
                 slots,

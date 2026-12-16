@@ -15,7 +15,7 @@ import zlib
 from PIL import Image, ImageChops
 
 
-COMPOSED_ROUTES = {"dmabuf", "vulkan-dmabuf", "readback"}
+COMPOSED_ROUTES = {"dmabuf", "vulkan-dmabuf", "vulkan-client", "readback"}
 
 
 def pattern(size, red):

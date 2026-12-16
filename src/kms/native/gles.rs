@@ -195,11 +195,67 @@ impl Graphics {
     }
 
     pub(crate) fn client_active(&self) -> bool {
+        #[cfg(feature = "vulkan")]
+        if let Composition::Vulkan(output) = &self.composition
+            && output.client_active()
+        {
+            return true;
+        }
         self.scanout.active.is_some()
     }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn present_client(
+        &mut self,
+        scene: &crate::client_scene::SampledScene,
+    ) -> Result<Option<crate::presentation::PresentedClient>, Error> {
+        // Direct scanout owns its client until a replacing flip. Use the
+        // established composition handoff to exit it before sampling again.
+        if self.scanout.active.is_some() || self.submitted.is_some() {
+            return Ok(None);
+        }
+        let Composition::Vulkan(output) = &mut self.composition else {
+            return Ok(None);
+        };
+        let start = self.trace.enabled().then(Instant::now);
+        let slot = self.scanout.next;
+        let Some(frame) = output.render_client(scene, slot, self.populated[slot], &self.history)? else {
+            return Ok(None);
+        };
+        let transferred = start.map(|_| Instant::now());
+        let hint = self.scanout.submit_composited(None, &frame.damage)?;
+        self.submitted = Some(Submitted {
+            damage: frame.damage.clone(),
+            repair_pixels: frame.repair_pixels,
+            fenced: false,
+            hint,
+            timing: start.zip(transferred).map(|(start, end)| (end - start, end)),
+        });
+        // Do not publish layer stamps or advance the slot until every
+        // mirrored connector has confirmed the shared image.
+        let mut flip = self.take_flip().expect("submitted native client");
+        flip.route = "vulkan-client";
+        let flip_wait = flip.wait(None)?;
+        self.retire(flip);
+        let result = crate::presentation::PresentedClient {
+            pixels: [frame.damage.pixels(), frame.repair_pixels],
+            upload: frame.upload,
+            flip_wait,
+        };
+        let Composition::Vulkan(output) = &mut self.composition else {
+            unreachable!("native presentation cannot change during a flip")
+        };
+        output.client_presented(scene, frame);
+        Ok(Some(result))
+    }
+
     pub(crate) fn direct(&mut self, client: &Candidate) -> Result<Direct, Error> {
         let result = self.scanout.direct(client)?;
         if let Direct::Flipped(start, wait) = result {
+            #[cfg(feature = "vulkan")]
+            if let Composition::Vulkan(output) = &mut self.composition {
+                output.leave_client();
+            }
             let tests = self.scanout.take_plane_counts();
             self.trace.record(
                 &self.scanout.events,
@@ -225,7 +281,13 @@ impl Graphics {
         debug_assert!(self.submitted.is_none());
         let slot = self.scanout.next;
         let whole = Region::from_size(self.size());
-        let mut damage = DamageSet::default();
+        // A sampled image did not update the retained GLES desktop.
+        // Restore the entire slot, including when a lock or blank replaces it.
+        let mut damage = if self.client_active() { whole.into() } else { DamageSet::default() };
+        #[cfg(feature = "vulkan")]
+        if let Composition::Vulkan(output) = &mut self.composition {
+            output.leave_client();
+        }
         for r in dirty {
             if let Some(clipped) = r.intersection(whole) {
                 damage.add(clipped);

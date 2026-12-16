@@ -793,22 +793,32 @@ fn fixture_device() -> Result<(PhysicalDevice, impl Fn() -> Result<File, Error>)
 
 #[cfg(test)]
 pub(crate) fn verify_timeline_client() -> Result<(), Error> {
+    verify_timeline_buffer(Fourcc::Argb8888, 93)?;
+    verify_timeline_buffer(Fourcc::Xrgb8888, 92)
+}
+
+#[cfg(test)]
+fn verify_timeline_buffer(format: Fourcc, seed: u8) -> Result<(), Error> {
     use super::Probe;
     use smithay::backend::drm::DrmDeviceFd;
     let (gpu, open) = fixture_device()?;
     let gbm = GbmDevice::new(open()?)?;
-    let mut input = sample_buffer(&gbm, Fourcc::Argb8888)?;
-    let seed = 93;
-    paint_sample(&mut input, Fourcc::Argb8888, seed)?;
+    let mut input = sample_buffer(&gbm, format)?;
+    paint_sample(&mut input, format, seed)?;
     let layout = input.export()?;
     drop(input);
     let server = DrmDeviceFd::new(OwnedFd::from(open()?).into());
     let client = DrmDeviceFd::new(OwnedFd::from(open()?).into());
-    crate::client_sync::tests::with_timeline_buffer(server, client, layout, |held| {
+    crate::client_sync::tests::with_timeline_buffer(server, client, layout, |held, scenes| {
         std::thread::spawn(move || {
-            super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
-                super::offscreen::verify_explicit(&gpu, device, family, held, seed)
-            })
+            if format == Fourcc::Xrgb8888 {
+                drop(held);
+                super::scanout::verify_client(&gpu, scenes, seed)
+            } else {
+                super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
+                    super::offscreen::verify_explicit(&gpu, device, family, held, seed)
+                })
+            }
             .map_err(|error| error.to_string())
         })
         .join()

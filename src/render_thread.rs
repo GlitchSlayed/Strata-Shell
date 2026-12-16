@@ -323,6 +323,12 @@ pub struct Request {
 }
 impl Request {
     fn can_overlap(&self) -> bool {
+        // A sampled native client writes the next shared slot directly.
+        // Unlike a GLES stage, it cannot be prepared during its retiring flip.
+        #[cfg(feature = "vulkan")]
+        if matches!(&self.content, Content::Desktop(d) if d.sampled_client.is_some()) {
+            return false;
+        }
         self.allow_lookahead && matches!(&self.content, Content::Desktop(desktop)
             if desktop.scene.config.dynamic_triple_buffering && desktop.capture.is_none() && desktop.direct.is_none())
     }
@@ -681,46 +687,6 @@ impl Render {
         if let Some(next) = desktop.transitions.take() {
             self.transitions = next;
         }
-        #[cfg(feature = "vulkan")]
-        if let crate::presentation::Graphics::Vulkan(vulkan) = &mut self.backend
-            && scene.osd.is_none() && !self.force_full_composition
-            && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
-            && let Some(client) = &desktop.sampled_client
-            && vulkan.present_client(client, size)?
-        {
-            let route = match (client.staged().count(), client.layers.len()) {
-                (0, 1) => "vulkan-fullscreen-client",
-                (0, _) => "vulkan-fullscreen-prime-tree",
-                (1, 1) => "vulkan-fullscreen-shm",
-                (n, total) if n == total => "vulkan-fullscreen-shm-tree",
-                _ => "vulkan-fullscreen-mixed",
-            };
-            let client_pixels = vulkan.client_pixels();
-            let uploads = crate::profiling::FrameUploads {
-                client_shm: vulkan.client_upload(),
-                ..Default::default()
-            };
-            // Returning to shell composition must not reuse the retained GLES
-            // picture or its damage history from before this client frame.
-            self.discard_desktop();
-            self.prepared_clients = Default::default();
-            if let Some(blur) = &mut self.blur { blur.clear_previews(); }
-            let mut done = Done::default();
-            done.callback_clock = self.backend.submitted_clock();
-            if track_windows {
-                done.windows = scene.windows.first().map(|(window, _)|
-                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
-            }
-            if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
-                if let Err(error) = trace.record(origin, route,
-                    self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
-                    [start, start, start, start], client_pixels, &[], Default::default(), uploads) {
-                    eprintln!("Could not write Vulkan fullscreen trace: {error}");
-                    self.stop_trace();
-                }
-            }
-            return Ok(done);
-        }
         if let crate::presentation::Graphics::Kms(native) = &mut self.backend {
             if let Some(client) = &desktop.direct
                 && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
@@ -759,6 +725,48 @@ impl Render {
                     return Ok(done);
                 }
             }
+        }
+        #[cfg(feature = "vulkan")]
+        if scene.osd.is_none() && !self.force_full_composition
+            && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
+            && let Some(client) = &desktop.sampled_client
+            && let Some(presented) = self.backend.present_client(client, size)?
+        {
+            let route = match (client.staged().count(), client.layers.len()) {
+                (0, 1) => "vulkan-fullscreen-client",
+                (0, _) => "vulkan-fullscreen-prime-tree",
+                (1, 1) => "vulkan-fullscreen-shm",
+                (n, total) if n == total => "vulkan-fullscreen-shm-tree",
+                _ => "vulkan-fullscreen-mixed",
+            };
+            let client_pixels = presented.pixels;
+            let uploads = crate::profiling::FrameUploads {
+                client_shm: presented.upload,
+                ..Default::default()
+            };
+            // Returning to shell composition must not reuse the retained GLES
+            // picture or its damage history from before this client frame.
+            self.discard_desktop();
+            self.prepared_clients = Default::default();
+            if let Some(blur) = &mut self.blur { blur.clear_previews(); }
+            let mut done = Done::default();
+            done.cost.flip_wait = presented.flip_wait;
+            done.callback_clock = self.backend.submitted_clock();
+            if track_windows {
+                done.windows = scene.windows.first().map(|(window, _)|
+                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+            }
+            if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
+                if let Err(error) = trace.record(origin, route,
+                    self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
+                    [start, start, start, start], client_pixels, &[], Default::default(), uploads) {
+                    eprintln!("Could not write Vulkan fullscreen trace: {error}");
+                    self.stop_trace();
+                }
+            }
+            return Ok(done);
+        }
+        if let crate::presentation::Graphics::Kms(native) = &mut self.backend {
             if native.client_active() {
                 // The retained stage predates the client scanout. Rebuild it before
                 // capturing, animating or displaying any shell layer above that client.

@@ -360,6 +360,10 @@ impl ClientCache {
         Ok((draw.layers(&upload.textures)?, slot))
     }
 
+    pub fn active(&self) -> bool {
+        !self.layer_stamps.is_empty()
+    }
+
     pub fn changes(&self, scene: &SampledScene) -> (DamageSet, Vec<LayerStamp>) {
         scene.changes(&self.layer_stamps, Region::from_size(scene.output_size))
     }
