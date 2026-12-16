@@ -79,6 +79,9 @@ def check_occlusion(stage, calls, volume, changed):
         raise ValueError("A hidden replacement incorrectly changed the output")
     if stage == 37 and (calls, volume) != (1, 128 * 96 * 4):
         raise ValueError("A one-pixel opening must reveal the replacement")
+    maximum_visible = {37: 65 * 96, 38: 64 * 96, 41: 32 * 96}
+    if stage in maximum_visible and not 0 < changed <= maximum_visible[stage]:
+        raise ValueError(f"Stage {stage}: invisible areas counted in {changed} pixels")
     if stage == 40 and (calls or volume):
         raise ValueError("Clipped movement must reuse the two visible textures")
 

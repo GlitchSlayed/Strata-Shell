@@ -104,9 +104,12 @@ class FullscreenPresenter(unittest.TestCase):
 
     def test_measured_coverage_checks_reject_hidden_copies_and_missing_reveals(self):
         check_occlusion(36, 1, 24576, 6144)
-        check_occlusion(37, 1, 49152, 12288)
+        check_occlusion(37, 1, 49152, 6240)
+        check_occlusion(38, 0, 0, 6144)
+        check_occlusion(41, 2, 73728, 3072)
         for args in ((35, 3, 98304, 12288), (36, 2, 73728, 12288),
-                     (37, 0, 0, 12288), (40, 1, 24576, 12288)):
+                     (37, 0, 0, 12288), (40, 1, 24576, 12288),
+                     (37, 1, 49152, 12384), (38, 0, 0, 12288), (41, 2, 73728, 9216)):
             with self.assertRaises(ValueError):
                 check_occlusion(*args)
 

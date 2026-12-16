@@ -3,7 +3,7 @@
 use super::{ClientScene, Coverage, SurfaceTreeSnapshot, Window, physical_bounds};
 use smithay::{
     backend::renderer::{
-        element::{Id, surface::aligned_damage},
+        element::Id,
         utils::{Buffer, CommitCounter, DamageSnapshot},
     },
     reexports::wayland_server::protocol::{wl_shm::Format, wl_surface::WlSurface},
@@ -81,67 +81,7 @@ impl ShmStamp {
     }
 }
 
-impl ShmScene {
-    pub(crate) fn changes(
-        &self,
-        previous: &[ShmStamp],
-        output: Rectangle<i32, Physical>,
-    ) -> (crate::output_damage::DamageSet, Vec<ShmStamp>) {
-        let mut next = Vec::with_capacity(self.layers.len());
-        let mut damage = crate::output_damage::DamageSet::default();
-        let mut mark = |bounds: Rectangle<i32, Physical>| {
-            if let Some(clipped) = output.intersection(bounds) {
-                damage.add(clipped);
-            }
-        };
-        for (index, layer) in self.layers.iter().enumerate() {
-            let stamp = ShmStamp {
-                surface: layer.surface.clone(),
-                attachment: Id::from_wayland_resource(&*layer.buffer),
-                commit: layer.damage.current_commit(),
-                raster: layer.raster,
-                source: layer.source,
-                transform: layer.transform,
-                opacity: layer.opacity,
-                opaque: layer.opaque,
-                bounds: layer.bounds,
-            };
-            let prior = previous.get(index);
-            if let Some(old) = prior.filter(|old| stamp.same_mapping(old)) {
-                // A new attachment with no damage history is not evidence
-                // that the old composite is valid. Fall back conservatively.
-                if stamp.commit == old.commit {
-                    if stamp.attachment != old.attachment {
-                        mark(stamp.bounds);
-                    }
-                } else if let Some(changes) = layer.damage.damage_since(Some(old.commit)) {
-                    for rect in changes.iter() {
-                        if let Some(mut changed) =
-                            aligned_damage(*rect, stamp.source, stamp.transform)
-                        {
-                            changed.loc += stamp.bounds.loc;
-                            mark(changed);
-                        }
-                    }
-                } else {
-                    mark(stamp.bounds);
-                }
-            } else {
-                // This also handles insertion, removal and restacking. A
-                // layer that changes position damages both footprints.
-                if let Some(old) = prior {
-                    mark(old.bounds);
-                }
-                mark(stamp.bounds);
-            }
-            next.push(stamp);
-        }
-        for old in previous.iter().skip(next.len()) {
-            mark(old.bounds);
-        }
-        (damage, next)
-    }
-}
+mod damage;
 
 /// A fullscreen SHM root followed by its visible children in paint order.
 /// The original scene remains intact in case the worker must fall back.
