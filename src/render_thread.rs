@@ -696,6 +696,10 @@ impl Render {
             })
         {
             let client_pixels = vulkan.client_pixels();
+            let uploads = crate::profiling::FrameUploads {
+                client_shm: vulkan.client_upload(),
+                ..Default::default()
+            };
             // Returning to shell composition must not reuse the retained GLES
             // picture or its damage history from before this client frame.
             self.discard_desktop();
@@ -710,7 +714,7 @@ impl Render {
             if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
                 if let Err(error) = trace.record(origin, route,
                     self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
-                    [start, start, start, start], client_pixels, &[], Default::default(), Default::default()) {
+                    [start, start, start, start], client_pixels, &[], Default::default(), uploads) {
                     eprintln!("Could not write Vulkan fullscreen trace: {error}");
                     self.stop_trace();
                 }

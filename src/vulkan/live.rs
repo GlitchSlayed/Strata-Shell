@@ -55,6 +55,7 @@ enum ClientDraw<'a> {
 struct ShmUpload {
     frames: Frames,
     textures: Vec<LayerTexture>,
+    resident_prefix: usize,
 }
 
 impl ShmUpload {
@@ -92,6 +93,7 @@ struct Output {
     shm: Option<ShmUpload>,
     shm_stamps: Vec<crate::client_scene::ShmStamp>,
     client_pixels: [i64; 2],
+    client_upload: crate::shell_ui::raster_texture::Upload,
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     size: Size<i32, Physical>,
@@ -360,6 +362,7 @@ impl Presentation {
             shm: None,
             shm_stamps: Vec::new(),
             client_pixels: [0; 2],
+            client_upload: Default::default(),
             stage,
             size,
             frames,
@@ -419,6 +422,13 @@ impl Presentation {
             .renderer
             .bind(&mut self.output.as_mut().unwrap().stage)?;
         Ok((&mut self.renderer, fb))
+    }
+
+    pub(crate) fn client_upload(&self) -> crate::shell_ui::raster_texture::Upload {
+        self.output
+            .as_ref()
+            .map(|o| o.client_upload)
+            .unwrap_or_default()
     }
 
     pub(crate) fn client_pixels(&self) -> [i64; 2] {
@@ -541,10 +551,24 @@ impl Presentation {
             .as_ref()
             .is_none_or(|upload| !upload.matches(scene))
         {
-            // All previous client submissions have retired. Drop the old
-            // staging ring before allocating a differently shaped tree.
-            output.shm = None;
-            let allocate = || -> Result<ShmUpload, Error> {
+            // Adding or removing a child changes the ring shape but need not
+            // recreate the opaque root. Retain its texture only against the
+            // last successful stamp. The old ring and all other images retire
+            // before allocating the replacement.
+            let mut root = output
+                .shm
+                .take()
+                .filter(|upload| upload.resident_prefix != 0)
+                .filter(|_| {
+                    output
+                        .shm_stamps
+                        .first()
+                        .is_some_and(|stamp| stamp.same_pixels(&scene.layers[0]))
+                })
+                .and_then(|upload| upload.textures.into_iter().next())
+                .map(|texture| texture.source);
+            let resident_prefix = usize::from(root.is_some());
+            let mut allocate = || -> Result<ShmUpload, Error> {
                 let mut offset = 0;
                 let mut textures = Vec::with_capacity(scene.layers.len());
                 for layer in &scene.layers {
@@ -556,12 +580,17 @@ impl Presentation {
                     let end = offset + shm_bytes(size.into()).ok_or(InvalidShm)?;
                     textures.push(LayerTexture {
                         range: offset..end,
-                        source: super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
+                        source: match root.take() {
+                            Some(previous) => previous,
+                            None => super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
+                        },
                         sample: super::sampled_present::shm_sample(layer),
+                        upload: true,
                     });
                     offset = end;
                 }
                 Ok(ShmUpload {
+                    resident_prefix,
                     frames: Frames::new(
                         &self.gpu,
                         &self.device.0,
@@ -611,7 +640,11 @@ impl Presentation {
             }
             return Err(error);
         }
-        self.output.as_mut().unwrap().shm_stamps = next;
+        let output = self.output.as_mut().unwrap();
+        if let Some(upload) = output.shm.as_mut() {
+            upload.resident_prefix = next.len();
+        }
+        output.shm_stamps = next;
         if !self.client_active {
             eprintln!("Vulkan sampled fullscreen XRGB client without GLES composition");
             self.client_active = true;
@@ -626,6 +659,7 @@ impl Presentation {
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
+        output.client_upload = Default::default();
         let (client, acquire, slot) = match client {
             Some(ClientDraw::Prime(source, fd)) => (
                 Some(Client::Prime(source)),
@@ -636,13 +670,21 @@ impl Presentation {
                 let upload = output.shm.as_mut().ok_or(InvalidShm)?;
                 let slot = upload.frames.begin()?;
                 let pixels = slot.mapped()?;
-                // Copy the complete tree before acquiring WSI. A bad pool,
+                // Copy all changed layers before acquiring WSI. A bad pool,
                 // stale attachment or unsupported format rejects the entire
                 // client draw without sampling any previous layer contents.
                 for (i, (layer, texture)) in
                     scene.layers.iter().zip(&mut upload.textures).enumerate()
                 {
                     texture.sample = super::sampled_present::shm_sample(layer);
+                    texture.upload = i >= upload.resident_prefix
+                        || !output
+                            .shm_stamps
+                            .get(i)
+                            .is_some_and(|stamp| stamp.same_pixels(layer));
+                    if !texture.upload {
+                        continue;
+                    }
                     let packed = smithay::wayland::shm::with_buffer_contents(
                         &layer.buffer,
                         |pool, len, info| {
@@ -660,6 +702,8 @@ impl Presentation {
                     if !matches!(packed, Ok(true)) {
                         return Err(InvalidShm.into());
                     }
+                    output.client_upload.calls += 1;
+                    output.client_upload.bytes += texture.range.len();
                 }
                 (Some(Client::Shm(&upload.textures)), None, slot)
             }

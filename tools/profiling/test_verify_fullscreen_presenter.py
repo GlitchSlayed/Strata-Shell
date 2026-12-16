@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from verify_fullscreen_presenter import check_damage, check_route, expected_frame, pattern, verify
+from verify_fullscreen_presenter import check_damage, check_route, check_uploads, expected_frame, pattern, verify
 
 
 def png(image):
@@ -58,6 +58,15 @@ class FullscreenPresenter(unittest.TestCase):
         self.assertEqual(expected_frame(18).getpixel((0, 0))[1:], (5, 9))
         self.assertEqual(expected_frame(18).getpixel((1279, 799))[1:], (89, 55))
         self.assertEqual(expected_frame(19).getcolors(), [(1280 * 800, (33, 164, 89))])
+
+    def test_client_uploads_reject_repeated_root_copies_and_missing_patches(self):
+        check_uploads(21, 1, 128 * 96 * 4)
+        check_uploads(22, 0, 0)
+        check_uploads(31, 1, 12 * 8 * 4)
+        for args in ((22, 1, 128 * 96 * 4), (29, 1, 1280 * 800 * 4),
+                     (31, 0, 0), (33, 2, 128 * 96 * 4)):
+            with self.assertRaises(ValueError):
+                check_uploads(*args)
 
     def test_child_moves_repair_old_and_new_areas(self):
         old = expected_frame(21)

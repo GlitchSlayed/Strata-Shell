@@ -187,7 +187,8 @@ class FrameGroup:
         times = ("scene_us", "compose_us", "output_us", "submit_us", "render_us")
         counters = ("transition_draws", "transition_regions", "transition_source_preparations",
                     "transition_textured_layers", "overlay_uploads", "overlay_upload_bytes",
-                    "stage_clips", "stage_pixels", "banner_underlay_uploads", "banner_underlay_upload_bytes")
+                    "stage_clips", "stage_pixels", "banner_underlay_uploads", "banner_underlay_upload_bytes",
+                    "client_shm_uploads", "client_shm_upload_bytes")
         self.times = {field: [] for field in times if field in row}
         self.totals = {field: 0 for field in counters if field in row}
         self.repairs = RepairGroups(("output_us", "submit_us")) if "damage_pixels" in row else None

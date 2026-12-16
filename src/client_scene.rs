@@ -58,6 +58,18 @@ pub(crate) struct ShmStamp {
 
 #[cfg(feature = "vulkan")]
 impl ShmStamp {
+    /// Changing only the destination, viewport, orientation or opacity does
+    /// not alter texels. An attachment identity alone is insufficient because
+    /// a client may damage and recommit the same SHM buffer.
+    pub(crate) fn same_pixels(&self, layer: &ShmLayer) -> bool {
+        self.surface == layer.surface
+            && self.attachment
+                == smithay::backend::renderer::element::Id::from_wayland_resource(&*layer.buffer)
+            && self.commit == layer.damage.current_commit()
+            && self.raster == layer.raster
+            && self.opaque == layer.opaque
+    }
+
     fn same_mapping(&self, old: &Self) -> bool {
         self.surface == old.surface
             && self.raster == old.raster

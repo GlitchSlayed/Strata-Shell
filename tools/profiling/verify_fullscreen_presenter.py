@@ -1,6 +1,5 @@
 """Check a real fullscreen PRIME client, then its SHM replacement, on a private host."""
 import argparse
-import csv
 import io
 import subprocess
 import time
@@ -8,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from verify_fullscreen_churn import pattern, read_route
+from verify_fullscreen_churn import pattern, read_route, read_submitted
 
 
 def child_damage_frame(stage):
@@ -28,6 +27,15 @@ def child_damage_frame(stage):
         position = (1210, 740)
     image.paste(tile, position)
     return image
+
+
+def check_uploads(stage, calls, volume):
+    if stage in (21, 30, 31, 33):
+        # Initial child, return from offscreen, and both replacement buffers.
+        if calls != 1 or not 0 < volume <= 128 * 96 * 4:
+            raise ValueError(f"Stage {stage}: expected only one tile upload, got {calls}, {volume}")
+    elif calls or volume:
+        raise ValueError(f"Stage {stage}: unchanged texels uploaded: {calls}, {volume}")
 
 
 def check_damage(stage, damage, repair):
@@ -117,6 +125,7 @@ def main(args):
                        "tree", "argb") + ("shm",) * 9 + ("resized", "shm")
             sources += ("tree",) * 8 + ("shm",) + ("tree",) * 4 + ("shm",)
             partial = 0
+            calls = volume = 0
             for stage, source in enumerate(sources):
                 expected = f"fullscreen {source} 1280 800"
                 for line in process.stdout:
@@ -128,19 +137,21 @@ def main(args):
                 else:
                     raise RuntimeError(f"Client exited before {source}")
                 verify(args.capture, stage)
-                before = check_route(args.mode, source, read_route(args.trace), before)
+                submitted = read_submitted(args.trace)
+                before = check_route(args.mode, source, [row["view"] for row in submitted], before)
                 if stage >= 21 and args.mode == "sampled":
-                    with args.trace.open(newline="") as stream:
-                        submitted = [row for row in csv.DictReader(stream)
-                                     if row["origin"] == "dispatch" and row["submitted"] == "1"]
-                    row = submitted[before - 1]
+                    row = submitted[-1]
+                    check_uploads(stage, int(row["client_shm_uploads"]), int(row["client_shm_upload_bytes"]))
+                    calls += int(row["client_shm_uploads"])
+                    volume += int(row["client_shm_upload_bytes"])
                     partial += check_damage(stage, int(row["damage_pixels"]), int(row["repair_pixels"]))
                 process.stdin.write("\n")
                 process.stdin.flush()
             if args.mode == "sampled":
                 if not partial:
                     raise RuntimeError("No partial SHM swapchain repair was observed")
-                print(f"Verified {partial}/14 partial repairs for SHM-only changes")
+                print(f"Verified {partial}/14 partial repairs for SHM-only changes; "
+                      f"{calls} staging uploads, {volume:,} bytes")
             if process.wait(timeout=8):
                 raise RuntimeError("Fullscreen client release check failed")
         finally:

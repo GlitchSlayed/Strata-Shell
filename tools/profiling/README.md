@@ -659,6 +659,8 @@ The CSV records a monotonic timestamp, PID, TID, texture name, width, height, ca
 
 Frames recorded with `--frames` include `overlay_uploads` and `overlay_upload_bytes`. These count successful GLES transfers for the main RGBA shell raster. A reused texture contributes zero. The counters exclude client buffers, wallpaper, blur targets, foreground sprites and separately imported transition sources. The separate `banner_underlay_uploads` and `banner_underlay_upload_bytes` columns count transfers for shell content under an overlapping notification. A first import counts the whole lower raster. Subsequent snapshots can reuse the texture or upload changed regions. Per-view reports sum these counters for submitted frames when the columns are present.
 
+The optional `client_shm_uploads` and `client_shm_upload_bytes` columns count client SHM copies into the sampled Vulkan path only, excluding instance records and row padding. A zero for a composed or PRIME frame does not measure GLES client transfers. Use `damage_pixels` for changes from the last presented output and `repair_pixels` for the actual redraw including that swapchain image’s age.
+
 The overlay damage evidence bundle contains fresh shell processes at 125% and 175%. A private nested Weston seat alternates Left and Right in the open calendar. Each sample waits for a submitted frame and the expected focused date. The tracer observes texture calls on the GLES dispatch table. The first two presses warm the renderer. Run the checker from the extracted bundle to compare the 24 remaining observations and all four full RGB host captures.
 
 ```sh

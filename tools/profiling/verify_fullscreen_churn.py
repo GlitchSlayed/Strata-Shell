@@ -9,10 +9,14 @@ import time
 from PIL import Image, ImageChops
 
 
-def read_route(trace):
+def read_submitted(trace):
     with trace.open(newline="") as stream:
-        return [row["view"] for row in csv.DictReader(stream)
+        return [row for row in csv.DictReader(stream)
                 if row["submitted"] == "1" and row["origin"] == "dispatch"]
+
+
+def read_route(trace):
+    return [row["view"] for row in read_submitted(trace)]
 
 
 def pattern(stage, size=(1280, 800)):
