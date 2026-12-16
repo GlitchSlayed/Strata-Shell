@@ -10,6 +10,8 @@ use smithay::{
 use std::{ffi::OsString, path::Path};
 
 mod dmabuf;
+#[cfg(test)]
+pub(crate) use dmabuf::verify_detached_clients;
 mod frames;
 mod live;
 pub(crate) use live::Presentation;

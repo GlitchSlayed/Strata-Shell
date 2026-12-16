@@ -1,11 +1,18 @@
-//! One reusable, tightly packed BGRA source for the diagnostic scene.
+//! Sample BGRA images from staging memory or explicit-modifier DMA-BUFs.
 //! The worker keeps the descriptor immutable until all draws have retired.
-use super::{Error, PhysicalDevice, vk};
+use super::{
+    Error, PhysicalDevice,
+    dmabuf::{ImageUse, Imported},
+    vk,
+};
 use gpu_allocator::{
     MemoryLocation,
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
-use smithay::reexports::ash::Device;
+use smithay::{
+    backend::allocator::{Buffer, Fourcc, dmabuf::Dmabuf},
+    reexports::ash::Device,
+};
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
@@ -16,12 +23,33 @@ const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-pub(super) struct Source {
+struct Uploaded {
     device: Device,
     allocator: Allocator,
     memory: Option<Allocation>,
     image: vk::Image,
     extent: vk::Extent3D,
+}
+
+impl Drop for Uploaded {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_image(self.image, None) };
+        if let Some(memory) = self.memory.take()
+            && let Err(error) = self.allocator.free(memory)
+        {
+            eprintln!("Vulkan source cleanup failed: {error}");
+        }
+    }
+}
+
+enum Backing {
+    Staged(Box<Uploaded>),
+    Imported { image: Imported, family: u32 },
+}
+
+pub(super) struct Source {
+    device: Device,
+    backing: Backing,
     view: vk::ImageView,
     sampler: vk::Sampler,
     pool: vk::DescriptorPool,
@@ -37,20 +65,15 @@ impl Drop for Source {
             self.device.destroy_descriptor_set_layout(self.layout, None);
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_image_view(self.view, None);
-            self.device.destroy_image(self.image, None);
         }
-        if let Some(memory) = self.memory.take()
-            && let Err(error) = self.allocator.free(memory)
-        {
-            eprintln!("Vulkan source cleanup failed: {error}");
-        }
+        // The backing owns the image and outlives its view.
     }
 }
 
 impl Source {
     pub fn new(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D) -> Result<Self, Error> {
         let allocator = super::allocator(gpu, device)?;
-        let mut source = Self {
+        let mut source = Box::new(Uploaded {
             device: device.clone(),
             allocator,
             memory: None,
@@ -60,12 +83,7 @@ impl Source {
                 depth: 1,
             },
             image: vk::Image::null(),
-            view: vk::ImageView::null(),
-            sampler: vk::Sampler::null(),
-            pool: vk::DescriptorPool::null(),
-            layout: vk::DescriptorSetLayout::null(),
-            set: vk::DescriptorSet::null(),
-        };
+        });
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(FORMAT)
@@ -88,9 +106,49 @@ impl Source {
                         allocation_scheme: AllocationScheme::DedicatedImage(source.image),
                     })?);
             device.bind_image_memory(source.image, memory.memory(), memory.offset())?;
+        }
+        Self::with_backing(device, Backing::Staged(source), false)
+    }
+
+    pub fn from_dmabuf(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        buffer: Dmabuf,
+        expected: vk::Extent2D,
+    ) -> Result<Self, Error> {
+        if buffer.width() != expected.width || buffer.height() != expected.height {
+            return Err("unexpected DMA-BUF sampling extent".into());
+        }
+        let opaque = buffer.format().code == Fourcc::Xrgb8888;
+        let image = Imported::new(gpu, device, buffer, vk::ImageUsageFlags::SAMPLED)?;
+        Self::with_backing(device, Backing::Imported { image, family }, opaque)
+    }
+
+    fn with_backing(device: &Device, backing: Backing, opaque: bool) -> Result<Self, Error> {
+        let image = match &backing {
+            Backing::Staged(upload) => upload.image,
+            Backing::Imported { image, .. } => image.image,
+        };
+        let mut source = Self {
+            device: device.clone(),
+            backing,
+            view: vk::ImageView::null(),
+            sampler: vk::Sampler::null(),
+            pool: vk::DescriptorPool::null(),
+            layout: vk::DescriptorSetLayout::null(),
+            set: vk::DescriptorSet::null(),
+        };
+        let mut components = vk::ComponentMapping::default();
+        if opaque {
+            // XRGB padding is not alpha. Never let it punch holes in the scene.
+            components.a = vk::ComponentSwizzle::ONE;
+        }
+        unsafe {
             source.view = device.create_image_view(
                 &vk::ImageViewCreateInfo::default()
-                    .image(source.image)
+                    .image(image)
+                    .components(components)
                     .format(FORMAT)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .subresource_range(COLOR),
@@ -148,7 +206,36 @@ impl Source {
         Ok(source)
     }
 
-    pub fn upload(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
+    pub fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
+        match &self.backing {
+            Backing::Staged(upload) => upload.record(cmd, staging),
+            Backing::Imported { image, family } => {
+                let [acquire, _] = image.ownership(*family, ImageUse::Sampled);
+                unsafe {
+                    self.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&[acquire]),
+                    )
+                };
+            }
+        }
+    }
+
+    pub fn release(&self, cmd: vk::CommandBuffer) {
+        if let Backing::Imported { image, family } = &self.backing {
+            let [_, release] = image.ownership(*family, ImageUse::Sampled);
+            unsafe {
+                self.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&[release]),
+                )
+            };
+        }
+    }
+}
+
+impl Uploaded {
+    fn record(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
         use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
         let image = vk::ImageMemoryBarrier2::default()
             .image(self.image)

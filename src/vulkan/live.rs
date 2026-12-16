@@ -320,9 +320,9 @@ impl Presentation {
                 .repair(&changed, age, Region::from_size(output.size));
             let image = output.images[index as usize];
             let done = output.presented[index as usize];
-            let [mut acquire, mut release] = output.source.ownership(self.family, true);
-            acquire.dst_stage_mask = vk::PipelineStageFlags2::BLIT;
-            release.src_stage_mask = vk::PipelineStageFlags2::BLIT;
+            let [acquire, release] = output
+                .source
+                .ownership(self.family, super::dmabuf::ImageUse::BlitSource);
             let dest = vk::ImageMemoryBarrier2::default()
                 .image(image)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)

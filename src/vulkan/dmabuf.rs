@@ -17,6 +17,41 @@ use std::{
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 
+#[derive(Clone, Copy)]
+pub(super) enum ImageUse {
+    CopySource,
+    CopyTarget,
+    BlitSource,
+    Sampled,
+}
+
+fn validate_layout(buffer: &Dmabuf, max_dimension: u32) -> Result<(), Error> {
+    let size = buffer.size();
+    if size.w <= 0
+        || size.h <= 0
+        || buffer.width() > max_dimension
+        || buffer.height() > max_dimension
+    {
+        return Err("DMA-BUF extent outside device limits".into());
+    }
+    if !buffer.flags().is_empty() {
+        return Err("unsupported DMA-BUF flags".into());
+    }
+    let format = buffer.format();
+    if !matches!(format.code, Fourcc::Argb8888 | Fourcc::Xrgb8888)
+        || format.modifier == Modifier::Invalid
+    {
+        return Err("expected an explicit ARGB8888 or XRGB8888 layout".into());
+    }
+    if format.modifier == Modifier::Linear {
+        let stride = buffer.strides().next().ok_or("missing linear plane")?;
+        if buffer.num_planes() != 1 || u64::from(stride) < u64::from(buffer.width()) * 4 {
+            return Err("invalid linear BGRA8 plane count or stride".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Imported {
     device: Device,
     pub(super) image: vk::Image,
@@ -40,13 +75,8 @@ impl Imported {
         buffer: Dmabuf,
         usage: vk::ImageUsageFlags,
     ) -> Result<Self, Error> {
-        let format = buffer.format();
-        if !matches!(format.code, Fourcc::Argb8888 | Fourcc::Xrgb8888)
-            || format.modifier == Modifier::Invalid
-        {
-            return Err("expected an explicit ARGB8888 or XRGB8888 layout".into());
-        }
-        let modifier = u64::from(format.modifier);
+        validate_layout(&buffer, gpu.limits().max_image_dimension2_d)?;
+        let modifier = u64::from(buffer.format().modifier);
         let caps = gpu
             .get_format_modifier_properties(FORMAT)?
             .into_iter()
@@ -67,6 +97,14 @@ impl Imported {
             .try_clone_to_owned()?;
         let file = File::from(fd);
         let metadata = file.metadata()?;
+        if buffer.format().modifier == Modifier::Linear {
+            let offset = u64::from(buffer.offsets().next().ok_or("missing linear offset")?);
+            let stride = u64::from(buffer.strides().next().ok_or("missing linear stride")?);
+            let last_row = offset + (u64::from(buffer.height()) - 1) * stride;
+            if last_row + u64::from(buffer.width()) * 4 > metadata.len() {
+                return Err("linear DMA-BUF exceeds its allocation".into());
+            }
+        }
         use std::os::unix::fs::MetadataExt;
         for plane in handles {
             let other = File::from(plane.try_clone_to_owned()?).metadata()?;
@@ -147,13 +185,30 @@ impl Imported {
     pub(super) fn ownership(
         &self,
         family: u32,
-        source: bool,
+        usage: ImageUse,
     ) -> [vk::ImageMemoryBarrier2<'static>; 2] {
         use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
-        let (layout, access) = if source {
-            (Layout::TRANSFER_SRC_OPTIMAL, Access::TRANSFER_READ)
-        } else {
-            (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE)
+        let (layout, stage, access) = match usage {
+            ImageUse::CopySource => (
+                Layout::TRANSFER_SRC_OPTIMAL,
+                Stage::COPY,
+                Access::TRANSFER_READ,
+            ),
+            ImageUse::CopyTarget => (
+                Layout::TRANSFER_DST_OPTIMAL,
+                Stage::COPY,
+                Access::TRANSFER_WRITE,
+            ),
+            ImageUse::BlitSource => (
+                Layout::TRANSFER_SRC_OPTIMAL,
+                Stage::BLIT,
+                Access::TRANSFER_READ,
+            ),
+            ImageUse::Sampled => (
+                Layout::SHADER_READ_ONLY_OPTIMAL,
+                Stage::FRAGMENT_SHADER,
+                Access::SHADER_SAMPLED_READ,
+            ),
         };
         let barrier = vk::ImageMemoryBarrier2::default()
             .image(self.image)
@@ -169,14 +224,14 @@ impl Imported {
                 .dst_queue_family_index(family)
                 .old_layout(Layout::GENERAL)
                 .new_layout(layout)
-                .dst_stage_mask(Stage::COPY)
+                .dst_stage_mask(stage)
                 .dst_access_mask(access),
             barrier
                 .src_queue_family_index(family)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
                 .old_layout(layout)
                 .new_layout(Layout::GENERAL)
-                .src_stage_mask(Stage::COPY)
+                .src_stage_mask(stage)
                 .src_access_mask(access),
         ]
     }
@@ -257,8 +312,8 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
     // foreign ownership. The next submission acquires the intermediate via sync_file.
     for (index, (src, dst)) in [(&src, &bridge), (&bridge, &dst)].into_iter().enumerate() {
         let slot = frames.begin()?;
-        let [acquire_src, release_src] = src.ownership(family, true);
-        let [acquire_dst, release_dst] = dst.ownership(family, false);
+        let [acquire_src, release_src] = src.ownership(family, ImageUse::CopySource);
+        let [acquire_dst, release_dst] = dst.ownership(family, ImageUse::CopyTarget);
         let done = &releases[index];
         unsafe {
             let wait = if let Some(fence) = previous.take() {
@@ -338,5 +393,150 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         return Err("DMA-BUF round-trip pixel mismatch".into());
     }
     println!("  verified {W}x{H} GBM DMA-BUF copy and sync_file acquire/release");
+    verify_sampling(gpu, device, family, &gbm)
+}
+
+fn sample_buffer(gbm: &GbmDevice<File>, format: Fourcc) -> Result<GbmBuffer, Error> {
+    use super::offscreen::SIZE;
+    let bo = gbm.create_buffer_object_with_modifiers::<()>(
+        SIZE.width,
+        SIZE.height,
+        format,
+        [Modifier::Linear].into_iter(),
+    )?;
+    Ok(GbmBuffer::from_bo(bo, false))
+}
+
+fn paint_sample(input: &mut GbmBuffer, format: Fourcc, seed: u8) -> Result<(), Error> {
+    use super::offscreen::{self, SIZE};
+    input.map_mut(0, 0, SIZE.width, SIZE.height, |map| {
+        let stride = map.stride() as usize;
+        for y in 0..SIZE.height as usize {
+            let start = y * stride;
+            let row = &mut map.buffer_mut()[start..start + SIZE.width as usize * 4];
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&offscreen::pattern(x, y, seed));
+                if format == Fourcc::Xrgb8888 {
+                    pixel[3] = 0;
+                }
+            }
+        }
+    })?;
     Ok(())
+}
+
+fn verify_sampling(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    gbm: &GbmDevice<File>,
+) -> Result<(), Error> {
+    use super::offscreen::{self, SIZE};
+    for format in [Fourcc::Xrgb8888, Fourcc::Argb8888] {
+        let mut input = sample_buffer(gbm, format)?;
+        // One image and descriptor across repeated foreign ownership transfers.
+        // The previous read fence is complete before the CPU producer maps again.
+        offscreen::verify_imported(gpu, device, family, input.export()?, |frame| {
+            let seed = (frame as u8).wrapping_mul(66) | u8::from(format == Fourcc::Argb8888);
+            paint_sample(&mut input, format, seed)?;
+            Ok(seed)
+        })?;
+        println!(
+            "  verified 4 × {}x{} sampled {format:?} DMA-BUF frames",
+            SIZE.width, SIZE.height
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::allocator::dmabuf::DmabufFlags;
+
+    #[test]
+    fn checks_layout_before_import() {
+        let valid = |size, format, modifier, flags, stride| {
+            let mut builder = Dmabuf::builder(size, format, modifier, flags);
+            builder.add_plane(OwnedFd::from(tempfile::tempfile().unwrap()), 0, stride);
+            validate_layout(&builder.build().unwrap(), 4096).is_ok()
+        };
+        let linear = Modifier::Linear;
+        let plain = DmabufFlags::empty();
+        let rgb = Fourcc::Xrgb8888;
+        assert!(valid((32, 32), rgb, linear, plain, 128));
+        assert!(valid((31, 32), Fourcc::Argb8888, linear, plain, 160));
+        assert!(!valid((32, 32), rgb, linear, plain, 127));
+        assert!(!valid((32, 0), rgb, linear, plain, 128));
+        assert!(!valid((32, 4097), rgb, linear, plain, 128));
+        assert!(!valid((32, 32), rgb, linear, DmabufFlags::Y_INVERT, 128));
+        assert!(!valid((32, 32), rgb, Modifier::Invalid, plain, 128));
+        assert!(!valid((32, 32), Fourcc::Nv12, linear, plain, 128));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_detached_clients() -> Result<(), Error> {
+    use super::{
+        DrmNode, Instance, Probe, Version,
+        offscreen::{self, SIZE},
+    };
+    use smithay::wayland::dmabuf::get_dmabuf;
+
+    let path = std::env::var_os("STRATA_VULKAN_TEST_RENDER_NODE")
+        .ok_or("set STRATA_VULKAN_TEST_RENDER_NODE to a matching render node")?;
+    let node = DrmNode::from_path(std::path::Path::new(&path))?;
+    let instance = Instance::new(Version::VERSION_1_3, None)?;
+    let gpu = PhysicalDevice::enumerate(&instance)?
+        .find(|gpu| gpu.render_node().ok().flatten() == Some(node))
+        .ok_or("no Vulkan GPU matched the requested render node")?;
+    let gbm = GbmDevice::new(
+        File::options()
+            .read(true)
+            .write(true)
+            .open(node.dev_path().ok_or("missing render device path")?)?,
+    )?;
+    let mut layouts = Vec::new();
+    for (format, seed) in [(Fourcc::Xrgb8888, 44), (Fourcc::Argb8888, 155)] {
+        let mut input = sample_buffer(&gbm, format)?;
+        paint_sample(&mut input, format, seed)?;
+        layouts.push(input.export()?);
+    }
+    // Only this private test socket advertises the fixture layouts. The harness
+    // asserts no release before detach, then one release per retired attachment.
+    crate::client_sync::tests::with_client_buffers(
+        layouts,
+        None,
+        |request| {
+            let buffer = &request.buffer;
+            let valid = buffer.width() == SIZE.width
+                && buffer.height() == SIZE.height
+                && buffer.flags().is_empty()
+                && buffer.format().modifier == Modifier::Linear
+                && matches!(buffer.format().code, Fourcc::Xrgb8888 | Fourcc::Argb8888);
+            request.finish(valid);
+        },
+        |held| -> Result<(), Error> {
+            let inputs = held
+                .iter()
+                .map(|buffer| get_dmabuf(buffer).cloned())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "expected DMA-BUF attachment")?;
+            assert_eq!(inputs.len(), 2);
+            // Move only immutable layouts into the render worker; the harness
+            // retains protocol buffers until all submitted commands have retired.
+            std::thread::spawn(move || {
+                super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
+                    for (input, seed) in inputs.into_iter().zip([44, 155]) {
+                        offscreen::verify_imported(&gpu, device, family, input, |_| Ok(seed))?;
+                    }
+                    Ok(())
+                })
+                .map_err(|err| err.to_string())
+            })
+            .join()
+            .expect("DMA-BUF render worker")?;
+            Ok(())
+        },
+    )
 }

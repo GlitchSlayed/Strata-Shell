@@ -479,11 +479,18 @@ fn validation_without_frames_bounds_work_and_replies_to_abandoned_requests() {
     );
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires an isolated Wayland runtime and a matching Vulkan DRM render node"]
+fn samples_detached_prime_buffers() {
+    crate::vulkan::verify_detached_clients().unwrap();
+}
+
 /// Deliver real PRIME fds via linux-dmabuf. Retain the applied attachments through
 /// the consumer callback, including while the client detaches every surface.
 pub(crate) fn with_client_buffers<R>(
     layouts: Vec<Dmabuf>,
-    profile: crate::kms::client_profile::ClientProfile,
+    profile: Option<crate::kms::client_profile::ClientProfile>,
     validate: impl Fn(Import) + 'static,
     consume: impl FnOnce(&[smithay::backend::renderer::utils::Buffer]) -> R,
 ) -> R {
@@ -500,7 +507,7 @@ pub(crate) fn with_client_buffers<R>(
             timelines: None,
         },
         validate,
-        Some(profile),
+        profile,
         |state, mapped| {
             if mapped == 0 {
                 // Finish all TEST_ONLY requests before changing this fixture’s CRTC routing.
@@ -524,9 +531,9 @@ pub(crate) fn with_client_buffers<R>(
         move |session| {
             let q = session.queue.handle();
             let dma: dma::ZwpLinuxDmabufV1 = session.globals.bind(&q, 3..=3, ()).unwrap();
-            let releases = Arc::new(AtomicUsize::new(0));
             let mut windows = Vec::new();
             for buffer in layouts {
+                let releases = Arc::new(AtomicUsize::new(0));
                 let params = dma.create_params(&q, ());
                 let modifier = u64::from(buffer.format().modifier);
                 for (i, ((fd, offset), stride)) in buffer
@@ -556,22 +563,24 @@ pub(crate) fn with_client_buffers<R>(
                 let surface = session.surface();
                 surface.attach(Some(&wire), 0, 0);
                 surface.commit();
-                windows.push((surface, wire));
+                windows.push((surface, wire, releases));
                 session.check(0, windows.len());
                 // A repeated state-only commit must not enqueue another KMS test.
                 windows.last().unwrap().0.commit();
                 session.roundtrip();
             }
-            for (surface, _) in &windows {
+            for (surface, _, _) in &windows {
                 surface.attach(None, 0, 0);
                 surface.commit();
             }
             session.roundtrip();
-            assert_eq!(releases.load(Ordering::Relaxed), 0);
+            for (_, _, releases) in &windows {
+                assert_eq!(releases.load(Ordering::Relaxed), 0);
+            }
             session.check(0, 0);
             session.roundtrip();
-            assert_eq!(releases.load(Ordering::Relaxed), windows.len());
-            for (surface, buffer) in windows {
+            for (surface, buffer, releases) in windows {
+                assert_eq!(releases.load(Ordering::Relaxed), 1);
                 buffer.destroy();
                 surface.destroy();
             }

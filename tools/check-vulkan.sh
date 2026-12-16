@@ -1,6 +1,6 @@
 #!/bin/sh
 # One explicit driver per run. A passing software device must never mask a
-# failure on another ICD, and this check does not certify Linux interop.
+# failure on another ICD. Linux interop requires an explicit render node.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -9,13 +9,23 @@ case "${VK_DRIVER_FILES:-}" in
 esac
 test -r "$VK_DRIVER_FILES" || { echo "Cannot read $VK_DRIVER_FILES" >&2; exit 2; }
 
+if [ "$#" -ne 0 ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != --dmabuf ] ||
+        ! printf '%s\n' "$2" | grep -Eq '^/dev/dri/renderD[0-9]+$' || [ ! -c "$2" ]; then
+        echo "Usage: $0 [--dmabuf /dev/dri/renderD…]" >&2
+        exit 2
+    fi
+    export STRATA_VULKAN_TEST_RENDER_NODE="$2"
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+export XDG_RUNTIME_DIR="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache"
 export XDG_STATE_HOME="$tmp/state" XDG_DATA_HOME="$tmp/data" GSETTINGS_BACKEND=memory
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME"
 export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
-export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+export VK_LAYER_VALIDATE_SYNC=1
 export VK_LOADER_DEBUG=layer
 
 check() {
@@ -36,3 +46,9 @@ check() {
 check cargo run --locked --features vulkan --bin strata-shell -- --check-vulkan --composition
 check cargo test --locked --features vulkan --bin strata-shell vulkan -- \
     --include-ignored --nocapture --test-threads=1
+
+if [ "$#" -ne 0 ]; then
+    check cargo run --locked --features vulkan --bin strata-shell -- --check-vulkan --dmabuf "$2"
+    check cargo test --locked --features vulkan --bin strata-shell \
+        client_sync::tests::samples_detached_prime_buffers -- --ignored --exact --nocapture
+fi

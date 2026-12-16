@@ -14,7 +14,7 @@ use smithay::{
 };
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
-const SIZE: vk::Extent3D = vk::Extent3D {
+pub(super) const SIZE: vk::Extent3D = vk::Extent3D {
     width: 96,
     height: 64,
     depth: 1,
@@ -66,7 +66,10 @@ impl Scene {
         format: vk::Format,
         extent: vk::Extent2D,
     ) -> Result<Self, Error> {
-        let source = Source::new(gpu, device, extent)?;
+        Self::with_source(device, format, Source::new(gpu, device, extent)?)
+    }
+
+    fn with_source(device: &Device, format: vk::Format, source: Source) -> Result<Self, Error> {
         Ok(Self {
             solids: Pipeline::solid(device, format)?,
             textures: Pipeline::sampled(device, format, source.layout)?,
@@ -150,6 +153,73 @@ pub(super) fn verify(
     family: u32,
     clients: &[Option<(&WlBuffer, [u8; 4])>],
 ) -> Result<(), Error> {
+    let source = Source::new(gpu, device, EXTENT)?;
+    verify_frames(gpu, device, family, source, clients.len(), |frame, dst| {
+        let seed = (frame as u8).wrapping_mul(67);
+        let client = clients[frame];
+        if let Some((buffer, _)) = client {
+            with_buffer_contents(buffer, |ptr, len, data| {
+                if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
+                    return Err("unexpected client verification extent".into());
+                }
+                unsafe { upload::pack(ptr, len, data, dst) }
+            })??;
+        } else {
+            let data = BufferData {
+                width: SIZE.width as i32,
+                height: SIZE.height as i32,
+                offset: 4,
+                stride: SIZE.width as i32 * 4 + 8,
+                format: if seed & 1 == 0 {
+                    Format::Xrgb8888
+                } else {
+                    Format::Argb8888
+                },
+            };
+            let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
+            for (y, row) in pool[4..].chunks_exact_mut(data.stride as usize).enumerate() {
+                for (x, pixel) in row[..SIZE.width as usize * 4]
+                    .chunks_exact_mut(4)
+                    .enumerate()
+                {
+                    pixel.copy_from_slice(&pattern(x, y, seed));
+                    if data.format == Format::Xrgb8888 {
+                        pixel[3] = 0;
+                    }
+                }
+            }
+            unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
+        }
+        Ok((client.map(|(_, color)| color), seed))
+    })
+}
+
+const EXTENT: vk::Extent2D = vk::Extent2D {
+    width: SIZE.width,
+    height: SIZE.height,
+};
+
+pub(super) fn verify_imported(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    buffer: smithay::backend::allocator::dmabuf::Dmabuf,
+    mut produce: impl FnMut(usize) -> Result<u8, Error>,
+) -> Result<(), Error> {
+    let source = Source::from_dmabuf(gpu, device, family, buffer, EXTENT)?;
+    verify_frames(gpu, device, family, source, 4, |frame, _| {
+        Ok((None, produce(frame)?))
+    })
+}
+
+fn verify_frames(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    source: Source,
+    count: usize,
+    mut prepare_pixels: impl FnMut(usize, &mut [u8]) -> Result<(Option<[u8; 4]>, u8), Error>,
+) -> Result<(), Error> {
     let allocator = super::allocator(gpu, device)?;
     let image_info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
@@ -211,50 +281,13 @@ pub(super) fn verify(
         unsafe { device.create_image_view(&view_info, None)? },
         |view| unsafe { device.destroy_image_view(view, None) },
     );
-    let extent = vk::Extent2D {
-        width: SIZE.width,
-        height: SIZE.height,
-    };
-    let scene = Scene::new(gpu, device, FORMAT, extent)?;
+    let scene = Scene::with_source(device, FORMAT, source)?;
     let mut frames =
         super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
-    for (frame, &client) in clients.iter().enumerate() {
-        let seed = (frame as u8).wrapping_mul(67);
+    for frame in 0..count {
         let slot = frames.begin()?;
-        let dst = prepare(slot.mapped()?, extent);
-        if let Some((buffer, _)) = client {
-            with_buffer_contents(buffer, |ptr, len, data| {
-                if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
-                    return Err("unexpected client verification extent".into());
-                }
-                unsafe { upload::pack(ptr, len, data, dst) }
-            })??;
-        } else {
-            let data = BufferData {
-                width: SIZE.width as i32,
-                height: SIZE.height as i32,
-                offset: 4,
-                stride: SIZE.width as i32 * 4 + 8,
-                format: if seed & 1 == 0 {
-                    Format::Xrgb8888
-                } else {
-                    Format::Argb8888
-                },
-            };
-            let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
-            for (y, row) in pool[4..].chunks_exact_mut(data.stride as usize).enumerate() {
-                for (x, pixel) in row[..SIZE.width as usize * 4]
-                    .chunks_exact_mut(4)
-                    .enumerate()
-                {
-                    pixel.copy_from_slice(&pattern(x, y, seed));
-                    if data.format == Format::Xrgb8888 {
-                        pixel[3] = 0;
-                    }
-                }
-            }
-            unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
-        }
+        let dst = prepare(slot.mapped()?, EXTENT);
+        let (client, seed) = prepare_pixels(frame, dst)?;
         record(
             device,
             &scene,
@@ -289,7 +322,7 @@ pub(super) fn verify(
         for (index, pixel) in pixels[..BYTES as usize].chunks_exact(4).enumerate() {
             let x = index % SIZE.width as usize;
             let y = index / SIZE.width as usize;
-            let (expected, tolerance) = reference(x, y, client.map(|(_, color)| color), seed);
+            let (expected, tolerance) = reference(x, y, client, seed);
             if pixel
                 .iter()
                 .zip(expected)
@@ -366,7 +399,7 @@ pub(super) fn render(
     extent: vk::Extent2D,
 ) -> vk::ImageMemoryBarrier2<'static> {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
-    scene.source.upload(cmd, staging);
+    scene.source.prepare(cmd, staging);
     let transition = vk::ImageMemoryBarrier2::default()
         .image(image)
         .subresource_range(COLOR)
@@ -427,6 +460,7 @@ pub(super) fn render(
         );
         device.cmd_end_rendering(cmd);
     }
+    scene.source.release(cmd);
     transition
         .old_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)

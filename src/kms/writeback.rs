@@ -246,7 +246,7 @@ fn virtual_output_pixels_match_primary_and_overlay_frames() -> Result<()> {
         let validator = card.clone();
         let captured = crate::client_sync::tests::with_client_buffers(
             layouts,
-            profile,
+            Some(profile),
             move |request| {
                 let valid = Framebuffer::import(&validator, &request.buffer).is_ok();
                 request.finish(valid);
