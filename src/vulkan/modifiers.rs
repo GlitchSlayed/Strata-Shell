@@ -1,4 +1,4 @@
-//! Negotiate the internal composition buffer, not client protocol formats.
+//! Negotiate internal shared buffers, not client protocol formats.
 use super::{Error, PhysicalDevice, external_image, vk};
 use smithay::backend::{
     allocator::{Fourcc, Modifier, dmabuf::Dmabuf},
@@ -7,10 +7,10 @@ use smithay::backend::{
 
 /// Preserve the existing linear path when available. A non-linear choice is
 /// valid only if both the producer and consumer advertise the same layout.
-fn ordered(egl: &[Modifier], vulkan: impl IntoIterator<Item = Modifier>) -> Vec<Modifier> {
+fn ordered(producer: &[Modifier], consumer: impl IntoIterator<Item = Modifier>) -> Vec<Modifier> {
     let mut shared = Vec::new();
-    for value in vulkan {
-        if value != Modifier::Invalid && egl.contains(&value) && !shared.contains(&value) {
+    for value in consumer {
+        if value != Modifier::Invalid && producer.contains(&value) && !shared.contains(&value) {
             shared.push(value);
         }
     }
@@ -29,25 +29,54 @@ pub(super) fn sampled(
         .filter(|f| f.code == Fourcc::Argb8888)
         .map(|f| f.modifier)
         .collect();
+    let shared = ordered(&egl, sampled_imports(gpu)?);
+    if shared.is_empty() {
+        return Err("no explicit ARGB8888 layout is EGL-renderable and Vulkan-sampleable".into());
+    }
+    Ok(shared)
+}
+
+/// Each end imports a separate image with its own usage. Asking for the
+/// combined usage could incorrectly filter valid producer/consumer pairs.
+pub(super) fn fenced(gpu: &PhysicalDevice) -> Result<Vec<Modifier>, Error> {
+    let targets = imports(
+        gpu,
+        vk::ImageUsageFlags::TRANSFER_DST,
+        vk::FormatFeatureFlags::TRANSFER_DST,
+    )?;
+    let shared = ordered(&targets, sampled_imports(gpu)?);
+    if !shared.contains(&Modifier::Linear) {
+        return Err("fenced DMA-BUF check requires a linear control image".into());
+    }
+    Ok(shared)
+}
+
+fn sampled_imports(gpu: &PhysicalDevice) -> Result<Vec<Modifier>, Error> {
+    imports(
+        gpu,
+        vk::ImageUsageFlags::SAMPLED,
+        vk::FormatFeatureFlags::SAMPLED_IMAGE,
+    )
+}
+
+fn imports(
+    gpu: &PhysicalDevice,
+    usage: vk::ImageUsageFlags,
+    feature: vk::FormatFeatureFlags,
+) -> Result<Vec<Modifier>, Error> {
     let bgra = vk::Format::B8G8R8A8_UNORM;
     let mut vulkan = Vec::new();
     for caps in gpu.get_format_modifier_properties(bgra)? {
         let id = caps.drm_format_modifier;
         if (1..=4).contains(&caps.drm_format_modifier_plane_count)
-            && caps
-                .drm_format_modifier_tiling_features
-                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
-            && external_image(gpu, bgra, id, vk::ImageUsageFlags::SAMPLED)?
+            && caps.drm_format_modifier_tiling_features.contains(feature)
+            && external_image(gpu, bgra, id, usage)?
                 .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
         {
             vulkan.push(Modifier::from(id));
         }
     }
-    let shared = ordered(&egl, vulkan);
-    if shared.is_empty() {
-        return Err("no explicit ARGB8888 layout is EGL-renderable and Vulkan-sampleable".into());
-    }
-    Ok(shared)
+    Ok(vulkan)
 }
 
 #[cfg(test)]

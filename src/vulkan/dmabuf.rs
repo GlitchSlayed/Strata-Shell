@@ -439,18 +439,12 @@ fn verify_fenced_sampling(
 ) -> Result<(), Error> {
     use super::offscreen::{self, SIZE};
     let format = Fourcc::Argb8888;
-    let shared = sample_buffer(gbm, format)?.export()?;
+    let layouts = super::modifiers::fenced(gpu)?;
     super::with_device(
         gpu,
         None,
         super::Probe::DmaBuf,
         |producer, producer_family| {
-            let target = Imported::new(
-                gpu,
-                producer,
-                shared.clone(),
-                vk::ImageUsageFlags::TRANSFER_DST,
-            )?;
             // Immutable inputs allow the producer to submit without any host wait
             // or CPU re-map of memory still in use by its prior submission.
             let seeds = [17, 73, 141, 207];
@@ -465,27 +459,56 @@ fn verify_fenced_sampling(
                     vk::ImageUsageFlags::TRANSFER_SRC,
                 )?);
             }
-            let mut frames = Frames::new(gpu, producer, producer_family, 4)?;
-            let mut acquires = 0;
-            let mut releases = 0;
-            offscreen::verify_imported(gpu, consumer, family, shared, |frame, release| {
-                releases += usize::from(release.is_some());
-                let slot = frames.begin()?;
-                record_copy(
+            for modifier in layouts {
+                // Only the immutable seed images are CPU mapped. The shared
+                // target can have tiling and additional metadata planes.
+                let id = u64::from(modifier);
+                let bo = match gbm.create_buffer_object_with_modifiers::<()>(
+                    SIZE.width,
+                    SIZE.height,
+                    format,
+                    [modifier].into_iter(),
+                ) {
+                    Ok(bo) => bo,
+                    Err(e) if modifier != Modifier::Linear => {
+                        eprintln!("  skipped unallocatable fenced modifier {id:#018x}: {e}");
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let shared = GbmBuffer::from_bo(bo, false).export()?;
+                if shared.format().modifier != modifier {
+                    return Err("GBM did not allocate the requested fenced layout".into());
+                }
+                let planes = shared.num_planes();
+                let target = Imported::new(
+                    gpu,
                     producer,
-                    producer_family,
-                    slot.cmd,
-                    &inputs[frame],
-                    &target,
-                    SIZE,
+                    shared.clone(),
+                    vk::ImageUsageFlags::TRANSFER_DST,
+                )?;
+                let mut frames = Frames::new(gpu, producer, producer_family, 4)?;
+                let mut acquires = 0;
+                let mut releases = 0;
+                offscreen::verify_imported(gpu, consumer, family, shared, |frame, release| {
+                    releases += usize::from(release.is_some());
+                    let slot = frames.begin()?;
+                    record_copy(
+                        producer,
+                        producer_family,
+                        slot.cmd,
+                        &inputs[frame],
+                        &target,
+                        SIZE,
+                    );
+                    let acquire = slot.submit_external(gpu, producer, producer_family, release)?;
+                    acquires += usize::from(acquire.is_some());
+                    Ok((seeds[frame], acquire))
+                })?;
+                println!(
+                    "  verified 4 sampled frames on separate logical devices with modifier {id:#018x} ({planes} planes): {acquires} acquire FDs, {releases} release FDs returned to producer (remaining exports signaled)"
                 );
-                let acquire = slot.submit_external(gpu, producer, producer_family, release)?;
-                acquires += usize::from(acquire.is_some());
-                Ok((seeds[frame], acquire))
-            })?;
-            println!(
-                "  verified 4 sampled frames on separate logical devices: {acquires} acquire FDs, {releases} release FDs returned to producer (remaining exports signaled)"
-            );
+            }
             Ok(())
         },
     )
