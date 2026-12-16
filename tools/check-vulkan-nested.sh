@@ -16,12 +16,19 @@ if [[ ${1:-} == --bridge ]]; then
 fi
 client=
 node=
-if (( $# )); then
+pixels=no
+if [[ $# == 1 && $1 == --client-pixels && $bridge == no ]]; then
+    pixels=yes
+    command -v weston-screenshooter >/dev/null || { echo 'Missing weston-screenshooter' >&2; exit 2; }
+    python3 -B -c 'from PIL import Image, ImageChops'
+elif (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge] [--render-node /dev/dri/renderD…] | --client-pixels" >&2
         exit 2
     fi
     node=$2
+fi
+if [[ -n $node || $pixels == yes ]]; then
     client=${STRATA_SYNC_CLIENT_BIN:-${CARGO_TARGET_DIR:-target}/debug/examples/client-buffer-sync}
     [[ -x $client ]] || { echo 'Build the client-buffer-sync example first.' >&2; exit 2; }
 fi
@@ -43,18 +50,19 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DI
 export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 mkdir -p "$HOME" "$XDG_CONFIG_DIRS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 
-dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" <<'SESSION'
+dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" "$pixels" <<'SESSION'
 set -eu
 bin=$1
 bridge=$2
 client=$3
 node=$4
+pixels=$5
 tmp=$XDG_RUNTIME_DIR
 strata=
 weston=
-sampled=
+child=
 cleanup() {
-    for pid in ${sampled:-} ${strata:-} ${weston:-}; do
+    for pid in ${child:-} ${strata:-} ${weston:-}; do
         kill "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
     done
@@ -89,10 +97,69 @@ check() {
     fi
     grep -v '\[Vulkan Loader\]' "$log"
 }
-weston --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
+weston_options=()
+if [[ $pixels == yes ]]; then weston_options+=(--debug); fi
+weston "${weston_options[@]}" --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
     --width=1280 --height=800 --socket=strata-wsi --idle-time=0 >"$tmp/weston.log" 2>&1 &
 weston=$!
 wait_for_socket "$weston" "$tmp/weston.log" strata-wsi
+if [[ $pixels == yes ]]; then
+    # This debug protocol is enabled only on the private, headless host. The
+    # capture client never receives the real user's Wayland connection.
+    cat >"$tmp/capture.sh" <<'CAPTURE'
+set -eu
+cd "$XDG_RUNTIME_DIR"
+WAYLAND_DISPLAY=strata-wsi timeout 5s weston-screenshooter >/dev/null
+set -- wayland-screenshot*.png
+[[ $# == 1 && -s $1 ]]
+cat -- "$1"
+rm -- "$1"
+CAPTURE
+    mkdir -p "$XDG_CONFIG_HOME/strata-shell"
+    printf '%s\n' '{"output_scale":1.0,"import_clocks":false}' >"$XDG_CONFIG_HOME/strata-shell/settings.json"
+    "$bin" --shared-session-bus --fullscreen >"$tmp/outer.log" 2>&1 &
+    strata=$!
+    wait_for_socket "$strata" "$tmp/outer.log"
+    outer=$WAYLAND_DISPLAY
+    for mode in gles blit sampled; do
+        args=()
+        case "$mode" in
+            blit) args+=(--vulkan-present);;
+            sampled) args+=(--vulkan-sampled-present);;
+        esac
+        log="$tmp/$mode.log"
+        WAYLAND_DISPLAY="$outer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+            VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
+            "$bin" --shared-session-bus --fullscreen "${args[@]}" >"$log" 2>&1 &
+        child=$!
+        wait_for_socket "$child" "$log"
+        printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
+        for suite in precommit-child stack; do
+            if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
+                --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \
+                --capture bash "$tmp/capture.sh"; then
+                tail -n 30 "$log" >&2
+                exit 1
+            fi
+        done
+        if ! kill -0 "$child" 2>/dev/null || grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|panicked' "$log"; then
+            cat "$log" >&2
+            exit 1
+        fi
+        if [[ $mode != gles ]]; then
+            if ! grep -q 'Inserted device layer "VK_LAYER_KHRONOS_validation"' "$log" ||
+                ! grep -q "GLES composition via $mode" "$log"; then
+                echo "$mode presenter or validation missing" >&2
+                exit 1
+            fi
+            python3 -B tools/profiling/compare_presenters.py "$tmp/gles" "$tmp/$mode"
+        fi
+        kill "$child"
+        wait "$child" 2>/dev/null || :
+        child=
+    done
+    exit 0
+fi
 # This bus is private to dbus-run-session. Exercise both clients against
 # Strata itself, not the user's compositor or a physical display.
 "$bin" --shared-session-bus --quick-settings >"$tmp/host.log" 2>&1 &
@@ -112,11 +179,11 @@ if [[ -n $client ]]; then
         VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 \
             VK_LOADER_DEBUG=layer "$bin" --shared-session-bus --vulkan-sampled-present \
             --quick-settings >"$tmp/sampled.log" 2>&1 &
-        sampled=$!
-        wait_for_socket "$sampled" "$tmp/sampled.log"
+        child=$!
+        wait_for_socket "$child" "$tmp/sampled.log"
         timeout 20s "$client" --shm
         timeout 20s "$client" --render-node "$node"
-        if ! kill -0 "$sampled" 2>/dev/null ||
+        if ! kill -0 "$child" 2>/dev/null ||
             ! grep -q 'Inserted device layer "VK_LAYER_KHRONOS_validation"' "$tmp/sampled.log" ||
             ! grep -q 'GLES composition via sampled quads' "$tmp/sampled.log" ||
             grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|panicked' "$tmp/sampled.log"; then

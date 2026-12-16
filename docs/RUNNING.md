@@ -173,6 +173,14 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 
 These tests require a compatible render node. The software-only Vulkan check skips the bridge and does not establish DMA-BUF support.
 
+To compare live client pixels, install Python 3 with Pillow and Weston's `weston-screenshooter`, then run the following with the same two debug binaries. This enables Weston's debug protocol **only** on a disposable headless display. Do not enable it on a desktop.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-pixels
+```
+
+The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.
+
 ## Provenance
 
 Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.
