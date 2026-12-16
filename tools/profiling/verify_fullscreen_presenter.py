@@ -32,8 +32,9 @@ def child_damage_frame(stage):
 def check_uploads(stage, calls, volume):
     if stage in (21, 30, 31, 33):
         # Initial child, return from offscreen, and both replacement buffers.
-        if calls != 1 or not 0 < volume <= 128 * 96 * 4:
-            raise ValueError(f"Stage {stage}: expected only one tile upload, got {calls}, {volume}")
+        expected = 12 * 8 * 4 if stage in (31, 33) else 128 * 96 * 4
+        if calls != 1 or volume != expected:
+            raise ValueError(f"Stage {stage}: expected one {expected}-byte upload, got {calls}, {volume}")
     elif calls or volume:
         raise ValueError(f"Stage {stage}: unchanged texels uploaded: {calls}, {volume}")
 

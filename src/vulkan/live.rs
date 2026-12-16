@@ -585,7 +585,7 @@ impl Presentation {
                             None => super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
                         },
                         sample: super::sampled_present::shm_sample(layer),
-                        upload: true,
+                        upload: None,
                     });
                     offset = end;
                 }
@@ -677,14 +677,16 @@ impl Presentation {
                     scene.layers.iter().zip(&mut upload.textures).enumerate()
                 {
                     texture.sample = super::sampled_present::shm_sample(layer);
-                    texture.upload = i >= upload.resident_prefix
-                        || !output
-                            .shm_stamps
-                            .get(i)
-                            .is_some_and(|stamp| stamp.same_pixels(layer));
-                    if !texture.upload {
+                    texture.upload = if i < upload.resident_prefix
+                        && let Some(stamp) = output.shm_stamps.get(i)
+                    {
+                        stamp.upload_region(layer)
+                    } else {
+                        Some(smithay::utils::Rectangle::from_size(layer.raster))
+                    };
+                    let Some(region) = texture.upload else {
                         continue;
-                    }
+                    };
                     let packed = smithay::wayland::shm::with_buffer_contents(
                         &layer.buffer,
                         |pool, len, info| {
@@ -693,17 +695,18 @@ impl Presentation {
                                 || (i != 0 && info.format == Format::Argb8888))
                                 || (info.width, info.height) != layer.raster.into()
                             {
-                                return false;
+                                return None;
                             }
                             let target = &mut pixels[texture.range.clone()];
-                            unsafe { super::upload::pack(pool, len, info, target) }.is_ok()
+                            unsafe { super::upload::pack_region(pool, len, info, region, target) }
+                                .ok()
                         },
                     );
-                    if !matches!(packed, Ok(true)) {
+                    let Ok(Some(bytes)) = packed else {
                         return Err(InvalidShm.into());
-                    }
+                    };
                     output.client_upload.calls += 1;
-                    output.client_upload.bytes += texture.range.len();
+                    output.client_upload.bytes += bytes;
                 }
                 (Some(Client::Shm(&upload.textures)), None, slot)
             }

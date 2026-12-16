@@ -59,7 +59,7 @@ impl Destination<'_> {
 pub(super) struct LayerTexture {
     pub source: Source,
     pub sample: Sample,
-    pub upload: bool,
+    pub upload: Option<smithay::utils::Rectangle<i32, smithay::utils::Buffer>>,
     pub range: std::ops::Range<usize>,
 }
 
@@ -158,7 +158,7 @@ impl Sampled {
             dy: [0., -1.],
             opacity: 1.,
         };
-        let (source, prepare, overlays) = match client {
+        let (source, uploads, overlays) = match client {
             Some(Client::Prime(source)) => {
                 // Client rasters start at the top. Trim rounding overhang at
                 // the right/bottom rather than stretching the extra texels.
@@ -168,14 +168,14 @@ impl Sampled {
                 root_sample.origin = [0., 0.];
                 root_sample.dx = [extent.width as f32 / source.extent.width as f32, 0.];
                 root_sample.dy = [0., extent.height as f32 / source.extent.height as f32];
-                (source, true, &[][..])
+                (source, &[][..], &[][..])
             }
             Some(Client::Shm(layers)) => {
                 let (root, children) = layers.split_first().ok_or("empty SHM scene")?;
                 root_sample = root.sample;
-                (&root.source, root.upload, children)
+                (&root.source, layers, children)
             }
-            None => (&self.source, true, &[][..]),
+            None => (&self.source, &[][..], &[][..]),
         };
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
@@ -204,15 +204,21 @@ impl Sampled {
                 color: vk::ClearColorValue { float32: [0.; 4] },
             })
             .store_op(vk::AttachmentStoreOp::STORE);
-        // Unchanged staged textures remain in SHADER_READ_ONLY_OPTIMAL.
-        // An imported source always needs its foreign ownership acquire.
-        if prepare {
+        if uploads.is_empty() {
+            // External PRIME and GLES stage images always need ownership.
             source.prepare(cmd, slot.staging);
-        }
-        for layer in overlays.iter().filter(|layer| layer.upload) {
-            layer
-                .source
-                .prepare_at(cmd, slot.staging, layer.range.start as u64);
+        } else {
+            // Unchanged staged textures remain in SHADER_READ_ONLY_OPTIMAL.
+            for layer in uploads {
+                if let Some(rect) = layer.upload {
+                    layer.source.prepare_at(
+                        cmd,
+                        slot.staging,
+                        layer.range.start as u64,
+                        Some(rect),
+                    );
+                }
+            }
         }
         unsafe {
             device.cmd_pipeline_barrier2(

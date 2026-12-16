@@ -14,6 +14,8 @@ use smithay::{
     reexports::ash::Device,
 };
 
+type RasterRect = smithay::utils::Rectangle<i32, smithay::utils::Buffer>;
+
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -219,12 +221,18 @@ impl Source {
     }
 
     pub fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
-        self.prepare_at(cmd, staging, 0);
+        self.prepare_at(cmd, staging, 0, None);
     }
 
-    pub fn prepare_at(&self, cmd: vk::CommandBuffer, staging: vk::Buffer, offset: u64) {
+    pub fn prepare_at(
+        &self,
+        cmd: vk::CommandBuffer,
+        staging: vk::Buffer,
+        offset: u64,
+        region: Option<RasterRect>,
+    ) {
         match &self.backing {
-            Backing::Staged(upload) => upload.record(cmd, staging, offset),
+            Backing::Staged(upload) => upload.record(cmd, staging, offset, region),
             Backing::Imported { image, family } => {
                 let [acquire, _] = image.ownership(*family, ImageUse::Sampled);
                 unsafe {
@@ -251,18 +259,45 @@ impl Source {
 }
 
 impl Uploaded {
-    fn record(&self, cmd: vk::CommandBuffer, staging: vk::Buffer, offset: u64) {
+    fn record(
+        &self,
+        cmd: vk::CommandBuffer,
+        staging: vk::Buffer,
+        offset: u64,
+        region: Option<RasterRect>,
+    ) {
         use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
         let image = vk::ImageMemoryBarrier2::default()
             .image(self.image)
             .subresource_range(COLOR)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
-        // A complete overwrite can discard the layout, but must still wait for prior
-        // reads on this queue, even when the next frame uses another staging slot.
+        let (origin, extent) = if let Some(rect) = region {
+            (
+                vk::Offset3D {
+                    x: rect.loc.x,
+                    y: rect.loc.y,
+                    z: 0,
+                },
+                vk::Extent3D {
+                    width: rect.size.w as u32,
+                    height: rect.size.h as u32,
+                    depth: 1,
+                },
+            )
+        } else {
+            (vk::Offset3D::default(), self.extent)
+        };
+        // Only a complete overwrite may discard the previous layout. A
+        // partial transfer needs all unmodified texels from the retired image.
         let upload = image
-            .old_layout(Layout::UNDEFINED)
-            .src_stage_mask(Stage::FRAGMENT_SHADER)
+            .old_layout(if extent == self.extent {
+                Layout::UNDEFINED
+            } else {
+                Layout::SHADER_READ_ONLY_OPTIMAL
+            })
+            .src_stage_mask(Stage::FRAGMENT_SHADER | Stage::COPY)
+            .src_access_mask(Access::SHADER_SAMPLED_READ | Access::TRANSFER_WRITE)
             .new_layout(Layout::TRANSFER_DST_OPTIMAL)
             .dst_stage_mask(Stage::COPY)
             .dst_access_mask(Access::TRANSFER_WRITE);
@@ -275,7 +310,8 @@ impl Uploaded {
             .dst_access_mask(Access::SHADER_SAMPLED_READ);
         let region = vk::BufferImageCopy::default()
             .buffer_offset(offset)
-            .image_extent(self.extent)
+            .image_offset(origin)
+            .image_extent(extent)
             .image_subresource(
                 vk::ImageSubresourceLayers::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)

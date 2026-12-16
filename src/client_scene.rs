@@ -70,6 +70,29 @@ impl ShmStamp {
             && self.opaque == layer.opaque
     }
 
+    /// Preserve unchanged raster texels, including areas not currently
+    /// selected by the viewport. Destination damage and raw image damage
+    /// occupy different coordinate spaces and must not be interchanged.
+    pub(crate) fn upload_region(
+        &self,
+        layer: &ShmLayer,
+    ) -> Option<Rectangle<i32, smithay::utils::Buffer>> {
+        if self.same_pixels(layer) {
+            return None;
+        }
+        let full = Rectangle::from_size(layer.raster);
+        if self.surface == layer.surface
+            && self.raster == layer.raster
+            && self.opaque == layer.opaque
+            && let Some(damage) = layer.damage.damage_since(Some(self.commit))
+            && let Some(bounds) = damage.iter().copied().reduce(Rectangle::merge)
+            && let Some(clipped) = full.intersection(bounds)
+        {
+            return Some(clipped);
+        }
+        Some(full)
+    }
+
     fn same_mapping(&self, old: &Self) -> bool {
         self.surface == old.surface
             && self.raster == old.raster

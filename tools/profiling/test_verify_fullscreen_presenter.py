@@ -64,7 +64,7 @@ class FullscreenPresenter(unittest.TestCase):
         check_uploads(22, 0, 0)
         check_uploads(31, 1, 12 * 8 * 4)
         for args in ((22, 1, 128 * 96 * 4), (29, 1, 1280 * 800 * 4),
-                     (31, 0, 0), (33, 2, 128 * 96 * 4)):
+                     (31, 0, 0), (31, 1, 128 * 96 * 4), (33, 2, 128 * 96 * 4)):
             with self.assertRaises(ValueError):
                 check_uploads(*args)
 
