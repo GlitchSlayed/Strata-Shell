@@ -159,6 +159,8 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json dbus-run-session 
 
 On render nodes supporting DRM timeline syncobjs and eventfd, append `--timeline` after the render node to exercise a Wayland client's explicit acquire and release points through an offscreen Vulkan draw. The client uses a separate DRM file descriptor. When a matching primary node is reported, the test also checks a detached XRGB client with a moving translucent SHM child in two rotating native-compatible Vulkan output images. It compares the images after a full black interlude, checks upload reuse and verifies the release point. It never opens the primary node or starts a native session.
 
+Set `STRATA_TEST_TIMELINE_STRESS=1` on the same `--dmabuf … --timeline` command to run 16 client and renderer teardown cycles in one process. The 100% and 150% render workers consume different subsets of the committed snapshots. The final scaled frame checks that the release is still pending after the other renderer exits. The test compares all output pixels and reports the descriptor range after two warm-up cycles. This requires Linux procfs; it does not test two physical GPUs or physical refresh timing.
+
 The profile watcher has a separate teardown check. It launches its own temporary D-Bus, exercises subscription delivery and counts descriptors in the test process. Run the exact test alone so other tests do not affect that count.
 
 ```sh

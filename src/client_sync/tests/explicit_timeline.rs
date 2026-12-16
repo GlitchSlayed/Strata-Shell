@@ -13,7 +13,26 @@ use smithay::{
 #[test]
 #[ignore = "requires a matching Vulkan DRM render node with timeline syncobj and eventfd"]
 fn samples_explicit_prime_buffer() {
-    crate::vulkan::verify_timeline_client().unwrap();
+    if std::env::var_os("STRATA_TEST_TIMELINE_STRESS").as_deref() != Some(std::ffi::OsStr::new("1"))
+    {
+        return crate::vulkan::verify_timeline_client().unwrap();
+    }
+    // Run in one test process, not a loop launching fresh binaries. Discard
+    // device-loader warm-up and track every descriptor after worker teardown.
+    let mut samples = Vec::new();
+    for run in 0..16 {
+        crate::vulkan::verify_timeline_client().unwrap();
+        if run >= 2 {
+            samples.push(std::fs::read_dir("/proc/self/fd").unwrap().count());
+        }
+    }
+    let low = samples.iter().min().unwrap();
+    let high = samples.iter().max().unwrap();
+    eprintln!("  timeline stress: 16 cycles, {low}..{high} open descriptors after warm-up");
+    assert!(
+        high - low <= 2,
+        "descriptor growth after teardown: {samples:?}"
+    );
 }
 
 fn point(device: &DrmDeviceFd, handle: syncobj::Handle) -> u64 {
@@ -28,7 +47,7 @@ pub(crate) fn with_timeline_buffer<R>(
     server: DrmDeviceFd,
     client: DrmDeviceFd,
     layout: Dmabuf,
-    consume: impl FnOnce(Buffer, Vec<SampledScene>) -> R,
+    consume: impl FnOnce(Buffer, Vec<[SampledScene; 2]>, Box<dyn FnOnce() + Send>) -> R,
 ) -> R {
     let format = layout.format();
     let size = layout.size();
@@ -69,10 +88,18 @@ pub(crate) fn with_timeline_buffer<R>(
                     .unwrap();
                 let tree = SurfaceTreeSnapshot::capture(root);
                 let dims = (size.w, size.h);
-                let scene = SampledScene::capture(root, &tree, dims.into(), dims.into(), 1.)
-                    .expect("eligible synchronized scene");
-                assert_eq!(scene.layers.len(), mapped);
-                scenes.push(scene);
+                let capture = |scale: f64| {
+                    let extent = (
+                        (size.w as f64 * scale) as i32,
+                        (size.h as f64 * scale) as i32,
+                    );
+                    let scene =
+                        SampledScene::capture(root, &tree, dims.into(), extent.into(), scale)
+                            .expect("eligible synchronized scene");
+                    assert_eq!(scene.layers.len(), mapped);
+                    scene
+                };
+                scenes.push([capture(1.), capture(1.5)]);
             }
             match (mapped, attachment.take()) {
                 (0, None) => {} // The explicit acquire is still pending.
@@ -84,9 +111,17 @@ pub(crate) fn with_timeline_buffer<R>(
                 }
                 (2, Some(held)) if shared => attachment = Some(held),
                 (0, Some(held)) => {
+                    let final_reader = observer.clone();
                     result = Some(consume.take().expect("one sampled attachment")(
                         held,
                         std::mem::take(&mut scenes),
+                        Box::new(move || {
+                            assert_eq!(
+                                point(&final_reader, reader),
+                                0,
+                                "release before the last worker's read"
+                            );
+                        }),
                     ));
                 }
                 _ => panic!("unexpected explicit attachment transition"),

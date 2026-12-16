@@ -809,20 +809,25 @@ fn verify_timeline_buffer(format: Fourcc, seed: u8) -> Result<(), Error> {
     drop(input);
     let server = DrmDeviceFd::new(OwnedFd::from(open()?).into());
     let client = DrmDeviceFd::new(OwnedFd::from(open()?).into());
-    crate::client_sync::tests::with_timeline_buffer(server, client, layout, |held, scenes| {
-        std::thread::spawn(move || {
-            if format == Fourcc::Xrgb8888 {
-                drop(held);
-                super::scanout::verify_client(&gpu, scenes, seed)
-            } else {
-                super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
-                    super::offscreen::verify_explicit(&gpu, device, family, held, seed)
-                })
-            }
-            .map_err(|error| error.to_string())
-        })
-        .join()
-        .expect("explicit buffer worker")
-        .map_err(Error::from)
-    })
+    crate::client_sync::tests::with_timeline_buffer(
+        server,
+        client,
+        layout,
+        |held, scenes, pending| {
+            std::thread::spawn(move || {
+                if format == Fourcc::Xrgb8888 {
+                    drop(held);
+                    super::scanout::verify_client(&gpu, scenes, seed, pending)
+                } else {
+                    super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
+                        super::offscreen::verify_explicit(&gpu, device, family, held, seed)
+                    })
+                }
+                .map_err(|error| error.to_string())
+            })
+            .join()
+            .expect("explicit buffer worker")
+            .map_err(Error::from)
+        },
+    )
 }
