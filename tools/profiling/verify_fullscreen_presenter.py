@@ -8,6 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from verify_fullscreen_churn import pattern, read_route, read_submitted
+from verify_solid_layers import ROUTES, SOURCES, check_solid, solid_frame
 
 
 def child_damage_frame(stage):
@@ -123,6 +124,8 @@ def popup_frame(stage):
 
 
 def expected_frame(stage):
+    if stage >= 59:
+        return solid_frame(stage)
     if stage >= 52:
         return pattern(stage % 7)
     if stage >= 43:
@@ -187,6 +190,7 @@ def check_route(mode, source, routes, before):
             "resized": "vulkan-fullscreen-shm",
             "argb-opaque": "vulkan-fullscreen-shm",
             "tree": "vulkan-fullscreen-shm-tree",
+            **ROUTES,
         }.get(source)
     if len(routes) <= before:
         raise ValueError(f"No submitted frame for {mode} {source}")
@@ -207,6 +211,7 @@ def main(args):
             sources += ("tree",) * 7 + ("shm",)
             sources += ("tree",) * 6 + ("shm", "tree", "shm")
             sources += ("argb", "argb-opaque") * 3 + ("argb",)
+            sources += SOURCES
             partial = 0
             calls = volume = 0
             for stage, source in enumerate(sources):
@@ -222,6 +227,11 @@ def main(args):
                 verify(args.capture, stage)
                 submitted = read_submitted(args.trace)
                 before = check_route(args.mode, source, [row["view"] for row in submitted], before)
+                if stage >= 59 and args.mode == "sampled":
+                    row = submitted[-1]
+                    check_solid(stage, row)
+                    print(f"Solid {stage}: {row['client_shm_uploads']} uploads, "
+                          f"{row['client_shm_upload_bytes']} bytes, {row['damage_pixels']} changed pixels")
                 if 43 <= stage <= 51 and args.mode == "sampled":
                     row = submitted[-1]
                     check_popup(stage, int(row["client_shm_uploads"]),
@@ -252,7 +262,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, XRGB, ARGB coverage, stacked SHM, popups, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, ARGB coverage, stacked SHM, popups, solid colors, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
 
 
 if __name__ == "__main__":

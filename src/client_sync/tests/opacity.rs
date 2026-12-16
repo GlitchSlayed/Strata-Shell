@@ -11,8 +11,11 @@ use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 delegate_noop!(Peer: ignore WpAlphaModifierV1);
+delegate_noop!(Peer: ignore WpSinglePixelBufferManagerV1);
 delegate_noop!(Peer: ignore WpAlphaModifierSurfaceV1);
 
 #[test]
@@ -137,9 +140,12 @@ fn synchronized_opacity_wakes_only_on_visible_change_without_dirtying_texels() {
     assert_eq!(step, expected.len());
 }
 
-/// A single XRGB attachment with no damage or callbacks after the initial map.
+/// A single XRGB or protocol color with no damage or callbacks after the initial map.
 /// Exercise the same snapshots in the fallback compositor and the lock renderer.
-pub(crate) fn with_opacity_surface(mut inspect: impl FnMut(&SurfaceTreeSnapshot, f32, bool)) {
+pub(crate) fn with_opacity_surface(
+    solid_alpha: Option<u32>,
+    mut inspect: impl FnMut(&SurfaceTreeSnapshot, f32, bool),
+) {
     let expected = [(1., true), (0.5, true), (0., true), (0., false), (1., true)];
     let mut step = 0;
     serve_configured(
@@ -168,7 +174,7 @@ pub(crate) fn with_opacity_surface(mut inspect: impl FnMut(&SurfaceTreeSnapshot,
                     1.,
                 )
                 .is_some(),
-                opacity == 1.,
+                opacity == 1. && solid_alpha.unwrap_or(u32::MAX) == u32::MAX,
                 "a translucent root cannot bypass composition"
             );
             if step != 0 {
@@ -177,15 +183,26 @@ pub(crate) fn with_opacity_surface(mut inspect: impl FnMut(&SurfaceTreeSnapshot,
             inspect(&tree, opacity, changed);
             step += 1;
         },
-        |s| {
+        move |s| {
             let q = s.queue.handle();
             let root = s.surface();
             let manager: WpAlphaModifierV1 = s.globals.bind(&q, 1..=1, ()).unwrap();
             let modifier = manager.get_surface(&root, &q, ());
             manager.destroy();
-            let (buffer, mut file) = s.shm_file_with_format(16, 12, wl_shm::Format::Xrgb8888);
-            file.write_all(&0x00e04020_u32.to_ne_bytes().repeat(16 * 12))
-                .unwrap();
+            let buffer = if let Some(alpha) = solid_alpha {
+                let vp: WpViewporter = s.globals.bind(&q, 1..=1, ()).unwrap();
+                let view = vp.get_viewport(&root, &q, ());
+                view.set_destination(16, 12);
+                let palette: WpSinglePixelBufferManagerV1 = s.globals.bind(&q, 1..=1, ()).unwrap();
+                let factor = if alpha == 0x8000_0000 { 2 } else { 1 };
+                let [r, g, b] = [224u32, 64, 32].map(|v| (v / factor) * 0x0101_0101);
+                palette.create_u32_rgba_buffer(r, g, b, alpha, &q, ())
+            } else {
+                let (buffer, mut file) = s.shm_file_with_format(16, 12, wl_shm::Format::Xrgb8888);
+                file.write_all(&0x00e04020_u32.to_ne_bytes().repeat(16 * 12))
+                    .unwrap();
+                buffer
+            };
             root.attach(Some(&buffer), 0, 0);
             root.damage(0, 0, 16, 12);
             root.commit();

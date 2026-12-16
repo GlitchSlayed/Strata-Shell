@@ -1,4 +1,5 @@
 //! Geometry, clipping and lifetime of real XDG popups over the fullscreen root.
+use super::fullscreen::frame;
 use super::*;
 use wayland_client::protocol::wl_subcompositor;
 use wayland_protocols::xdg::shell::client::{
@@ -36,31 +37,6 @@ fn open(
     s.until("popup configure", |state| Ok(state.configured))?;
     xdg.set_window_geometry(inset.0, inset.1, size.0, size.1);
     Ok(Menu { surface, xdg, role })
-}
-
-fn frame(
-    s: &mut Session,
-    surface: &wl_surface::WlSurface,
-    source: &str,
-    image: Option<(&wl_buffer::WlBuffer, i32, i32)>,
-) -> Result<()> {
-    let prior = s.state.frames;
-    surface.frame(&s.queue.handle(), ());
-    if let Some((wire, w, h)) = image {
-        tree::show(surface, wire, w, h);
-    } else {
-        surface.commit();
-    }
-    s.until("fullscreen menu frame", |state| {
-        Ok(state.frames == prior + 1)
-    })?;
-    let (w, h) = s.state.size;
-    println!("fullscreen {source} {w} {h}");
-    std::io::stdout().flush()?;
-    if std::io::stdin().read_line(&mut String::new())? == 0 {
-        return Err("missing popup frame confirmation".into());
-    }
-    Ok(())
 }
 
 pub(super) fn run(

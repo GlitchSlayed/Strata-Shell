@@ -48,6 +48,8 @@ mod overlay;
 mod popups;
 #[path = "client-buffer-sync/scanout.rs"]
 mod scanout;
+#[path = "client-buffer-sync/solid.rs"]
+mod solid;
 #[path = "client-buffer-sync/tree.rs"]
 mod tree;
 

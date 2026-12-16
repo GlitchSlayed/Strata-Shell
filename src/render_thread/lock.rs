@@ -111,6 +111,19 @@ fn clear_background(frame: &mut GlesFrame<'_, '_>, output: Region, repair: &[Reg
     })
 }
 
+// Alpha-less storage or an exact protocol maximum can replace the lock
+// backdrop. A client's opaque region or an f32 rounded to 1.0 cannot.
+fn covers_backdrop(element: &SurfaceElement) -> bool {
+    element.alpha() == 1.0 && match element.texture() {
+        WaylandSurfaceTexture::Texture(tex) => tex.format().is_some_and(|format| {
+            !smithay::backend::allocator::format::has_alpha(format)
+        }),
+        WaylandSurfaceTexture::SolidColor(_) =>
+            smithay::wayland::single_pixel_buffer::get_single_pixel_buffer(element.buffer())
+                .is_ok_and(|pixel| !pixel.has_alpha()),
+    }
+}
+
 fn draw_repaired_tree(
     frame: &mut GlesFrame<'_, '_>,
     output: Region,
@@ -125,14 +138,8 @@ fn draw_repaired_tree(
     // The client's declared opaque region is only a hint for an alpha buffer.
     let backdrop = complete.then(|| elements.iter().position(|element| {
         let geometry = element.geometry(scale);
-        element.alpha() == 1.0 && damage.iter().all(|r| geometry.contains_rect(*r))
+        covers_backdrop(element) && damage.iter().all(|r| geometry.contains_rect(*r))
             && !element.src().is_empty()
-            && match element.texture() {
-                WaylandSurfaceTexture::Texture(tex) => tex.format().is_some_and(|format| {
-                    !smithay::backend::allocator::format::has_alpha(format)
-                }),
-                WaylandSurfaceTexture::SolidColor(color) => color.is_opaque(),
-            }
     })).flatten();
     if let Some(index) = backdrop {
         let base = &elements[index];
@@ -305,6 +312,18 @@ mod tests {
     #[test]
     #[ignore = "uses private Wayland and offscreen GLES"]
     fn opacity_only_changes_repair_lock_content_over_black() {
+        check_lock_opacity(None);
+    }
+
+    #[test]
+    #[ignore = "uses private Wayland and offscreen GLES"]
+    fn solid_lock_background_requires_exact_alpha_and_repairs_against_black() {
+        for alpha in [u32::MAX, u32::MAX - 1, 0x8000_0000] {
+            check_lock_opacity(Some(alpha));
+        }
+    }
+
+    fn check_lock_opacity(solid_alpha: Option<u32>) {
         use super::*;
         use smithay::backend::{
             allocator::Fourcc,
@@ -315,11 +334,13 @@ mod tests {
         let output = Region::from_size(size);
         let mut texture: GlesTexture = gpu.create_buffer(Fourcc::Abgr8888, (16, 12).into()).unwrap();
         let mut history = LockFrames::default();
-        crate::client_sync::tests::with_opacity_surface(|tree, opacity, changed| {
+        crate::client_sync::tests::with_opacity_surface(solid_alpha, |tree, opacity, changed| {
             let elements = tree.render_elements(
                 &mut gpu, (0, 0).into(), 1.0.into(), 1., Kind::Unspecified,
             );
             assert_eq!(elements.len(), 1);
+            assert_eq!(covers_backdrop(&elements[0]),
+                opacity == 1. && solid_alpha.unwrap_or(u32::MAX) == u32::MAX);
             let repair = history.changed(&elements, 1.0.into(), output);
             if changed {
                 assert_eq!(repair.as_slice(), &[output]);
@@ -335,7 +356,8 @@ mod tests {
             let bounds = smithay::utils::Rectangle::from_size(texture.size());
             let map = gpu.copy_texture(&texture, bounds, Fourcc::Abgr8888).unwrap();
             let pixels = gpu.map_texture(&map).unwrap();
-            let [r, g, b] = [224., 64., 32.].map(|c| (c * opacity) as u8);
+            let coverage = if solid_alpha == Some(0x8000_0000) { 0.5 } else { 1. };
+            let [r, g, b] = [224., 64., 32.].map(|c| (c * opacity * coverage) as u8);
             assert_eq!(pixels.len(), 16 * 12 * 4);
             for pixel in pixels.chunks_exact(4) {
                 assert_eq!(pixel, [r, g, b, 255], "lock opacity {opacity}");

@@ -9,6 +9,8 @@ import time
 
 from PIL import Image, ImageChops
 
+from verify_solid_layers import ROUTES, SOURCES, check_solid, solid_frame
+
 
 def read_submitted(trace):
     with trace.open(newline="") as stream:
@@ -219,6 +221,7 @@ def verify_filtered(p, args, before, raster):
         p.stdin.write("\n")
         p.stdin.flush()
     print(f"Verified 10 filtered SHM frames, including outside-crop damage ({args.presenter})")
+    return before
 
 
 def verify_opacity(p, args, before, direct, route, partial, view, alias):
@@ -242,6 +245,28 @@ def verify_opacity(p, args, before, direct, route, partial, view, alias):
         p.stdin.flush()
     print(f"Verified XRGB clear/restore and ARGB half/reset opacity without buffer damage ({args.presenter})")
     return before
+
+
+def verify_solids(p, args, before, logical):
+    for stage, source in enumerate(SOURCES, 59):
+        line = p.stdout.readline().strip()
+        if line != f"fullscreen {source} {logical[0]} {logical[1]}":
+            raise ValueError(f"Unexpected solid frame {stage}: {line!r}")
+        pixels(args.capture, f"solid {stage}", solid_frame(stage, args.units))
+        rows = read_submitted(args.trace)
+        if len(rows) <= before:
+            raise ValueError(f"Solid {stage}: no redraw")
+        row = rows[-1]
+        route = row["view"] if row["view"].startswith("vulkan-fullscreen-") else None
+        expected = ROUTES.get(source) if args.presenter == "sampled" else None
+        if route != expected:
+            raise ValueError(f"Solid {stage}: unexpected route {route}")
+        if args.presenter == "sampled":
+            check_solid(stage, row, args.units)
+        before = len(rows)
+        p.stdin.write("\n")
+        p.stdin.flush()
+    print(f"Verified {len(SOURCES)} solid-color frames at {args.units}/120 ({args.presenter})")
 
 
 def run(args, disconnect):
@@ -343,7 +368,9 @@ def run(args, disconnect):
                     p.stdin.write("\n")
                     p.stdin.flush()
                 if view is not None:
-                    verify_filtered(p, args, before, raster)
+                    before = verify_filtered(p, args, before, raster)
+                if os.environ.get("STRATA_TEST_SOLIDS") == "1":
+                    verify_solids(p, args, before, logical)
                 if p.stdout.readline().strip() != "36 releases verified":
                     raise RuntimeError("Final release missing")
             if p.wait(timeout=6) != 0:

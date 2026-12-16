@@ -732,12 +732,16 @@ impl Render {
             && let Some(client) = &desktop.sampled_client
             && let Some(presented) = self.backend.present_client(client, size)?
         {
-            let route = match (client.staged().count(), client.layers.len()) {
-                (0, 1) => "vulkan-fullscreen-client",
-                (0, _) => "vulkan-fullscreen-prime-tree",
-                (1, 1) => "vulkan-fullscreen-shm",
-                (n, total) if n == total => "vulkan-fullscreen-shm-tree",
-                _ => "vulkan-fullscreen-mixed",
+            let route = if client.layers.iter().any(|layer| layer.is_solid()) {
+                if client.layers.len() == 1 { "vulkan-fullscreen-solid" } else { "vulkan-fullscreen-solid-tree" }
+            } else {
+                match (client.staged().count(), client.layers.len()) {
+                    (0, 1) => "vulkan-fullscreen-client",
+                    (0, _) => "vulkan-fullscreen-prime-tree",
+                    (1, 1) => "vulkan-fullscreen-shm",
+                    (n, total) if n == total => "vulkan-fullscreen-shm-tree",
+                    _ => "vulkan-fullscreen-mixed",
+                }
             };
             let client_pixels = presented.pixels;
             let uploads = crate::profiling::FrameUploads {

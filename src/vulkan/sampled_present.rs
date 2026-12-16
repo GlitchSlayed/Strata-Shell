@@ -4,7 +4,7 @@ use super::{
     Error, PhysicalDevice,
     dmabuf::{ImageUse, Imported},
     frames::Slot,
-    quad::{Blend, Pipeline, Sample, TEXTURE_STRIDE},
+    quad::{Blend, Pipeline, SOLID_STRIDE, Sample, Solid, TEXTURE_STRIDE},
     texture::Source,
     vk,
 };
@@ -108,26 +108,43 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
 pub(super) enum Client<'a> {
     Prime(&'a Source, Sample),
     Shm(&'a LayerTexture),
+    Solid([f32; 4], Sample),
 }
 
 impl Client<'_> {
-    fn source(&self) -> &Source {
+    fn source(&self) -> Option<&Source> {
         match self {
-            Self::Prime(source, _) => source,
-            Self::Shm(layer) => &layer.source,
+            Self::Prime(source, _) => Some(source),
+            Self::Shm(layer) => Some(&layer.source),
+            Self::Solid(..) => None,
         }
     }
 
     fn sample(&self) -> Sample {
         match self {
-            Self::Prime(_, sample) => *sample,
+            Self::Prime(_, sample) | Self::Solid(_, sample) => *sample,
             Self::Shm(layer) => layer.sample,
+        }
+    }
+
+    fn pack(&self, record: &mut [u8], extent: vk::Extent2D) {
+        if let Self::Solid(rgba, sample) = self {
+            // Keep the full premultiplied color until fragment output rather
+            // than rounding it through a staged 8-bit texel before blending.
+            Solid {
+                bounds: sample.bounds,
+                rgba: rgba.map(|channel| channel * sample.opacity),
+            }
+            .pack(&mut record[..SOLID_STRIDE], extent);
+        } else {
+            self.sample().pack(record, extent);
         }
     }
 
     fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
         match self {
             Self::Prime(source, _) => source.prepare(cmd, staging),
+            Self::Solid(..) => {}
             Self::Shm(layer) => {
                 // An unchanged staged texture stays in shader-read layout.
                 if let Some(rect) = layer.upload {
@@ -143,6 +160,7 @@ impl Client<'_> {
 pub(super) struct Sampled {
     pipeline: Pipeline,
     over: Pipeline,
+    solid: Pipeline,
     source: Source,
     extent: vk::Extent2D,
 }
@@ -164,6 +182,7 @@ impl Sampled {
         Ok(Self {
             pipeline,
             over,
+            solid: Pipeline::solid(device, format)?,
             source,
             extent,
         })
@@ -183,26 +202,26 @@ impl Sampled {
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
-        let mut root_sample = Sample {
-            bounds: area,
-            origin: [0., 1.],
-            dx: [1., 0.],
-            dy: [0., -1.],
-            opacity: 1.,
-        };
-        let (source, overlays) = if let Some(layers) = client {
-            let (root, children) = layers.split_first().ok_or("empty sampled scene")?;
-            root_sample = root.sample();
-            (root.source(), children)
-        } else {
-            (&self.source, &[][..])
-        };
+        let stage = [Client::Prime(
+            &self.source,
+            Sample {
+                bounds: area,
+                origin: [0., 1.],
+                dx: [1., 0.],
+                dy: [0., -1.],
+                opacity: 1.,
+            },
+        )];
+        let layers = client.unwrap_or(&stage);
+        let root = layers.first().ok_or("empty sampled scene")?;
+        let root_sample = root.sample();
         // A rotated source may be narrower than the output; only its mapped
         // destination must cover it. Round-up overhang is clipped, not stretched.
         if root_sample.bounds.offset != area.offset
             || root_sample.bounds.extent.width < extent.width
             || root_sample.bounds.extent.height < extent.height
             || root_sample.opacity != 1.
+            || matches!(root, Client::Solid(color, _) if color[3] != 1.)
         {
             return Err("fullscreen sample cannot cover the output".into());
         }
@@ -210,14 +229,10 @@ impl Sampled {
         // records occupy a separate, non-overlapping vertex buffer tail.
         let offset = data
             .len()
-            .checked_sub(TEXTURE_STRIDE * (1 + overlays.len()))
+            .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
-        root_sample.pack(&mut data[offset..offset + TEXTURE_STRIDE], extent);
-        for (record, layer) in data[offset + TEXTURE_STRIDE..]
-            .chunks_exact_mut(TEXTURE_STRIDE)
-            .zip(overlays)
-        {
-            layer.sample().pack(record, extent);
+        for (record, layer) in data[offset..].chunks_exact_mut(TEXTURE_STRIDE).zip(layers) {
+            layer.pack(record, extent);
         }
         let cmd = slot.cmd;
         let [begin, end] = target.barriers(preserved);
@@ -233,12 +248,8 @@ impl Sampled {
                 color: vk::ClearColorValue { float32: [0.; 4] },
             })
             .store_op(vk::AttachmentStoreOp::STORE);
-        if let Some(layers) = client {
-            for layer in layers {
-                layer.prepare(cmd, slot.staging);
-            }
-        } else {
-            source.prepare(cmd, slot.staging);
+        for layer in layers {
+            layer.prepare(cmd, slot.staging);
         }
         unsafe {
             device.cmd_pipeline_barrier2(
@@ -262,21 +273,24 @@ impl Sampled {
                         width: region.size.w as u32,
                         height: region.size.h as u32,
                     });
-                self.pipeline.bind_source(cmd, source.set);
-                self.pipeline
-                    .draw(cmd, extent, clip, slot.staging, offset as u64, 1);
-                for (i, layer) in overlays.iter().enumerate() {
-                    self.over.bind_source(cmd, layer.source().set);
-                    let record = offset + (1 + i) * TEXTURE_STRIDE;
-                    self.over
-                        .draw(cmd, extent, clip, slot.staging, record as u64, 1);
+                for (i, layer) in layers.iter().enumerate() {
+                    let pipeline = if let Some(source) = layer.source() {
+                        let pipeline = if i == 0 { &self.pipeline } else { &self.over };
+                        pipeline.bind_source(cmd, source.set);
+                        pipeline
+                    } else {
+                        // Solid roots are fully opaque: source-over replaces
+                        // every repaired pixel on both new and aged images.
+                        &self.solid
+                    };
+                    let record = offset + i * TEXTURE_STRIDE;
+                    pipeline.draw(cmd, extent, clip, slot.staging, record as u64, 1);
                 }
             }
             device.cmd_end_rendering(cmd);
         }
-        source.release(cmd);
-        for layer in overlays {
-            layer.source().release(cmd);
+        for source in layers.iter().filter_map(Client::source) {
+            source.release(cmd);
         }
         Ok(end)
     }

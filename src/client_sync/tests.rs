@@ -919,7 +919,7 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
                     let scene = scene.expect("visible PRIME root");
                     assert_eq!(scene.output_size, pixels);
                     assert_eq!(scene.layers.len(), 1);
-                    assert!(scene.layers[0].prime.is_some());
+                    assert!(matches!(scene.layers[0].storage, crate::client_scene::LayerStorage::Prime(_)));
                 } else if let Some(scene) = scene {
                     // A sampled tree must include the overlay, even when scaled.
                     assert_eq!(scene.layers.len(), 2, "{name}");

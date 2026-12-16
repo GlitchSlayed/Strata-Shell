@@ -12,9 +12,15 @@ use smithay::{
     wayland::shm::with_buffer_contents,
 };
 
+pub(crate) enum LayerStorage {
+    Shm,
+    Prime(Dmabuf),
+    Solid([f32; 4]),
+}
+
 pub(crate) struct SampledLayer {
     pub buffer: Buffer,
-    pub prime: Option<Dmabuf>,
+    pub storage: LayerStorage,
     pub surface: Id,
     pub damage: DamageSnapshot<i32, BufferCoords>,
     pub opaque: bool,
@@ -37,6 +43,12 @@ fn aligned_source(
 }
 
 impl SampledLayer {
+    pub(crate) fn is_solid(&self) -> bool {
+        matches!(self.storage, LayerStorage::Solid(_))
+    }
+    pub(crate) fn staged(&self) -> bool {
+        matches!(self.storage, LayerStorage::Shm)
+    }
     pub(crate) fn filtered(&self) -> bool {
         aligned_source(self.source, self.transform, self.bounds).is_none()
     }
@@ -185,7 +197,7 @@ impl SampledScene {
     pub(crate) const LAYER_LIMIT: usize = 16;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
-        self.layers.iter().filter(|layer| layer.prime.is_none())
+        self.layers.iter().filter(|layer| layer.staged())
     }
 
     #[cfg(test)]
@@ -253,20 +265,27 @@ impl SampledScene {
             {
                 return None;
             }
-            let prime = smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok();
-            let opaque = if let Some(layout) = prime {
-                // PRIME uses the same validated viewport source and
-                // destination mapping as SHM. Check the full import extent.
+            let (storage, opaque) = if let Ok(pixel) =
+                smithay::wayland::single_pixel_buffer::get_single_pixel_buffer(view.buffer)
+            {
+                if view.dimensions != (1, 1).into() {
+                    return None;
+                }
+                (LayerStorage::Solid(pixel.rgba32f()), !pixel.has_alpha())
+            } else if let Ok(layout) = smithay::wayland::dmabuf::get_dmabuf(view.buffer) {
                 if !sampleable_layout(layout) || layout.size() != view.dimensions {
                     return None;
                 }
-                layout.format().code != Fourcc::Argb8888
+                (
+                    LayerStorage::Prime(layout.clone()),
+                    layout.format().code != Fourcc::Argb8888,
+                )
             } else {
                 with_buffer_contents(view.buffer, |_, _, info| {
                     let xrgb = info.format == Format::Xrgb8888;
                     ((xrgb || info.format == Format::Argb8888)
                         && (info.width, info.height) == view.dimensions.into())
-                    .then_some(xrgb)
+                    .then_some((LayerStorage::Shm, xrgb))
                 })
                 .ok()??
             };
@@ -275,6 +294,7 @@ impl SampledScene {
             // is safe at any scale because our samplers clamp to the edge.
             let opaque = opaque
                 || (primary
+                    && !matches!(storage, LayerStorage::Solid(_))
                     && (source == Rectangle::from_size(view.dimensions.to_f64())
                         || aligned_source(source, view.transform, bounds).is_some())
                     && fully_covered(rect.size, view.opaque_regions));
@@ -289,7 +309,7 @@ impl SampledScene {
             }
             let layer = SampledLayer {
                 buffer: view.buffer.clone(),
-                prime: prime.cloned(),
+                storage,
                 surface: Id::from_wayland_resource(surface),
                 damage: view.damage.clone(),
                 opaque,

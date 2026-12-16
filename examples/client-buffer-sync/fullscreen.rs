@@ -3,6 +3,31 @@ use super::*;
 use wayland_client::protocol::{wl_output, wl_subcompositor};
 use wayland_protocols::wp::viewporter::client::wp_viewporter;
 
+pub(super) fn frame(
+    s: &mut Session,
+    surface: &wl_surface::WlSurface,
+    source: &str,
+    image: Option<(&wl_buffer::WlBuffer, i32, i32)>,
+) -> Result<()> {
+    let prior = s.state.frames;
+    surface.frame(&s.queue.handle(), ());
+    if let Some((wire, w, h)) = image {
+        tree::show(surface, wire, w, h);
+    } else {
+        surface.commit();
+    }
+    s.until("fullscreen test frame", |state| {
+        Ok(state.frames == prior + 1)
+    })?;
+    let (w, h) = s.state.size;
+    println!("fullscreen {source} {w} {h}");
+    std::io::stdout().flush()?;
+    if std::io::stdin().read_line(&mut String::new())? == 0 {
+        return Err("missing fullscreen frame confirmation".into());
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     s: &mut Session,
     card: &Card,
@@ -174,7 +199,7 @@ pub(super) fn run(
     }
     region.destroy();
     multiplier.destroy();
-    Ok(())
+    solid::run(s)
 }
 
 /// Commit child-only changes over an unchanged root. A stale swapchain age

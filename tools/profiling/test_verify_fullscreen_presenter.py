@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from verify_solid_layers import bounds, check_solid, solid_frame
 from verify_fullscreen_presenter import (
     check_damage, check_occlusion, check_popup, check_route, check_uploads, expected_frame, pattern, verify,
 )
@@ -151,6 +152,32 @@ class FullscreenPresenter(unittest.TestCase):
                      (51, 0, 0, 1280 * 800)):
             with self.assertRaises(ValueError):
                 check_popup(*args)
+
+    def test_solid_color_channels_stack_and_fractional_edges(self):
+        self.assertEqual(solid_frame(60).getpixel((0, 18)), (136, 32, 64))
+        self.assertEqual(solid_frame(62).tobytes(), solid_frame(59).tobytes())
+        self.assertEqual(solid_frame(64).getpixel((223, 96)), (224, 144, 32))
+        self.assertEqual(solid_frame(65).getpixel((223, 96)), (240, 72, 16))
+        self.assertEqual(solid_frame(71).getpixel((0, 0)), (19, 54, 66))
+        self.assertEqual(bounds(150)[1], (255, 113, 330, 160))
+        self.assertEqual(bounds(210)[3], (1264, 782, 1280, 800))
+        clipped = solid_frame(67, 210)
+        self.assertEqual(clipped.getpixel((1264, 782)), (0, 0, 255))
+        self.assertEqual(clipped.getpixel((1263, 782)), (16, 64, 128))
+
+    def test_solid_color_damage_does_not_upload_textures(self):
+        def row(calls, size, area):
+            return {"client_shm_uploads": calls, "client_shm_upload_bytes": size, "damage_pixels": area}
+
+        check_solid(60, row(0, 0, 1976))
+        check_solid(61, row(0, 0, 4256))
+        check_solid(64, row(1, 2304, 576))
+        check_solid(68, row(0, 0, 288), 210)
+        for stage, metrics in [(60, row(1, 4, 1976)), (61, row(0, 0, 2280)),
+                               (64, row(0, 0, 576)), (65, row(1, 2304, 576)),
+                               (68, row(0, 0, 1024000))]:
+            with self.assertRaises(ValueError):
+                check_solid(stage, metrics)
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

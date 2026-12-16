@@ -8,7 +8,7 @@ use super::{
     vk,
 };
 use crate::{
-    client_scene::{LayerStamp, SampledScene},
+    client_scene::{LayerStamp, LayerStorage, SampledScene},
     output_damage::{DamageSet, Region},
     shell_ui::raster_texture::Upload,
 };
@@ -30,13 +30,15 @@ impl ClientDraw<'_> {
         let mut staged = staged.iter();
         let mut layers = Vec::with_capacity(self.scene.layers.len());
         for layer in &self.scene.layers {
-            layers.push(if layer.prime.is_some() {
-                Client::Prime(
+            layers.push(match &layer.storage {
+                LayerStorage::Prime(_) => Client::Prime(
                     imported.next().ok_or("missing PRIME texture")?,
                     super::sampled_present::layer_sample(layer),
-                )
-            } else {
-                Client::Shm(staged.next().ok_or(InvalidShm)?)
+                ),
+                LayerStorage::Solid(rgba) => {
+                    Client::Solid(*rgba, super::sampled_present::layer_sample(layer))
+                }
+                LayerStorage::Shm => Client::Shm(staged.next().ok_or(InvalidShm)?),
             });
         }
         Ok(layers)
@@ -186,9 +188,15 @@ impl ClientCache {
         let mut sources = Vec::new();
         let mut acquires = Vec::new();
         let mut allocations = Vec::new();
-        let prime_count = scene.layers.len() - scene.staged().count();
+        let prime_count = scene
+            .layers
+            .iter()
+            .filter(|layer| matches!(layer.storage, LayerStorage::Prime(_)))
+            .count();
         for layer in &scene.layers {
-            let Some(layout) = &layer.prime else { continue };
+            let LayerStorage::Prime(layout) = &layer.storage else {
+                continue;
+            };
             if prime_count > 1 {
                 // Two views of one allocation would acquire ownership twice.
                 // Keep aliases on the existing synchronized fallback instead.
@@ -219,7 +227,7 @@ impl ClientCache {
             sources,
             acquires,
         };
-        if prime_count == scene.layers.len() {
+        if scene.staged().next().is_none() {
             return Ok(Some(draw));
         }
         let limit = gpu.limits().max_image_dimension2_d;
@@ -376,7 +384,7 @@ impl ClientCache {
                 .layers
                 .iter()
                 .enumerate()
-                .filter_map(|(i, layer)| layer.prime.is_none().then_some(i));
+                .filter_map(|(i, layer)| layer.staged().then_some(i));
             for (texture, index) in upload.textures.iter_mut().zip(indices) {
                 texture.previous = Some(index);
             }

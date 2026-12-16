@@ -545,6 +545,10 @@ pub(super) fn run(
     if test_view {
         filtered::run(s, &view, (w, h))?;
     }
+    view.destroy();
+    if std::env::var("STRATA_TEST_SOLIDS").as_deref() == Ok("1") {
+        solid::run(s)?;
+    }
     s.surface.attach(None, 0, 0);
     s.surface.commit();
     s.until("final release", |_| Ok(card.point(reader)? == 36))?;
@@ -559,7 +563,6 @@ pub(super) fn run(
         card.destroy_syncobj(read)?;
     }
     last.unwrap().destroy();
-    view.destroy();
     hint.destroy();
     acquire.destroy();
     release.destroy();
