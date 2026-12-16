@@ -9,9 +9,21 @@ esac
 [[ $VK_DRIVER_FILES = /* && -r $VK_DRIVER_FILES ]] || {
     echo 'Set VK_DRIVER_FILES to one readable absolute ICD manifest.' >&2; exit 2
 }
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --bridge ) ]]; then
-    echo "Usage: $0 [--bridge]" >&2
-    exit 2
+bridge=no
+if [[ ${1:-} == --bridge ]]; then
+    bridge=yes
+    shift
+fi
+client=
+node=
+if (( $# )); then
+    if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
+        echo "Usage: $0 [--bridge] [--render-node /dev/dri/renderD…]" >&2
+        exit 2
+    fi
+    node=$2
+    client=${STRATA_SYNC_CLIENT_BIN:-${CARGO_TARGET_DIR:-target}/debug/examples/client-buffer-sync}
+    [[ -x $client ]] || { echo 'Build the client-buffer-sync example first.' >&2; exit 2; }
 fi
 bin=${STRATA_SHELL_BIN:-${CARGO_TARGET_DIR:-target}/debug/strata-shell}
 [[ -x $bin ]] || { echo 'Build strata-shell with --features vulkan first.' >&2; exit 2; }
@@ -29,10 +41,15 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DI
 export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 mkdir -p "$HOME" "$XDG_CONFIG_DIRS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 
-dbus-run-session -- bash -s -- "$bin" "$@" <<'SESSION'
+dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" <<'SESSION'
 set -eu
 bin=$1
+bridge=$2
+client=$3
+node=$4
 tmp=$XDG_RUNTIME_DIR
+strata=
+weston=
 cleanup() {
     for pid in ${strata:-} ${weston:-}; do
         kill "$pid" 2>/dev/null || :
@@ -79,7 +96,11 @@ wait_for_socket "$weston" "$tmp/weston.log" strata-wsi
 strata=$!
 wait_for_socket "$strata" "$tmp/host.log"
 check --nested --composition
-if [[ ${2:-} == --bridge ]]; then
+if [[ $bridge == yes ]]; then
     check --bridge
+fi
+if [[ -n $client ]]; then
+    timeout 20s "$client" --shm
+    timeout 20s "$client" --render-node "$node"
 fi
 SESSION

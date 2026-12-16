@@ -405,7 +405,17 @@ On a settled desktop, run the following probe. It completes 32 server round trip
 timeout 3s target/preview/examples/client-buffer-sync --idle
 ```
 
-For the hardware check, use the card node belonging to the GLES presentation device. The client opens that node to allocate a linear XRGB8888 dumb buffer and export it as a PRIME DMA-BUF. It requires support for that allocation and format on the tested driver. The client opens a small window and issues no modeset requests.
+For a nested session, prefer a matching **render node**. This allocates a linear XRGB8888 GBM buffer without opening a primary node or changing physical scanout. The client checks a delayed acquire, two commits of the same buffer with distinct release points, and destruction of a surface whose producer never signals.
+
+```sh
+cargo build --locked --features vulkan --bin strata-shell --example client-buffer-sync
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json \
+  ./tools/check-vulkan-nested.sh --bridge --render-node /dev/dri/renderD128
+```
+
+The script runs the actual linux-drm-syncobj-v1 client on a private Strata socket. It checks the existing GLES compositor alongside separate Vulkan diagnostics; it does not imply the Vulkan worker directly consumes those timeline points. In an already isolated session, the standalone command is `target/debug/examples/client-buffer-sync --render-node /dev/dri/renderD128`.
+
+For the legacy hardware check, use the card node belonging to the GLES presentation device. The client opens that node to allocate a linear XRGB8888 dumb buffer and export it as a PRIME DMA-BUF. It requires support for that allocation and format on the tested driver. The client opens a small window and issues no modeset requests.
 
 ```sh
 timeout 30s target/preview/examples/client-buffer-sync --card /dev/dri/card0

@@ -187,18 +187,64 @@ impl Session {
     fn timelines(
         &mut self,
         path: &std::ffi::OsStr,
+        render_node: bool,
         manager: &manager::WpLinuxDrmSyncobjManagerV1,
     ) -> Result<()> {
+        use smithay::backend::drm::{DrmNode, NodeType};
+        if render_node && DrmNode::from_path(std::path::Path::new(path))?.ty() != NodeType::Render {
+            return Err("--render-node requires a DRM render node".into());
+        }
         let card = Card(OpenOptions::new().read(true).write(true).open(path)?);
         let q = self.queue.handle();
         let dma: dma::ZwpLinuxDmabufV1 = self.globals.bind(&q, 3..=3, ())?;
-        let mut storage = card.create_dumb_buffer((64, 64), DrmFourcc::Xrgb8888, 32)?;
-        for pixel in card.map_dumb_buffer(&mut storage)?.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
-        }
-        let fd = card.buffer_to_prime_fd(storage.handle(), libc::O_CLOEXEC as u32)?;
+        let mut storage = None;
+        let (fd, offset, pitch) = if render_node {
+            use smithay::backend::allocator::{
+                Modifier,
+                dmabuf::AsDmabuf,
+                gbm::{GbmBuffer, GbmDevice},
+            };
+            if DrmNode::from_file(&card.0)?.ty() != NodeType::Render {
+                return Err("opened descriptor is not a DRM render node".into());
+            }
+            let gbm = GbmDevice::new(card.0.try_clone()?)?;
+            let bo = gbm.create_buffer_object_with_modifiers::<()>(
+                64,
+                64,
+                DrmFourcc::Xrgb8888,
+                [Modifier::Linear].into_iter(),
+            )?;
+            let mut input = GbmBuffer::from_bo(bo, false);
+            input.map_mut(0, 0, 64, 64, |map| {
+                for pixel in map.buffer_mut().chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+                }
+            })?;
+            let layout = input.export()?;
+            use smithay::backend::allocator::Buffer as _;
+            if layout.num_planes() != 1 || layout.format().modifier != Modifier::Linear {
+                return Err("expected a single linear GBM plane".into());
+            }
+            let fd = layout
+                .handles()
+                .next()
+                .ok_or("missing PRIME plane")?
+                .try_clone_to_owned()?;
+            let offset = layout.offsets().next().ok_or("missing PRIME offset")?;
+            let pitch = layout.strides().next().ok_or("missing PRIME stride")?;
+            (fd, offset, pitch)
+        } else {
+            let mut dumb = card.create_dumb_buffer((64, 64), DrmFourcc::Xrgb8888, 32)?;
+            for pixel in card.map_dumb_buffer(&mut dumb)?.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+            }
+            let fd = card.buffer_to_prime_fd(dumb.handle(), libc::O_CLOEXEC as u32)?;
+            let pitch = dumb.pitch();
+            storage = Some(dumb);
+            (fd, 0, pitch)
+        };
         let params = dma.create_params(&q, ());
-        params.add(fd.as_fd(), 0, 0, storage.pitch(), 0, 0);
+        params.add(fd.as_fd(), 0, offset, pitch, 0, 0);
         let buffer = params.create_immed(
             64,
             64,
@@ -262,7 +308,9 @@ impl Session {
         self.queue.roundtrip(&mut self.state)?;
         card.destroy_syncobj(producer)?;
         card.destroy_syncobj(reader)?;
-        card.destroy_dumb_buffer(storage)?;
+        if let Some(storage) = storage {
+            card.destroy_dumb_buffer(storage)?;
+        }
         println!(
             "Delayed acquire, repeated DMA-BUF attachment and release on surface destruction verified"
         );
@@ -275,13 +323,16 @@ fn main() -> Result<()> {
     let mode = args.next();
     let mode = mode.as_deref().and_then(|v| v.to_str());
     let card = match mode {
-        Some("--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree") => None,
+        Some(
+            "--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
+        ) => None,
+        Some("--render-node") => Some(args.next().ok_or("Expected a DRM render node")?),
         Some("--card" | "--scanout-card" | "--scanout-cadence" | "--overlay-card") => {
             Some(args.next().ok_or("Expected a DRM primary-node path")?)
         }
         _ => {
             return Err(
-                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
+                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
                     .into(),
             );
         }
@@ -309,7 +360,10 @@ fn main() -> Result<()> {
     let xdg = wm.get_xdg_surface(&surface, &q, ());
     let top = xdg.get_toplevel(&q, ());
     top.set_title("Strata buffer synchronization test".into());
-    if matches!(mode, Some("--scanout-card" | "--scanout-cadence" | "--overlay-card")) {
+    if matches!(
+        mode,
+        Some("--scanout-card" | "--scanout-cadence" | "--overlay-card")
+    ) {
         top.set_fullscreen(None);
     }
     surface.commit();
@@ -340,6 +394,7 @@ fn main() -> Result<()> {
     } else if let Some(card) = card {
         session.timelines(
             &card,
+            mode == Some("--render-node"),
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         )?;
     } else {
