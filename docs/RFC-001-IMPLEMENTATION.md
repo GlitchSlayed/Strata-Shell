@@ -291,3 +291,9 @@ The [small-update check](RUNNING.md#vulkan-composition-check) observed exactly 1
 An asymmetric crop on a padded, quarter-turned buffer exposed the wrong top-left pixel: (149, 12, 31) instead of (149, 11, 34). The Wayland viewporter protocol specifies the source after buffer transform and scale, but both captured and live sources applied the rectangle transform in the other direction. Use one inverse rectangle mapping for both. Apply that same direction to surface-local damage when converting it back to buffer damage. The raw-buffer damage API is unchanged.
 
 The private Wayland test `asymmetric_viewport_crops_and_surface_damage_follow_all_transforms` checks both source rectangles against independently calculated raw coordinates for all eight transforms and checks a surface-local update following each crop. The renderer continues to use the full image for uncropped viewports.
+
+### ADR 029 — Reuse the sampled layer transform for PRIME roots
+
+The original PRIME filter fell back to desktop composition at the first integer crop. Use the same source mapping and oriented destination proof as the SHM path, including rotation, reflection and fractional-output clipping. A quarter-turned image can be narrower than the output, so validate the mapped destination rather than comparing raw widths. Continue to require an opaque XRGB layout and an explicit wait; actual rescaling and fractional sources remain composed.
+
+The [viewport fixture](RUNNING.md#vulkan-composition-check) varied five XRGB layouts, all eight buffer transforms, an asymmetric crop and five output scales on RADV NAVI10. With and without SHM overlays it sampled 135 one-to-one PRIME frames and composed 65 intentionally rescaled controls per variant. All RGB checks, release ordering and SHM rotations passed. A separate 100% run checked the fixture against GLES, blit and sampled output. Both Vulkan presenters also matched all 21 ordinary desktop captures exactly in that run.

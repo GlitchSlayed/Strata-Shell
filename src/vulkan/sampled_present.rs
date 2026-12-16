@@ -68,7 +68,7 @@ pub(super) struct LayerTexture {
 /// Map destination edges to the underlying raster, not to the cropped
 /// viewport. A rotation is inverted for texture lookup; a reflection is its
 /// own inverse. Keep negative origins intact so clipping preserves UV phase.
-pub(super) fn shm_sample(layer: &crate::client_scene::SampledLayer) -> Sample {
+pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample {
     use smithay::utils::{Buffer, Point};
     let mapping = if layer.transform.flipped() {
         layer.transform
@@ -106,7 +106,7 @@ pub(super) fn shm_sample(layer: &crate::client_scene::SampledLayer) -> Sample {
 }
 
 pub(super) enum Client<'a> {
-    Prime(&'a Source, &'a [LayerTexture]),
+    Prime(&'a Source, Sample, &'a [LayerTexture]),
     Shm(&'a [LayerTexture]),
 }
 
@@ -162,15 +162,8 @@ impl Sampled {
         };
         let external = !matches!(&client, Some(Client::Shm(_)));
         let (source, uploads, overlays) = match client {
-            Some(Client::Prime(source, children)) => {
-                // Client rasters start at the top. Trim rounding overhang at
-                // the right/bottom rather than stretching the extra texels.
-                if source.extent.width < extent.width || source.extent.height < extent.height {
-                    return Err("fullscreen image cannot cover the output".into());
-                }
-                root_sample.origin = [0., 0.];
-                root_sample.dx = [extent.width as f32 / source.extent.width as f32, 0.];
-                root_sample.dy = [0., extent.height as f32 / source.extent.height as f32];
+            Some(Client::Prime(source, sample, children)) => {
+                root_sample = sample;
                 (source, children, children)
             }
             Some(Client::Shm(layers)) => {
@@ -180,6 +173,15 @@ impl Sampled {
             }
             None => (&self.source, &[][..], &[][..]),
         };
+        // A rotated source may be narrower than the output; only its mapped
+        // destination must cover it. Round-up overhang is clipped, not stretched.
+        if root_sample.bounds.offset != area.offset
+            || root_sample.bounds.extent.width < extent.width
+            || root_sample.bounds.extent.height < extent.height
+            || root_sample.opacity != 1.
+        {
+            return Err("fullscreen sample cannot cover the output".into());
+        }
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
         let offset = data

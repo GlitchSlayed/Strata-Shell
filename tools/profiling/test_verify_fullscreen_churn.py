@@ -21,6 +21,13 @@ class FullscreenChurn(unittest.TestCase):
         self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
         self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
 
+    def test_prime_crop_is_in_oriented_coordinates(self):
+        normal = expected_pixels(1, view=(1280, 800))
+        quarter = expected_pixels(4, view=(1280, 800))
+        self.assertEqual(normal.getpixel((0, 0)), (68, 7, 11))
+        self.assertEqual(quarter.getpixel((1279, 799)), (149, 93, 10))
+        self.assertEqual(expected_pixels(3, view=(1280, 800)), expected_pixels(3))
+
     def test_only_bottom_right_prime_patch_changes(self):
         from PIL import ImageChops
         delta = ImageChops.difference(expected_pixels(2, True), expected_pixels(3, True))

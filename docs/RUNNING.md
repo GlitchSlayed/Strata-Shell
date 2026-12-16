@@ -197,6 +197,8 @@ Set `STRATA_TEST_MIXED=1` on the same command to add two moving, restacking SHM 
 
 Set `STRATA_TEST_PRIME_DAMAGE=1` on `--client-scales` to keep a one-to-one viewport throughout each run. Each fresh PRIME buffer changes a 37×29 patch in the lower-right corner. The check requires exact changed area with a single layer, bounded extra damage for moving overlays with `STRATA_TEST_MIXED=1`, and at least one partial swapchain repair. Include `STRATA_TEST_MODIFIERS=1` to change the layout under an otherwise identical surface mapping. Run the ordinary check separately for the deliberately scaled fallbacks.
 
+Set `STRATA_TEST_PRIME_VIEW=1` on `--client-scales` to test all eight buffer orientations with an asymmetric integer viewport crop. Every third frame resets the transform and deliberately rescales to exercise fallback. On `--client-pixels`, the same setting adds this fixture to the GLES and blit reference runs as well as sampled presentation. It works with `STRATA_TEST_MODIFIERS=1` and `STRATA_TEST_MIXED=1`; use a separate run for `STRATA_TEST_PRIME_DAMAGE=1`.
+
 For nested cursor tests, use Weston 15 with its development headers, a C compiler, pkg-config, Python 3 and the same two debug binaries. The script loads a test module **only on a private headless host with a fake seat**. It checks the submitted cursor buffer, hotspot and callback at each step, not the user's desktop. No screenshot tool or DRM primary node is used.
 
 ```sh

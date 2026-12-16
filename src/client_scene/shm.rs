@@ -176,15 +176,15 @@ impl SampledScene {
             {
                 return None;
             }
-            let prime = primary
-                .then(|| smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok())
-                .flatten();
+            let prime = if primary {
+                smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok()
+            } else {
+                None
+            };
             let opaque = if let Some(layout) = prime {
-                if !sampleable_layout(layout)
-                    || view.transform != Transform::Normal
-                    || source != Rectangle::from_size(view.dimensions)
-                    || layout.size() != view.dimensions
-                {
+                // PRIME uses the same validated, integer-aligned source and
+                // destination mapping as SHM. Check the full import extent.
+                if !sampleable_layout(layout) || layout.size() != view.dimensions {
                     return None;
                 }
                 true

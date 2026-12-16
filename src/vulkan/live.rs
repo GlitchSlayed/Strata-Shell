@@ -47,12 +47,15 @@ enum Transfer {
     Sampled(Box<super::sampled_present::Sampled>),
 }
 
-enum ClientDraw<'a> {
-    Prime(&'a super::texture::Source, std::os::fd::OwnedFd),
-    Shm(
-        &'a SampledScene,
-        Option<(&'a super::texture::Source, std::os::fd::OwnedFd)>,
-    ),
+struct PrimeDraw<'a> {
+    source: &'a super::texture::Source,
+    sample: super::quad::Sample,
+    acquire: std::os::fd::OwnedFd,
+}
+
+struct ClientDraw<'a> {
+    scene: &'a SampledScene,
+    prime: Option<PrimeDraw<'a>>,
 }
 
 struct ShmUpload {
@@ -540,13 +543,18 @@ impl Presentation {
                 return Ok(false);
             };
             source = imported;
-            if scene.layers.is_empty() {
-                return self.finish_client(ClientDraw::Prime(&source, fd), scene);
-            }
-            Some((&source, fd))
+            Some(PrimeDraw {
+                source: &source,
+                sample: super::sampled_present::layer_sample(root),
+                acquire: fd,
+            })
         } else {
             None
         };
+        let draw = ClientDraw { scene, prime };
+        if scene.layers.is_empty() && draw.prime.is_some() {
+            return self.finish_client(draw);
+        }
         let limit = self.gpu.limits().max_image_dimension2_d;
         let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.raster.into()), limit) else {
             return Ok(false);
@@ -595,7 +603,7 @@ impl Presentation {
                         range: offset..end,
                         source,
                         previous,
-                        sample: super::sampled_present::shm_sample(layer),
+                        sample: super::sampled_present::layer_sample(layer),
                         upload: None,
                     });
                     offset = end;
@@ -623,14 +631,11 @@ impl Presentation {
                 Err(error) => return Err(error),
             }
         }
-        self.finish_client(ClientDraw::Shm(scene, prime), scene)
+        self.finish_client(draw)
     }
 
-    fn finish_client(
-        &mut self,
-        client: ClientDraw<'_>,
-        scene: &SampledScene,
-    ) -> Result<bool, Error> {
+    fn finish_client(&mut self, client: ClientDraw<'_>) -> Result<bool, Error> {
+        let scene = client.scene;
         // Compare only successful presentations on this exact output.
         let full = Region::from_size(scene.output_size);
         let (changed, next) = scene.changes(&self.output.as_ref().unwrap().layer_stamps, full);
@@ -672,12 +677,15 @@ impl Presentation {
         let device = &self.device.0;
         output.client_upload = Default::default();
         let (client, acquire, slot) = match client {
-            Some(ClientDraw::Prime(source, fd)) => (
-                Some(Client::Prime(source, &[])),
-                Some(fd),
+            Some(ClientDraw {
+                scene,
+                prime: Some(root),
+            }) if scene.layers.is_empty() => (
+                Some(Client::Prime(root.source, root.sample, &[])),
+                Some(root.acquire),
                 output.frames.begin()?,
             ),
-            Some(ClientDraw::Shm(scene, prime)) => {
+            Some(ClientDraw { scene, prime }) => {
                 let upload = output.shm.as_mut().ok_or(InvalidShm)?;
                 // Swapping two equal-sized children does not change the
                 // allocation layout. Keep each texture with its own texels.
@@ -700,7 +708,7 @@ impl Presentation {
                 for (i, (layer, texture)) in
                     scene.layers.iter().zip(&mut upload.textures).enumerate()
                 {
-                    texture.sample = super::sampled_present::shm_sample(layer);
+                    texture.sample = super::sampled_present::layer_sample(layer);
                     texture.upload = if let Some(stamp) =
                         texture.previous.and_then(|i| output.layer_stamps.get(i))
                     {
@@ -733,9 +741,11 @@ impl Presentation {
                     output.client_upload.bytes += bytes;
                 }
                 match prime {
-                    Some((root, fd)) => {
-                        (Some(Client::Prime(root, &upload.textures)), Some(fd), slot)
-                    }
+                    Some(root) => (
+                        Some(Client::Prime(root.source, root.sample, &upload.textures)),
+                        Some(root.acquire),
+                        slot,
+                    ),
                     None => (Some(Client::Shm(&upload.textures)), None, slot),
                 }
             }

@@ -29,18 +29,36 @@ def pattern(stage, size=(1280, 800)):
     return Image.merge("RGB", (red, green, blue))
 
 
-def expected_pixels(point, partial=False):
+def view_geometry(point, raster):
+    index = (point - 1) // 3 % 8
+    padded = (raster[0] + 17, raster[1] + 23)
+    return index, padded[::-1] if index % 2 else padded
+
+
+def expected_pixels(point, partial=False, view=None):
     if partial:
         image = pattern(0)
         image.paste((241 - point, 127, point), (1243, 771, 1280, 800))
         return image
     if point % 3 == 0:
         return Image.new("RGB", (1280, 800), (241 - point, 127, point))
+    if view is not None:
+        index, size = view_geometry(point, view)
+        orientation = (
+            None, Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_180,
+            Image.Transpose.ROTATE_90, Image.Transpose.FLIP_LEFT_RIGHT,
+            Image.Transpose.TRANSPOSE, Image.Transpose.FLIP_TOP_BOTTOM,
+            Image.Transpose.TRANSVERSE,
+        )[index]
+        image = pattern(point % 7, size)
+        if orientation is not None:
+            image = image.transpose(orientation)
+        return image.crop((7, 11, 1287, 811))
     return pattern(point % 7)
 
 
-def mixed_pixels(point, units, partial=False):
-    expected = expected_pixels(point, partial)
+def mixed_pixels(point, units, partial=False, view=None):
+    expected = expected_pixels(point, partial, view)
     size = (64 * units // 120, 48 * units // 120)
     blue = Image.new("RGB", size, (16, 64, 128))
     red = Image.new("RGBA", size, (255, 0, 0, 128))
@@ -69,11 +87,14 @@ def pixels(capture, point, expected):
         with Image.open(io.BytesIO(data)) as image:
             if image.size != expected.size:
                 raise ValueError(f"Unexpected host size {image.size}")
-            bounds = ImageChops.difference(expected, image.convert("RGB")).getbbox()
+            actual = image.convert("RGB")
+            bounds = ImageChops.difference(expected, actual).getbbox()
         if not bounds:
             return
         if time.monotonic() >= deadline:
-            raise ValueError(f"Frame {point}: wrong RGB at {bounds}")
+            start = bounds[:2]
+            raise ValueError(f"Frame {point}: wrong RGB at {bounds}: "
+                             f"got {actual.getpixel(start)}, expected {expected.getpixel(start)} at {start}")
         time.sleep(0.05)
 
 
@@ -129,6 +150,7 @@ def run(args, disconnect):
             if p.stdout.readline().strip() != "linux-drm-syncobj-v1 advertised: true":
                 raise RuntimeError("Missing DRM timeline support")
             logical, raster = geometry(args.units)
+            view = raster if os.environ.get("STRATA_TEST_PRIME_VIEW") == "1" else None
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
             actual = p.stdout.readline().strip()
             if actual != expected:
@@ -137,11 +159,14 @@ def run(args, disconnect):
                 divisor = 2 if not partial and point % 3 == 0 else 1
                 source = tuple(v // divisor for v in raster)
                 scaled = divisor == 2
+                if view is not None and not scaled:
+                    _, source = view_geometry(point, view)
                 size = " ".join(map(str, source))
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                expected = mixed_pixels(point, args.units, partial) if mixed else expected_pixels(point, partial)
+                expected = (mixed_pixels(point, args.units, partial, view)
+                            if mixed else expected_pixels(point, partial, view))
                 pixels(args.capture, point, expected)
                 submissions = read_submitted(args.trace)
                 routes = [row["view"] for row in submissions]
@@ -157,8 +182,9 @@ def run(args, disconnect):
                             raise ValueError("Expected only the two initial child uploads")
                     if point % 3 == 2 and (calls or volume):
                         raise ValueError(f"Frame {point}: unnecessary SHM upload after movement")
-                if (len(routes) <= before or direct == scaled
-                        or (scaled and routes[-1].startswith("vulkan-fullscreen-"))):
+                expect_direct = args.presenter == "sampled" and not scaled
+                if (len(routes) <= before or direct != expect_direct
+                        or (not direct and routes[-1].startswith("vulkan-fullscreen-"))):
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")
                 sampled += int(direct)
                 before = len(routes)
@@ -180,7 +206,9 @@ def run(args, disconnect):
                         raise ValueError(f"Unexpected SHM rotation {index}: {line!r}")
                     pixels(args.capture, 37 + index, rotated_pixels(index, raster))
                     routes = read_route(args.trace)
-                    if len(routes) <= before or routes[-1] != "vulkan-fullscreen-shm":
+                    active = routes[-1] if routes and routes[-1].startswith("vulkan-fullscreen-") else None
+                    expected = "vulkan-fullscreen-shm" if args.presenter == "sampled" else None
+                    if len(routes) <= before or active != expected:
                         raise ValueError(f"Rotation {index}: unexpected route {routes[-3:]}")
                     before = len(routes)
                     p.stdin.write("\n")
@@ -200,6 +228,7 @@ if __name__ == "__main__":
     for name in ("client", "node", "capture", "trace"):
         parser.add_argument(name, type=Path)
     parser.add_argument("pid", type=int)
+    parser.add_argument("--presenter", choices=("gles", "blit", "sampled"), default="sampled")
     parser.add_argument("--units", type=int, choices=(120, 150, 180, 210, 240), default=120)
     args = parser.parse_args()
     _, interrupted = run(args, disconnect=True)

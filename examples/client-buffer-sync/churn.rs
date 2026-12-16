@@ -89,7 +89,11 @@ pub(super) fn run(
     }
     let gbm = GbmDevice::new(card.0.try_clone()?)?;
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
+    let test_view = std::env::var("STRATA_TEST_PRIME_VIEW").as_deref() == Ok("1");
     let partial = std::env::var("STRATA_TEST_PRIME_DAMAGE").as_deref() == Ok("1");
+    if test_view && (partial || s.surface.version() < 2) {
+        return Err("PRIME view needs wl_surface v2 and a separate run from partial damage".into());
+    }
     if partial && (w < 1280 || h < 800 || s.surface.version() < 4) {
         return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
     }
@@ -138,7 +142,27 @@ pub(super) fn run(
         // Same logical window, alternating groups of GPU frames and viewport
         // scaling. Every frame owns a fresh allocation and release point.
         let (width, height) = if !partial && point % 3 == 0 {
+            if test_view {
+                s.surface
+                    .set_buffer_transform(wayland_client::protocol::wl_output::Transform::Normal);
+                view.set_source(-1., -1., -1., -1.);
+            }
             (w / 2, h / 2)
+        } else if test_view {
+            use wayland_client::protocol::wl_output::Transform::*;
+            let transforms = [
+                Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270,
+            ];
+            let index = ((point - 1) / 3) as usize % transforms.len();
+            s.surface.set_buffer_transform(transforms[index]);
+            // The viewport source is specified *after* buffer transformation.
+            // Unequal margins make an inverse or swapped-axis bug observable.
+            view.set_source(7., 11., f64::from(w), f64::from(h));
+            if index % 2 == 0 {
+                (w + 17, h + 23)
+            } else {
+                (h + 23, w + 17)
+            }
         } else {
             (w, h)
         };
