@@ -14,7 +14,6 @@ use std::{
     os::fd::{AsRawFd, IntoRawFd, OwnedFd},
 };
 
-const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 
 #[derive(Clone, Copy)]
@@ -26,7 +25,21 @@ pub(super) enum ImageUse {
     Sampled,
 }
 
-fn validate_layout(buffer: &Dmabuf, max_dimension: u32) -> Result<(), Error> {
+fn import_format(code: Fourcc, usage: vk::ImageUsageFlags) -> Result<vk::Format, Error> {
+    match code {
+        Fourcc::Argb8888 | Fourcc::Xrgb8888 => Ok(vk::Format::B8G8R8A8_UNORM),
+        // Scanout targets and bridge transfers still have BGRA-specific
+        // pipelines. Only sampled client views can use a distinct format.
+        Fourcc::Xbgr8888 if usage == vk::ImageUsageFlags::SAMPLED => Ok(vk::Format::R8G8B8A8_UNORM),
+        _ => Err("unsupported DMA-BUF format for this image usage".into()),
+    }
+}
+
+fn validate_layout(
+    buffer: &Dmabuf,
+    max_dimension: u32,
+    usage: vk::ImageUsageFlags,
+) -> Result<vk::Format, Error> {
     let size = buffer.size();
     if size.w <= 0
         || size.h <= 0
@@ -39,18 +52,17 @@ fn validate_layout(buffer: &Dmabuf, max_dimension: u32) -> Result<(), Error> {
         return Err("unsupported DMA-BUF flags".into());
     }
     let format = buffer.format();
-    if !matches!(format.code, Fourcc::Argb8888 | Fourcc::Xrgb8888)
-        || format.modifier == Modifier::Invalid
-    {
-        return Err("expected an explicit ARGB8888 or XRGB8888 layout".into());
+    let image_format = import_format(format.code, usage)?;
+    if format.modifier == Modifier::Invalid {
+        return Err("expected an explicit DMA-BUF modifier".into());
     }
     if format.modifier == Modifier::Linear {
         let stride = buffer.strides().next().ok_or("missing linear plane")?;
         if buffer.num_planes() != 1 || u64::from(stride) < u64::from(buffer.width()) * 4 {
-            return Err("invalid linear BGRA8 plane count or stride".into());
+            return Err("invalid linear 32-bit plane count or stride".into());
         }
     }
-    Ok(())
+    Ok(image_format)
 }
 
 // Dedicated Vulkan imports bind one allocation even when the modifier uses
@@ -91,6 +103,7 @@ fn single_allocation(buffer: &Dmabuf) -> Result<(File, u64), Error> {
 pub(super) struct Imported {
     device: Device,
     pub(super) image: vk::Image,
+    pub(super) format: vk::Format,
     memory: vk::DeviceMemory,
     _attachment: Dmabuf,
 }
@@ -111,13 +124,13 @@ impl Imported {
         buffer: Dmabuf,
         usage: vk::ImageUsageFlags,
     ) -> Result<Self, Error> {
-        validate_layout(&buffer, gpu.limits().max_image_dimension2_d)?;
+        let format = validate_layout(&buffer, gpu.limits().max_image_dimension2_d, usage)?;
         let modifier = u64::from(buffer.format().modifier);
         let caps = gpu
-            .get_format_modifier_properties(FORMAT)?
+            .get_format_modifier_properties(format)?
             .into_iter()
             .find(|p| p.drm_format_modifier == modifier)
-            .ok_or("unknown BGRA8 modifier")?;
+            .ok_or("unknown modifier for DMA-BUF format")?;
         if buffer.num_planes() != caps.drm_format_modifier_plane_count as usize {
             return Err("DMA-BUF plane count disagrees with modifier".into());
         }
@@ -128,7 +141,7 @@ impl Imported {
         {
             return Err("modifier does not support sampling".into());
         }
-        if !external_image(gpu, FORMAT, modifier, usage)?
+        if !external_image(gpu, format, modifier, usage)?
             .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
         {
             return Err("modifier cannot be imported for requested usage".into());
@@ -149,7 +162,7 @@ impl Imported {
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(HANDLE);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
-            .format(FORMAT)
+            .format(format)
             .extent(vk::Extent3D {
                 width: buffer.width(),
                 height: buffer.height(),
@@ -197,6 +210,7 @@ impl Imported {
             Ok(Self {
                 device: device.clone(),
                 image: ScopeGuard::into_inner(image),
+                format,
                 memory: ScopeGuard::into_inner(memory),
                 _attachment: buffer,
             })
@@ -589,11 +603,39 @@ mod tests {
     }
 
     #[test]
+    fn channel_order_is_explicit_and_xbgr_is_sampled_only() {
+        use vk::ImageUsageFlags as Usage;
+        for code in [Fourcc::Xrgb8888, Fourcc::Argb8888] {
+            assert_eq!(
+                import_format(code, Usage::SAMPLED).unwrap(),
+                vk::Format::B8G8R8A8_UNORM
+            );
+        }
+        assert_eq!(
+            import_format(Fourcc::Xbgr8888, Usage::SAMPLED).unwrap(),
+            vk::Format::R8G8B8A8_UNORM
+        );
+        for flags in [
+            Usage::TRANSFER_SRC,
+            Usage::COLOR_ATTACHMENT,
+            Usage::SAMPLED | Usage::TRANSFER_DST,
+        ] {
+            assert!(import_format(Fourcc::Xbgr8888, flags).is_err());
+        }
+        assert!(import_format(Fourcc::Abgr8888, Usage::SAMPLED).is_err());
+    }
+
+    #[test]
     fn checks_layout_before_import() {
         let valid = |size, format, modifier, flags, stride| {
             let mut builder = Dmabuf::builder(size, format, modifier, flags);
             builder.add_plane(OwnedFd::from(tempfile::tempfile().unwrap()), 0, stride);
-            validate_layout(&builder.build().unwrap(), 4096).is_ok()
+            validate_layout(
+                &builder.build().unwrap(),
+                4096,
+                vk::ImageUsageFlags::SAMPLED,
+            )
+            .is_ok()
         };
         let linear = Modifier::Linear;
         let plain = DmabufFlags::empty();

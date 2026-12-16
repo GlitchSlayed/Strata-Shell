@@ -97,20 +97,32 @@ pub(super) fn run(
     if partial && (w < 1280 || h < 800 || s.surface.version() < 4) {
         return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
     }
+    let xbgr = std::env::var("STRATA_TEST_XBGR").as_deref() == Ok("1");
+    let format = if xbgr {
+        DrmFourcc::Xbgr8888
+    } else {
+        DrmFourcc::Xrgb8888
+    };
     let vary_modifiers = std::env::var("STRATA_TEST_MODIFIERS").as_deref() == Ok("1");
     let mut layouts = vec![Modifier::Linear];
-    if vary_modifiers {
+    if vary_modifiers || xbgr {
         s.queue.roundtrip(&mut s.state)?;
-        layouts = s
-            .state
-            .xrgb_modifiers
+        let advertised = if xbgr {
+            &s.state.xbgr_modifiers
+        } else {
+            &s.state.xrgb_modifiers
+        };
+        layouts = advertised
             .iter()
             .copied()
             .map(Modifier::from)
             .filter(|m| *m != Modifier::Invalid)
             .collect();
-        if !layouts.contains(&Modifier::Linear) || layouts.len() < 2 {
-            return Err("Expected linear and explicit tiled XRGB8888 modifiers".into());
+        if !layouts.contains(&Modifier::Linear) || (vary_modifiers && layouts.len() < 2) {
+            return Err(format!("Required explicit {format:?} modifiers not advertised").into());
+        }
+        if !vary_modifiers {
+            layouts = vec![Modifier::Linear];
         }
         layouts.sort_by_key(|m| u64::from(*m));
         if layouts.len() > 12 {
@@ -120,7 +132,8 @@ pub(super) fn run(
     let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
     let view = vp.get_viewport(&s.surface, &q, ());
     view.set_destination(logical.0 as i32, logical.1 as i32);
-    println!("geometry {} {} {w} {h} {units}", logical.0, logical.1);
+    let tag = if xbgr { " XBGR" } else { "" };
+    println!("geometry {} {} {w} {h} {units}{tag}", logical.0, logical.1);
     let timeline = || -> Result<_> {
         let handle = card.create_syncobj(false)?;
         let fd = card.syncobj_to_fd(handle, false)?;
@@ -172,7 +185,7 @@ pub(super) fn run(
         let bo = gbm.create_buffer_object_with_modifiers::<()>(
             width,
             height,
-            DrmFourcc::Xrgb8888,
+            format,
             [modifier].into_iter(),
         )?;
         let mut input = GbmBuffer::from_bo(bo, false);
@@ -205,9 +218,24 @@ pub(super) fn run(
                     dst[..row.len()].copy_from_slice(&row);
                 }
             }
+            if xbgr {
+                // Keep the independent RGB oracle unchanged. XBGR stores red
+                // first in memory; the X lane is padding, not transparency.
+                for row in map
+                    .buffer_mut()
+                    .chunks_exact_mut(pitch)
+                    .take(height as usize)
+                {
+                    for pixel in row.chunks_exact_mut(4).take(width as usize) {
+                        pixel.swap(0, 2);
+                        pixel[3] = 0;
+                    }
+                }
+            }
         })?;
         let layout = input.export()?;
-        if layout.format().modifier != modifier
+        if layout.format().code != format
+            || layout.format().modifier != modifier
             || layout.offsets().next() != Some(0)
             || !(1..=4).contains(&layout.num_planes())
         {
@@ -245,14 +273,14 @@ pub(super) fn run(
         }
         if vary_modifiers && (point - 1) % 3 == 0 {
             eprintln!(
-                "Churn XRGB8888 {id:#018x} ({} planes) starting at {point}",
+                "Churn {format:?} {id:#018x} ({} planes) starting at {point}",
                 layout.num_planes()
             );
         }
         let wire = params.create_immed(
             width as i32,
             height as i32,
-            DrmFourcc::Xrgb8888 as u32,
+            format as u32,
             params::Flags::empty(),
             &q,
             (),

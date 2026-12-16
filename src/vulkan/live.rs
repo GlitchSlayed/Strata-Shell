@@ -662,7 +662,7 @@ impl Presentation {
         }
         output.layer_stamps = next;
         if !self.client_active {
-            eprintln!("Vulkan sampled fullscreen XRGB client without GLES composition");
+            eprintln!("Vulkan sampled fullscreen client without GLES composition");
             self.client_active = true;
         }
         Ok(true)

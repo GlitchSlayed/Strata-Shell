@@ -1,4 +1,4 @@
-//! Sample BGRA images from staging memory or explicit-modifier DMA-BUFs.
+//! Sample staged BGRA images or explicit-modifier DMA-BUFs in their import format.
 //! The worker keeps the descriptor immutable until all draws have retired.
 use super::{
     Error, PhysicalDevice,
@@ -123,7 +123,7 @@ impl Source {
         if buffer.width() != expected.width || buffer.height() != expected.height {
             return Err("unexpected DMA-BUF sampling extent".into());
         }
-        let opaque = buffer.format().code == Fourcc::Xrgb8888;
+        let opaque = matches!(buffer.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888);
         let image = Imported::new(gpu, device, buffer, vk::ImageUsageFlags::SAMPLED)?;
         Self::with_backing(
             device,
@@ -139,9 +139,9 @@ impl Source {
         opaque: bool,
         extent: vk::Extent2D,
     ) -> Result<Self, Error> {
-        let image = match &backing {
-            Backing::Staged(upload) => upload.image,
-            Backing::Imported { image, .. } => image.image,
+        let (image, format) = match &backing {
+            Backing::Staged(upload) => (upload.image, FORMAT),
+            Backing::Imported { image, .. } => (image.image, image.format),
         };
         let mut source = Self {
             extent,
@@ -155,7 +155,7 @@ impl Source {
         };
         let mut components = vk::ComponentMapping::default();
         if opaque {
-            // XRGB padding is not alpha. Never let it punch holes in the scene.
+            // XRGB/XBGR padding is not alpha. Never let it punch holes in the scene.
             components.a = vk::ComponentSwizzle::ONE;
         }
         unsafe {
@@ -163,7 +163,7 @@ impl Source {
                 &vk::ImageViewCreateInfo::default()
                     .image(image)
                     .components(components)
-                    .format(FORMAT)
+                    .format(format)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .subresource_range(COLOR),
                 None,

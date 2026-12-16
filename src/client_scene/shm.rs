@@ -99,7 +99,7 @@ pub(crate) struct SampledScene {
 /// Full device- and plane-specific checks remain on the rendering worker.
 fn sampleable_layout(layout: &Dmabuf) -> bool {
     layout.flags().is_empty()
-        && layout.format().code == Fourcc::Xrgb8888
+        && matches!(layout.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
         && layout.format().modifier != Modifier::Invalid
         && (1..=4).contains(&layout.num_planes())
         && layout.offsets().next() == Some(0)

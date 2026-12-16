@@ -182,7 +182,7 @@ CAPTURE
                 tail -n 30 "$log" >&2
                 exit 1
             fi
-            if [[ $mode == sampled ]] && ! grep -q 'Vulkan sampled fullscreen XRGB client without GLES composition' "$log"; then
+            if [[ $mode == sampled ]] && ! grep -q 'Vulkan sampled fullscreen client without GLES composition' "$log"; then
                 echo 'Fullscreen pixels matched but Vulkan client sampling was not exercised.' >&2
                 exit 1
             fi

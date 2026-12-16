@@ -152,6 +152,8 @@ def run(args, disconnect):
             logical, raster = geometry(args.units)
             view = raster if os.environ.get("STRATA_TEST_PRIME_VIEW") == "1" else None
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
+            if os.environ.get("STRATA_TEST_XBGR") == "1":
+                expected += " XBGR"
             actual = p.stdout.readline().strip()
             if actual != expected:
                 raise ValueError(f"Expected {expected}, got {actual}")

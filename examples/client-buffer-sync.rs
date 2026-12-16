@@ -51,6 +51,7 @@ struct Client {
     configured: bool,
     enter_serial: Option<u32>,
     xrgb_modifiers: Vec<u64>,
+    xbgr_modifiers: Vec<u64>,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -132,11 +133,17 @@ impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
             modifier_hi,
             modifier_lo,
         } = event
-            && format == DrmFourcc::Xrgb8888 as u32
         {
+            let layouts = if format == DrmFourcc::Xrgb8888 as u32 {
+                &mut state.xrgb_modifiers
+            } else if format == DrmFourcc::Xbgr8888 as u32 {
+                &mut state.xbgr_modifiers
+            } else {
+                return;
+            };
             let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
-            if !state.xrgb_modifiers.contains(&value) {
-                state.xrgb_modifiers.push(value);
+            if !layouts.contains(&value) {
+                layouts.push(value);
             }
         }
     }
