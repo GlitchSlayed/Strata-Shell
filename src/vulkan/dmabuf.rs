@@ -428,6 +428,31 @@ fn verify_sampling(
     Ok(())
 }
 
+fn fenced_buffer(gbm: &GbmDevice<File>, modifier: Modifier) -> Result<Option<Dmabuf>, Error> {
+    use super::offscreen::SIZE;
+    let bo = match gbm.create_buffer_object_with_modifiers::<()>(
+        SIZE.width,
+        SIZE.height,
+        Fourcc::Argb8888,
+        [modifier].into_iter(),
+    ) {
+        Ok(bo) => bo,
+        Err(e) if modifier != Modifier::Linear => {
+            eprintln!(
+                "  skipped unallocatable fenced modifier {:#018x}: {e}",
+                u64::from(modifier)
+            );
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let shared = GbmBuffer::from_bo(bo, false).export()?;
+    if shared.format().modifier != modifier {
+        return Err("GBM did not allocate the requested fenced layout".into());
+    }
+    Ok(Some(shared))
+}
+
 /// Two logical devices on the same physical GPU keep the producer and
 /// consumer on distinct queues. A queue's submission order alone cannot
 /// establish visibility between them.
@@ -463,23 +488,9 @@ fn verify_fenced_sampling(
                 // Only the immutable seed images are CPU mapped. The shared
                 // target can have tiling and additional metadata planes.
                 let id = u64::from(modifier);
-                let bo = match gbm.create_buffer_object_with_modifiers::<()>(
-                    SIZE.width,
-                    SIZE.height,
-                    format,
-                    [modifier].into_iter(),
-                ) {
-                    Ok(bo) => bo,
-                    Err(e) if modifier != Modifier::Linear => {
-                        eprintln!("  skipped unallocatable fenced modifier {id:#018x}: {e}");
-                        continue;
-                    }
-                    Err(e) => return Err(e.into()),
+                let Some(shared) = fenced_buffer(gbm, modifier)? else {
+                    continue;
                 };
-                let shared = GbmBuffer::from_bo(bo, false).export()?;
-                if shared.format().modifier != modifier {
-                    return Err("GBM did not allocate the requested fenced layout".into());
-                }
                 let planes = shared.num_planes();
                 let target = Imported::new(
                     gpu,
@@ -562,23 +573,79 @@ pub(crate) fn verify_detached_clients() -> Result<(), Error> {
             .open(node.dev_path().ok_or("missing render device path")?)?,
     )?;
     let mut layouts = Vec::new();
+    let mut seeds = Vec::new();
     for (format, seed) in [(Fourcc::Xrgb8888, 44), (Fourcc::Argb8888, 155)] {
         let mut input = sample_buffer(&gbm, format)?;
         paint_sample(&mut input, format, seed)?;
         layouts.push(input.export()?);
+        seeds.push(seed);
     }
+    // Initialize tiled buffers on a separate producer before the client sends
+    // the PRIME descriptors. This tests Wayland transport, not a wire fence.
+    super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
+        for modifier in super::modifiers::fenced(&gpu)? {
+            if modifier == Modifier::Linear {
+                continue;
+            }
+            let Some(shared) = fenced_buffer(&gbm, modifier)? else {
+                continue;
+            };
+            let seed = (seeds.len() as u8).wrapping_mul(22) | 1;
+            let mut linear = sample_buffer(&gbm, Fourcc::Argb8888)?;
+            paint_sample(&mut linear, Fourcc::Argb8888, seed)?;
+            let src = Imported::new(
+                &gpu,
+                device,
+                linear.export()?,
+                vk::ImageUsageFlags::TRANSFER_SRC,
+            )?;
+            let dst = Imported::new(
+                &gpu,
+                device,
+                shared.clone(),
+                vk::ImageUsageFlags::TRANSFER_DST,
+            )?;
+            let mut frames = Frames::new(&gpu, device, family, 4)?;
+            let slot = frames.begin()?;
+            record_copy(device, family, slot.cmd, &src, &dst, SIZE);
+            wait_release(slot.submit_external(&gpu, device, family, None)?)?;
+            layouts.push(shared);
+            seeds.push(seed);
+        }
+        Ok(())
+    })?;
+    // Keep metadata only. Holding an extra sender file descriptor during the
+    // worker's readback would mask a failure to retain the protocol buffer.
+    let expected: Vec<_> = layouts
+        .iter()
+        .map(|b| {
+            (
+                b.format(),
+                b.offsets().collect::<Vec<_>>(),
+                b.strides().collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let count = layouts.len();
+    eprintln!(
+        "  checking {count} detached Wayland buffers ({} multi-plane)",
+        layouts.iter().filter(|b| b.num_planes() > 1).count()
+    );
     // Only this private test socket advertises the fixture layouts. The harness
     // asserts no release before detach, then one release per retired attachment.
     crate::client_sync::tests::with_client_buffers(
         layouts,
         None,
-        |request| {
+        move |request| {
             let buffer = &request.buffer;
             let valid = buffer.width() == SIZE.width
                 && buffer.height() == SIZE.height
                 && buffer.flags().is_empty()
-                && buffer.format().modifier == Modifier::Linear
-                && matches!(buffer.format().code, Fourcc::Xrgb8888 | Fourcc::Argb8888);
+                && expected.iter().any(|(format, offsets, strides)| {
+                    buffer.format() == *format
+                        && buffer.offsets().eq(offsets.iter().copied())
+                        && buffer.strides().eq(strides.iter().copied())
+                });
             request.finish(valid);
         },
         |held| -> Result<(), Error> {
@@ -587,12 +654,12 @@ pub(crate) fn verify_detached_clients() -> Result<(), Error> {
                 .map(|buffer| get_dmabuf(buffer).cloned())
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| "expected DMA-BUF attachment")?;
-            assert_eq!(inputs.len(), 2);
+            assert_eq!(inputs.len(), count);
             // Move only immutable layouts into the render worker; the harness
             // retains protocol buffers until all submitted commands have retired.
             std::thread::spawn(move || {
                 super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
-                    for (input, seed) in inputs.into_iter().zip([44, 155]) {
+                    for (input, seed) in inputs.into_iter().zip(seeds) {
                         offscreen::verify_imported(&gpu, device, family, input, |_, release| {
                             wait_release(release)?;
                             Ok((seed, None))
