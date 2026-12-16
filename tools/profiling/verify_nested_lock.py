@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from lock_pixels import lock_image_matches
 
@@ -23,17 +23,73 @@ def verify_lock_trace(rows):
 def verify_full_resume(rows, expected):
     if not rows or rows[0]["view"] != expected or any(
             int(rows[0][key]) != 1280 * 800 for key in ("damage_pixels", "repair_pixels")):
-        raise ValueError("First client frame after unlock was not fully repainted")
+        raise ValueError("First client frame after unlock or capture was not fully repainted")
+
+
+def private_key(profile, code):
+    private = Path(os.environ["XDG_RUNTIME_DIR"])
+    keys = private / "input.pipe"
+    if (profile.parent != private or Path.home() != private / "home" or not keys.is_fifo()
+            or not (profile / "commands").is_fifo() or not (private / "fixture/swaylock").is_file()):
+        raise RuntimeError("Keyboard checks require the private Weston fixture")
+    fd = os.open(keys, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        os.write(fd, bytes([code, 1, code, 0]))
+    finally:
+        os.close(fd)
+
+
+def saved_screens(profile):
+    return set((profile / "Pictures/Screenshots").glob("*.png"))
+
+
+def verify_screenshot(actual, expected):
+    if actual.size != expected.size:
+        raise ValueError(f"Wrong Strata screenshot size: {actual.size}")
+    if actual.mode != "RGBA" or actual.getchannel("A").getextrema() != (255, 255):
+        raise ValueError("Composed fullscreen screenshot was not opaque")
+    bounds = ImageChops.difference(actual.convert("RGB"), expected).getbbox()
+    if bounds is not None:
+        raise ValueError(f"Resumed screenshot has unexpected RGB at {bounds}")
+
+
+def capture_resumed(args, saved, expected, read_submitted):
+    profile = args.trace.parent
+    if saved_screens(profile) != saved:
+        raise ValueError("Screenshot shortcut escaped the protected interval")
+    before = len(read_submitted(args.trace))
+    private_key(profile, 67)  # F9, active Strata output
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        files = saved_screens(profile) - saved
+        if len(files) > 1:
+            raise ValueError("Extra screenshots after resuming a locked client")
+        if files:
+            try:
+                with Image.open(next(iter(files))) as image:
+                    actual = image.copy()
+            except OSError:
+                # The PNG writer runs on a separate thread.
+                time.sleep(0.01)
+                continue
+            verify_screenshot(actual, expected)
+            rows = read_submitted(args.trace)
+            for index in range(before, len(rows)):
+                if rows[index]["view"] == "desktop":
+                    verify_full_resume([rows[index]], "desktop")
+                    print(f"Verified unlocked screenshot after blocked shortcut ({args.presenter} {args.units}/120)")
+                    return index + 1
+        time.sleep(0.01)
+    raise RuntimeError("Missing composed screenshot after unlock")
 
 
 def pause_client(process, args, read_submitted):
     private = Path(os.environ["XDG_RUNTIME_DIR"])
     profile = args.trace.parent
-    keys = private / "input.pipe"
+    saved = saved_screens(profile)
     commands = profile / "commands"
     events = profile / "locker.log"
-    if (profile.parent != private or not keys.is_fifo() or not commands.is_fifo()
-            or not (private / "fixture/swaylock").is_file()):
+    if profile.parent != private or not commands.is_fifo():
         raise RuntimeError("Session-lock checks require the private Weston fixture")
 
     def wait_for(label, check):
@@ -75,11 +131,7 @@ def pause_client(process, args, read_submitted):
     with open(commands, "r+b", buffering=0) as pipe:
         prior = len(events.read_text().splitlines())
         before = len(read_submitted(args.trace))
-        fd = os.open(keys, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        try:
-            os.write(fd, bytes([66, 1, 66, 0]))  # F8 on the private Weston fake seat only.
-        finally:
-            os.close(fd)
+        private_key(profile, 66)  # F8, lock the synthetic session
         wait_for("locker confirmation", lambda: "locked" in events.read_text().splitlines()[prior:])
         frame("confirmed black", immediate=args.presenter != "gles")
         next_client("queued behind lock")
@@ -95,6 +147,8 @@ def pause_client(process, args, read_submitted):
             wait_for("locker callback", lambda: any(row.startswith("frame ")
                      for row in events.read_text().splitlines()[index:]))
             frame(command.decode(), (36, 76, 119) if command == b"m" else color, tiles)
+            if command == b"s":
+                private_key(profile, 67)  # F9 must not capture a locked session
         pipe.write(b"d")
         frame("black after removal")
         next_client("still pending")
@@ -102,4 +156,4 @@ def pause_client(process, args, read_submitted):
         verify_lock_trace(rows[before:])
         pipe.write(b"u")
     print(f"Verified protected black, translucent lock, restack and callback pause ({args.presenter} {args.units}/120)")
-    return len(rows)
+    return len(rows), saved

@@ -184,8 +184,10 @@ CAPTURE
         churn_args=()
         launcher=(env)
         if [[ $pixels == lock ]]; then
-            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8"]}}\n' \
+            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8"],"screenshot":["F9"]}}\n' \
                 "$scale" >"$config/strata-shell/settings.json"
+            mkdir -m 700 "$config/Pictures"
+            printf 'XDG_PICTURES_DIR="%s/Pictures"\n' "$config" >"$config/user-dirs.dirs"
             mkfifo -m 600 "$config/commands"
             : >"$config/locker.log"
             launcher+=("PATH=$tmp/fixture:$PATH" "STRATA_TEST_LOCK_EVENTS=$config/locker.log"

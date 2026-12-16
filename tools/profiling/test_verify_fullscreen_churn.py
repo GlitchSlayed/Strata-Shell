@@ -29,6 +29,31 @@ class ProtectedTrace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-lock"):
             verify_lock_trace(rows)
 
+    def test_screen_capture_must_match_the_visible_color_and_alpha(self):
+        from PIL import Image
+        from verify_nested_lock import verify_screenshot
+        expected = Image.new("RGB", (4, 3), (3, 4, 10))
+        actual = expected.convert("RGBA")
+        verify_screenshot(actual, expected)
+        with self.assertRaisesRegex(ValueError, "size"):
+            verify_screenshot(actual.crop((0, 0, 3, 3)), expected)
+        actual.putpixel((3, 2), (3, 4, 10, 254))
+        with self.assertRaisesRegex(ValueError, "opaque"):
+            verify_screenshot(actual, expected)
+        actual.putpixel((3, 2), (3, 4, 11, 255))
+        with self.assertRaisesRegex(ValueError, "unexpected RGB"):
+            verify_screenshot(actual, expected)
+
+    def test_locked_capture_cannot_be_mistaken_for_an_unlocked_image(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from verify_nested_lock import capture_resumed
+        args = SimpleNamespace(trace=Path("fixture/frames.csv"))
+        with patch("verify_nested_lock.saved_screens", return_value={"stale.png"}):
+            with self.assertRaisesRegex(ValueError, "protected interval"):
+                capture_resumed(args, set(), None, None)
+
     def test_first_post_unlock_submission_matters_not_an_idle_duplicate(self):
         from verify_nested_lock import verify_full_resume
         full = dict(self.full, view="vulkan-fullscreen-mixed")

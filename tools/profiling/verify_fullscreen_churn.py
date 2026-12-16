@@ -334,13 +334,13 @@ def run(args, disconnect):
                 submissions = read_submitted(args.trace)
                 routes = [row["view"] for row in submissions]
                 direct = routes[-1] == route if routes else False
-                if args.session_lock and point == 2 and direct:
+                resumed = args.session_lock and point in (2, 3)
+                if resumed and direct:
                     from verify_nested_lock import verify_full_resume
                     verify_full_resume(submissions[before:], route)
                 elif partial and direct and point > 1:
                     repairs += check_partial(submissions[-1], mixed)
                 if direct and mixed:
-                    resumed = args.session_lock and point == 2
                     # Unlock may be followed immediately by another dispatch
                     # of the same client. Only the first one rebuilds the cache.
                     metrics = submissions[before] if resumed else submissions[-1]
@@ -365,8 +365,11 @@ def run(args, disconnect):
                     break
                 if args.session_lock and point == 1:
                     from verify_nested_lock import pause_client
-                    before = pause_client(p, args, read_submitted)
+                    before, saved = pause_client(p, args, read_submitted)
                     continue
+                if args.session_lock and point == 2:
+                    from verify_nested_lock import capture_resumed
+                    before = capture_resumed(args, saved, expected, read_submitted)
                 p.stdin.write("\n")
                 p.stdin.flush()
                 if point == 1 and opacity:
@@ -376,7 +379,7 @@ def run(args, disconnect):
                 if partial and expect_direct:
                     if not repairs:
                         raise ValueError("No partial PRIME swapchain repairs")
-                    print(f"Partial PRIME repairs: {repairs} of {35 - int(args.session_lock)} updates")
+                    print(f"Partial PRIME repairs: {repairs} of {35 - 2 * int(args.session_lock)} updates")
                 for index in range(4):
                     width, height = raster if index % 2 == 0 else raster[::-1]
                     line = p.stdout.readline().strip()
