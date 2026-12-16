@@ -12,6 +12,7 @@ use smithay::{
     reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format},
     wayland::shm::{BufferData, with_buffer_contents},
 };
+use std::os::fd::OwnedFd;
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 pub(super) const SIZE: vk::Extent3D = vk::Extent3D {
@@ -154,44 +155,54 @@ pub(super) fn verify(
     clients: &[Option<(&WlBuffer, [u8; 4])>],
 ) -> Result<(), Error> {
     let source = Source::new(gpu, device, EXTENT)?;
-    verify_frames(gpu, device, family, source, clients.len(), |frame, dst| {
-        let seed = (frame as u8).wrapping_mul(67);
-        let client = clients[frame];
-        if let Some((buffer, _)) = client {
-            with_buffer_contents(buffer, |ptr, len, data| {
-                if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
-                    return Err("unexpected client verification extent".into());
-                }
-                unsafe { upload::pack(ptr, len, data, dst) }
-            })??;
-        } else {
-            let data = BufferData {
-                width: SIZE.width as i32,
-                height: SIZE.height as i32,
-                offset: 4,
-                stride: SIZE.width as i32 * 4 + 8,
-                format: if seed & 1 == 0 {
-                    Format::Xrgb8888
-                } else {
-                    Format::Argb8888
-                },
-            };
-            let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
-            for (y, row) in pool[4..].chunks_exact_mut(data.stride as usize).enumerate() {
-                for (x, pixel) in row[..SIZE.width as usize * 4]
-                    .chunks_exact_mut(4)
-                    .enumerate()
-                {
-                    pixel.copy_from_slice(&pattern(x, y, seed));
-                    if data.format == Format::Xrgb8888 {
-                        pixel[3] = 0;
+    verify_frames(
+        gpu,
+        device,
+        family,
+        source,
+        clients.len(),
+        |frame, dst, _| {
+            let seed = (frame as u8).wrapping_mul(67);
+            let client = clients[frame];
+            if let Some((buffer, _)) = client {
+                with_buffer_contents(buffer, |ptr, len, data| {
+                    if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
+                        return Err("unexpected client verification extent".into());
+                    }
+                    unsafe { upload::pack(ptr, len, data, dst) }
+                })??;
+            } else {
+                let data = BufferData {
+                    width: SIZE.width as i32,
+                    height: SIZE.height as i32,
+                    offset: 4,
+                    stride: SIZE.width as i32 * 4 + 8,
+                    format: if seed & 1 == 0 {
+                        Format::Xrgb8888
+                    } else {
+                        Format::Argb8888
+                    },
+                };
+                let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
+                for (y, row) in pool[4..].chunks_exact_mut(data.stride as usize).enumerate() {
+                    for (x, pixel) in row[..SIZE.width as usize * 4]
+                        .chunks_exact_mut(4)
+                        .enumerate()
+                    {
+                        pixel.copy_from_slice(&pattern(x, y, seed));
+                        if data.format == Format::Xrgb8888 {
+                            pixel[3] = 0;
+                        }
                     }
                 }
+                unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
             }
-            unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
-        }
-        Ok((client.map(|(_, color)| color), seed))
-    })
+            Ok(Prepared::Staged {
+                color: client.map(|(_, color)| color),
+                seed,
+            })
+        },
+    )
 }
 
 const EXTENT: vk::Extent2D = vk::Extent2D {
@@ -199,16 +210,22 @@ const EXTENT: vk::Extent2D = vk::Extent2D {
     height: SIZE.height,
 };
 
+enum Prepared {
+    Staged { color: Option<[u8; 4]>, seed: u8 },
+    Imported { seed: u8, acquire: Option<OwnedFd> },
+}
+
 pub(super) fn verify_imported(
     gpu: &PhysicalDevice,
     device: &Device,
     family: u32,
     buffer: smithay::backend::allocator::dmabuf::Dmabuf,
-    mut produce: impl FnMut(usize) -> Result<u8, Error>,
+    mut produce: impl FnMut(usize, Option<OwnedFd>) -> Result<(u8, Option<OwnedFd>), Error>,
 ) -> Result<(), Error> {
     let source = Source::from_dmabuf(gpu, device, family, buffer, EXTENT)?;
-    verify_frames(gpu, device, family, source, 4, |frame, _| {
-        Ok((None, produce(frame)?))
+    verify_frames(gpu, device, family, source, 4, |frame, _, release| {
+        let (seed, acquire) = produce(frame, release)?;
+        Ok(Prepared::Imported { seed, acquire })
     })
 }
 
@@ -218,7 +235,7 @@ fn verify_frames(
     family: u32,
     source: Source,
     count: usize,
-    mut prepare_pixels: impl FnMut(usize, &mut [u8]) -> Result<(Option<[u8; 4]>, u8), Error>,
+    mut prepare_pixels: impl FnMut(usize, &mut [u8], Option<OwnedFd>) -> Result<Prepared, Error>,
 ) -> Result<(), Error> {
     let allocator = super::allocator(gpu, device)?;
     let image_info = vk::ImageCreateInfo::default()
@@ -284,10 +301,11 @@ fn verify_frames(
     let scene = Scene::with_source(device, FORMAT, source)?;
     let mut frames =
         super::frames::Frames::new(gpu, device, family, BYTES as usize + INSTANCE_BYTES)?;
+    let mut release = None;
     for frame in 0..count {
         let slot = frames.begin()?;
         let dst = prepare(slot.mapped()?, EXTENT);
-        let (client, seed) = prepare_pixels(frame, dst)?;
+        let prepared = prepare_pixels(frame, dst, release.take())?;
         record(
             device,
             &scene,
@@ -297,12 +315,21 @@ fn verify_frames(
             *buffer,
             slot.staging,
         );
-        slot.submit(
-            device,
-            unsafe { device.get_device_queue(family, 0) },
-            &[],
-            &[],
-        )?;
+        let (client, seed) = match prepared {
+            Prepared::Staged { color, seed } => {
+                slot.submit(
+                    device,
+                    unsafe { device.get_device_queue(family, 0) },
+                    &[],
+                    &[],
+                )?;
+                (color, seed)
+            }
+            Prepared::Imported { seed, acquire } => {
+                release = slot.submit_external(gpu, device, family, acquire)?;
+                (None, seed)
+            }
+        };
         // The verifier shares one destination and checks every result before overwriting it.
         slot.wait(device)?;
         unsafe {
@@ -332,7 +359,7 @@ fn verify_frames(
             }
         }
     }
-    Ok(())
+    super::dmabuf::wait_release(release)
 }
 
 fn record(

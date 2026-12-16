@@ -1,11 +1,12 @@
 //! Reusable graphics submissions. Swapchain images have independent presentation lifetimes.
-use super::{Error, PhysicalDevice, vk};
+use super::{Error, PhysicalDevice, khr, vk};
 use gpu_allocator::{
     MemoryLocation,
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::Device;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
 pub(super) struct Frames {
     device: Device,
@@ -18,6 +19,7 @@ pub(super) struct Slot {
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     pub acquired: vk::Semaphore,
+    release: Option<vk::Semaphore>,
     pub staging: vk::Buffer,
     memory: Allocation,
     fence: vk::Fence,
@@ -100,6 +102,9 @@ impl Drop for Frames {
                 }
                 self.device.destroy_command_pool(slot.pool, None);
                 self.device.destroy_semaphore(slot.acquired, None);
+                if let Some(release) = slot.release {
+                    self.device.destroy_semaphore(release, None);
+                }
                 self.device.destroy_fence(slot.fence, None);
                 self.device.destroy_buffer(slot.staging, None);
             }
@@ -173,6 +178,7 @@ impl Slot {
                 pool: ScopeGuard::into_inner(pool),
                 cmd,
                 acquired: ScopeGuard::into_inner(acquired),
+                release: None,
                 fence: ScopeGuard::into_inner(fence),
                 staging: ScopeGuard::into_inner(staging),
                 memory,
@@ -208,6 +214,70 @@ impl Slot {
             .mapped_slice_mut()
             .ok_or("upload memory is unmapped")?;
         Ok(&mut bytes[..self.capacity])
+    }
+
+    /// Exchange sync_file ownership around a submission that reads or writes a
+    /// shared image. None represents an already-ready producer or a signaled -1
+    /// export. The slot's fence protects both binary semaphores on every path.
+    pub fn submit_external(
+        &mut self,
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        acquire: Option<OwnedFd>,
+    ) -> Result<Option<OwnedFd>, Error> {
+        let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
+        let handle = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
+        let release = match self.release {
+            Some(semaphore) => semaphore,
+            None => {
+                let mut export = vk::ExportSemaphoreCreateInfo::default().handle_types(handle);
+                let info = vk::SemaphoreCreateInfo::default().push_next(&mut export);
+                let semaphore = unsafe { device.create_semaphore(&info, None)? };
+                self.release = Some(semaphore);
+                semaphore
+            }
+        };
+        let submit_info = |semaphore| {
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        };
+        let wait = if let Some(fence) = acquire {
+            let import = vk::ImportSemaphoreFdInfoKHR::default()
+                .semaphore(self.acquired)
+                .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                .handle_type(handle)
+                .fd(fence.as_raw_fd());
+            // Vulkan takes ownership only if the import succeeds.
+            unsafe {
+                api.import_semaphore_fd(&import)?;
+            }
+            let _ = fence.into_raw_fd();
+            Some(submit_info(self.acquired))
+        } else {
+            None
+        };
+        self.submit(
+            device,
+            unsafe { device.get_device_queue(family, 0) },
+            wait.as_slice(),
+            &[submit_info(release)],
+        )?;
+        // SYNC_FD transfers the payload. The next use of this slot waits for
+        // completion before signaling the now-unsignaled semaphore again.
+        let fd = unsafe {
+            api.get_semaphore_fd(
+                &vk::SemaphoreGetFdInfoKHR::default()
+                    .semaphore(release)
+                    .handle_type(handle),
+            )?
+        };
+        match fd {
+            -1 => Ok(None),
+            0.. => Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) })),
+            _ => Err("invalid sync_file export".into()),
+        }
     }
 
     pub fn submit(

@@ -151,7 +151,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json dbus-run-session -- ./tools
 
 The validation layers must be installed. The script checks that the loader inserted the Khronos device layer and fails on validation errors or synchronization hazards. Adjust the filename for your distribution.
 
-For a GPU with a matching render node, add `--dmabuf` to check real PRIME descriptors, including imported texture sampling and per-buffer Wayland release after detachment. This requires GBM and Linux external memory/semaphore support. The command opens the render node, not the primary KMS device.
+For a GPU with a matching render node, add `--dmabuf` to check real PRIME descriptors, including imported texture sampling, sync_file exchange between two logical devices on the same GPU, and per-buffer Wayland release after detachment. This requires GBM and Linux external memory/semaphore support. The command opens the render node, not the primary KMS device.
 
 ```sh
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json dbus-run-session -- ./tools/check-vulkan.sh --dmabuf /dev/dri/renderD128

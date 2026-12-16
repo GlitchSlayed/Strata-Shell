@@ -11,7 +11,7 @@ use smithay::{
 };
 use std::{
     fs::File,
-    os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+    os::fd::{AsRawFd, IntoRawFd, OwnedFd},
 };
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
@@ -285,102 +285,27 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         intermediate.export()?,
         vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
     )?;
-    let layer = vk::ImageSubresourceLayers::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .layer_count(1);
-    let region = vk::ImageCopy::default()
-        .src_subresource(layer)
-        .dst_subresource(layer)
-        .extent(vk::Extent3D {
-            width: W,
-            height: H,
-            depth: 1,
-        });
-    let mut export = vk::ExportSemaphoreCreateInfo::default()
-        .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
-    let info = vk::SemaphoreCreateInfo::default().push_next(&mut export);
-    let semaphore = || unsafe {
-        device
-            .create_semaphore(&info, None)
-            .map(|sem| guard(sem, |sem| device.destroy_semaphore(sem, None)))
-    };
-    let releases = [semaphore()?, semaphore()?];
-    let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
     let mut frames = Frames::new(gpu, device, family, 4)?;
-    let mut previous: Option<OwnedFd> = None;
+    let mut previous = None;
     // CPU mapping ended before submission. Each copy returns both objects to
     // foreign ownership. The next submission acquires the intermediate via sync_file.
-    for (index, (src, dst)) in [(&src, &bridge), (&bridge, &dst)].into_iter().enumerate() {
+    for (src, dst) in [(&src, &bridge), (&bridge, &dst)] {
         let slot = frames.begin()?;
-        let [acquire_src, release_src] = src.ownership(family, ImageUse::CopySource);
-        let [acquire_dst, release_dst] = dst.ownership(family, ImageUse::CopyTarget);
-        let done = &releases[index];
-        unsafe {
-            let wait = if let Some(fence) = previous.take() {
-                api.import_semaphore_fd(
-                    &vk::ImportSemaphoreFdInfoKHR::default()
-                        .semaphore(slot.acquired)
-                        .flags(vk::SemaphoreImportFlags::TEMPORARY)
-                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
-                        .fd(fence.as_raw_fd()),
-                )?;
-                let _ = fence.into_raw_fd();
-                Some(
-                    vk::SemaphoreSubmitInfo::default()
-                        .semaphore(slot.acquired)
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-                )
-            } else {
-                None
-            };
-            device.cmd_pipeline_barrier2(
-                slot.cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[acquire_src, acquire_dst]),
-            );
-            device.cmd_copy_image(
-                slot.cmd,
-                src.image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst.image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[region],
-            );
-            device.cmd_pipeline_barrier2(
-                slot.cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[release_src, release_dst]),
-            );
-            let signal = vk::SemaphoreSubmitInfo::default()
-                .semaphore(**done)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
-            slot.submit(
-                device,
-                device.get_device_queue(family, 0),
-                wait.as_slice(),
-                &[signal],
-            )?;
-            let fd = api.get_semaphore_fd(
-                &vk::SemaphoreGetFdInfoKHR::default()
-                    .semaphore(**done)
-                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD),
-            )?;
-            // -1 is a valid already-signaled sync_file.
-            if fd >= 0 {
-                previous = Some(OwnedFd::from_raw_fd(fd));
-            }
-        }
+        record_copy(
+            device,
+            family,
+            slot.cmd,
+            src,
+            dst,
+            vk::Extent3D {
+                width: W,
+                height: H,
+                depth: 1,
+            },
+        );
+        previous = slot.submit_external(gpu, device, family, previous)?;
     }
-    if let Some(fence) = previous {
-        unsafe {
-            let mut poll = libc::pollfd {
-                fd: fence.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if libc::poll(&mut poll, 1, 3000) != 1 || poll.revents != libc::POLLIN {
-                return Err("DMA-BUF release fence failed".into());
-            }
-        }
-    }
+    wait_release(previous)?;
     let valid = output.map(0, 0, W, H, |map| {
         (0..H).all(|y| {
             (0..W).all(|x| {
@@ -393,7 +318,60 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         return Err("DMA-BUF round-trip pixel mismatch".into());
     }
     println!("  verified {W}x{H} GBM DMA-BUF copy and sync_file acquire/release");
-    verify_sampling(gpu, device, family, &gbm)
+    verify_sampling(gpu, device, family, &gbm)?;
+    verify_fenced_sampling(gpu, device, family, &gbm)
+}
+
+fn record_copy(
+    device: &Device,
+    family: u32,
+    cmd: vk::CommandBuffer,
+    src: &Imported,
+    dst: &Imported,
+    extent: vk::Extent3D,
+) {
+    let layer = vk::ImageSubresourceLayers::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .layer_count(1);
+    let region = vk::ImageCopy::default()
+        .src_subresource(layer)
+        .dst_subresource(layer)
+        .extent(extent);
+    let [acquire_src, release_src] = src.ownership(family, ImageUse::CopySource);
+    let [acquire_dst, release_dst] = dst.ownership(family, ImageUse::CopyTarget);
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&[acquire_src, acquire_dst]),
+        );
+        device.cmd_copy_image(
+            cmd,
+            src.image,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            dst.image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[region],
+        );
+        device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&[release_src, release_dst]),
+        );
+    }
+}
+
+pub(super) fn wait_release(fence: Option<OwnedFd>) -> Result<(), Error> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    if let Some(fence) = fence {
+        let mut fds = [PollFd::new(&fence, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 3,
+            tv_nsec: 0,
+        };
+        if poll(&mut fds, Some(&timeout))? != 1 || fds[0].revents() != PollFlags::IN {
+            return Err("DMA-BUF release fence failed".into());
+        }
+    }
+    Ok(())
 }
 
 fn sample_buffer(gbm: &GbmDevice<File>, format: Fourcc) -> Result<GbmBuffer, Error> {
@@ -436,10 +414,11 @@ fn verify_sampling(
         let mut input = sample_buffer(gbm, format)?;
         // One image and descriptor across repeated foreign ownership transfers.
         // The previous read fence is complete before the CPU producer maps again.
-        offscreen::verify_imported(gpu, device, family, input.export()?, |frame| {
+        offscreen::verify_imported(gpu, device, family, input.export()?, |frame, release| {
+            wait_release(release)?;
             let seed = (frame as u8).wrapping_mul(66) | u8::from(format == Fourcc::Argb8888);
             paint_sample(&mut input, format, seed)?;
-            Ok(seed)
+            Ok((seed, None))
         })?;
         println!(
             "  verified 4 × {}x{} sampled {format:?} DMA-BUF frames",
@@ -447,6 +426,69 @@ fn verify_sampling(
         );
     }
     Ok(())
+}
+
+/// Two logical devices on the same physical GPU keep the producer and
+/// consumer on distinct queues. A queue's submission order alone cannot
+/// establish visibility between them.
+fn verify_fenced_sampling(
+    gpu: &PhysicalDevice,
+    consumer: &Device,
+    family: u32,
+    gbm: &GbmDevice<File>,
+) -> Result<(), Error> {
+    use super::offscreen::{self, SIZE};
+    let format = Fourcc::Argb8888;
+    let shared = sample_buffer(gbm, format)?.export()?;
+    super::with_device(
+        gpu,
+        None,
+        super::Probe::DmaBuf,
+        |producer, producer_family| {
+            let target = Imported::new(
+                gpu,
+                producer,
+                shared.clone(),
+                vk::ImageUsageFlags::TRANSFER_DST,
+            )?;
+            // Immutable inputs allow the producer to submit without any host wait
+            // or CPU re-map of memory still in use by its prior submission.
+            let seeds = [17, 73, 141, 207];
+            let mut inputs = Vec::new();
+            for seed in seeds {
+                let mut input = sample_buffer(gbm, format)?;
+                paint_sample(&mut input, format, seed)?;
+                inputs.push(Imported::new(
+                    gpu,
+                    producer,
+                    input.export()?,
+                    vk::ImageUsageFlags::TRANSFER_SRC,
+                )?);
+            }
+            let mut frames = Frames::new(gpu, producer, producer_family, 4)?;
+            let mut acquires = 0;
+            let mut releases = 0;
+            offscreen::verify_imported(gpu, consumer, family, shared, |frame, release| {
+                releases += usize::from(release.is_some());
+                let slot = frames.begin()?;
+                record_copy(
+                    producer,
+                    producer_family,
+                    slot.cmd,
+                    &inputs[frame],
+                    &target,
+                    SIZE,
+                );
+                let acquire = slot.submit_external(gpu, producer, producer_family, release)?;
+                acquires += usize::from(acquire.is_some());
+                Ok((seeds[frame], acquire))
+            })?;
+            println!(
+                "  verified 4 sampled frames on separate logical devices: {acquires} acquire FDs, {releases} release FDs returned to producer (remaining exports signaled)"
+            );
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -528,7 +570,10 @@ pub(crate) fn verify_detached_clients() -> Result<(), Error> {
             std::thread::spawn(move || {
                 super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
                     for (input, seed) in inputs.into_iter().zip([44, 155]) {
-                        offscreen::verify_imported(&gpu, device, family, input, |_| Ok(seed))?;
+                        offscreen::verify_imported(&gpu, device, family, input, |_, release| {
+                            wait_release(release)?;
+                            Ok((seed, None))
+                        })?;
                     }
                     Ok(())
                 })
