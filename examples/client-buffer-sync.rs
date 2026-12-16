@@ -50,6 +50,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Client {
     configured: bool,
     enter_serial: Option<u32>,
+    xrgb_modifiers: Vec<u64>,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -117,7 +118,29 @@ delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
-delegate_noop!(Client: ignore dma::ZwpLinuxDmabufV1);
+impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &dma::ZwpLinuxDmabufV1,
+        event: dma::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let dma::Event::Modifier {
+            format,
+            modifier_hi,
+            modifier_lo,
+        } = event
+            && format == DrmFourcc::Xrgb8888 as u32
+        {
+            let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
+            if !state.xrgb_modifiers.contains(&value) {
+                state.xrgb_modifiers.push(value);
+            }
+        }
+    }
+}
 delegate_noop!(Client: ignore params::ZwpLinuxBufferParamsV1);
 delegate_noop!(Client: ignore manager::WpLinuxDrmSyncobjManagerV1);
 delegate_noop!(Client: ignore sync_surface::WpLinuxDrmSyncobjSurfaceV1);
@@ -354,7 +377,8 @@ fn main() -> Result<()> {
     let mode = mode.as_deref().and_then(|v| v.to_str());
     let card = match mode {
         Some(
-            "--shm" | "--cursor" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
+            "--shm" | "--cursor" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree"
+            | "--stack-tree",
         ) => None,
         Some("--render-node" | "--fullscreen-render-node" | "--fullscreen-churn") => {
             Some(args.next().ok_or("Expected a DRM render node")?)

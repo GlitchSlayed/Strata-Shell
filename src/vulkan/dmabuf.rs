@@ -53,6 +53,41 @@ fn validate_layout(buffer: &Dmabuf, max_dimension: u32) -> Result<(), Error> {
     Ok(())
 }
 
+// Dedicated Vulkan imports bind one allocation even when the modifier uses
+// auxiliary planes. Never treat distinct allocations as aliases of plane 0.
+fn single_allocation(buffer: &Dmabuf) -> Result<(File, u64), Error> {
+    let mut handles = buffer.handles();
+    let fd = handles
+        .next()
+        .ok_or("DMA-BUF missing plane 0")?
+        .try_clone_to_owned()?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if buffer
+        .offsets()
+        .any(|offset| u64::from(offset) >= metadata.len())
+        || buffer.strides().any(|stride| stride == 0)
+    {
+        return Err("DMA-BUF plane outside allocation or missing pitch".into());
+    }
+    if buffer.format().modifier == Modifier::Linear {
+        let offset = u64::from(buffer.offsets().next().ok_or("missing linear offset")?);
+        let stride = u64::from(buffer.strides().next().ok_or("missing linear stride")?);
+        let last_row = offset + (u64::from(buffer.height()) - 1) * stride;
+        if last_row + u64::from(buffer.width()) * 4 > metadata.len() {
+            return Err("linear DMA-BUF exceeds its allocation".into());
+        }
+    }
+    use std::os::unix::fs::MetadataExt;
+    for plane in handles {
+        let other = File::from(plane.try_clone_to_owned()?).metadata()?;
+        if (metadata.dev(), metadata.ino()) != (other.dev(), other.ino()) {
+            return Err("disjoint DMA-BUF allocations require separate plane bindings".into());
+        }
+    }
+    Ok((file, metadata.len()))
+}
+
 pub(super) struct Imported {
     device: Device,
     pub(super) image: vk::Image,
@@ -86,33 +121,19 @@ impl Imported {
         if buffer.num_planes() != caps.drm_format_modifier_plane_count as usize {
             return Err("DMA-BUF plane count disagrees with modifier".into());
         }
+        if usage.contains(vk::ImageUsageFlags::SAMPLED)
+            && !caps
+                .drm_format_modifier_tiling_features
+                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+        {
+            return Err("modifier does not support sampling".into());
+        }
         if !external_image(gpu, FORMAT, modifier, usage)?
             .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
         {
             return Err("modifier cannot be imported for requested usage".into());
         }
-        let mut handles = buffer.handles();
-        let fd = handles
-            .next()
-            .ok_or("DMA-BUF missing plane 0")?
-            .try_clone_to_owned()?;
-        let file = File::from(fd);
-        let metadata = file.metadata()?;
-        if buffer.format().modifier == Modifier::Linear {
-            let offset = u64::from(buffer.offsets().next().ok_or("missing linear offset")?);
-            let stride = u64::from(buffer.strides().next().ok_or("missing linear stride")?);
-            let last_row = offset + (u64::from(buffer.height()) - 1) * stride;
-            if last_row + u64::from(buffer.width()) * 4 > metadata.len() {
-                return Err("linear DMA-BUF exceeds its allocation".into());
-            }
-        }
-        use std::os::unix::fs::MetadataExt;
-        for plane in handles {
-            let other = File::from(plane.try_clone_to_owned()?).metadata()?;
-            if (metadata.dev(), metadata.ino()) != (other.dev(), other.ino()) {
-                return Err("disjoint DMA-BUF allocations require separate plane bindings".into());
-            }
-        }
+        let (file, allocation_size) = single_allocation(&buffer)?;
         let layouts: Vec<_> = buffer
             .offsets()
             .zip(buffer.strides())
@@ -152,11 +173,10 @@ impl Imported {
             let mut props = vk::MemoryFdPropertiesKHR::default();
             api.get_memory_fd_properties(HANDLE, file.as_raw_fd(), &mut props)?;
             let types = props.memory_type_bits & requirements.memory_type_bits;
-            if types == 0 || metadata.len() < requirements.size {
+            if types == 0 || allocation_size < requirements.size {
                 return Err(format!(
                     "incompatible DMA-BUF memory: {} bytes, need {}, types {types:#x}",
-                    metadata.len(),
-                    requirements.size
+                    allocation_size, requirements.size
                 )
                 .into());
             }
@@ -535,6 +555,38 @@ fn verify_fenced_sampling(
 mod tests {
     use super::*;
     use smithay::backend::allocator::dmabuf::DmabufFlags;
+
+    #[test]
+    fn dedicated_import_requires_one_backing_allocation_and_bounded_planes() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(8192).unwrap();
+        let other = tempfile::tempfile().unwrap();
+        other.set_len(8192).unwrap();
+        let valid = |aux: &File, offset, pitch| {
+            let mut builder = Dmabuf::builder(
+                (32, 32),
+                Fourcc::Xrgb8888,
+                Modifier::from(0x020000000096bb02u64),
+                DmabufFlags::empty(),
+            );
+            assert!(builder.add_plane(OwnedFd::from(file.try_clone().unwrap()), 0, 128));
+            assert!(builder.add_plane(OwnedFd::from(aux.try_clone().unwrap()), offset, pitch));
+            single_allocation(&builder.build().unwrap()).is_ok()
+        };
+        assert!(valid(&file, 4096, 128));
+        assert!(!valid(&other, 4096, 128));
+        assert!(!valid(&file, 8192, 128));
+        assert!(!valid(&file, 4096, 0));
+
+        let mut linear = Dmabuf::builder(
+            (32, 32),
+            Fourcc::Xrgb8888,
+            Modifier::Linear,
+            DmabufFlags::empty(),
+        );
+        assert!(linear.add_plane(OwnedFd::from(file.try_clone().unwrap()), 4097, 128));
+        assert!(single_allocation(&linear.build().unwrap()).is_err());
+    }
 
     #[test]
     fn checks_layout_before_import() {

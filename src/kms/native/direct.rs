@@ -128,8 +128,10 @@ impl Candidate {
                 .destination
                 .contains_rect(Rectangle::from_size(size))
             && b.format().code == Fourcc::Xrgb8888
-            && b.format().modifier == smithay::backend::allocator::Modifier::Linear
-            && b.num_planes() == 1
+            // Modifier support belongs to the selected Vulkan device, not
+            // the dispatch thread. Keep implicit layouts on the GLES path.
+            && b.format().modifier != smithay::backend::allocator::Modifier::Invalid
+            && (1..=4).contains(&b.num_planes())
             && b.offsets().next() == Some(0))
         .then_some((&self.primary.attachment, b))
     }

@@ -514,6 +514,7 @@ impl Presentation {
                     None | Some(
                         vk::Result::ERROR_FORMAT_NOT_SUPPORTED
                             | vk::Result::ERROR_INVALID_EXTERNAL_HANDLE
+                            | vk::Result::ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT
                     )
                 ) =>
             {

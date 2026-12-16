@@ -8,6 +8,7 @@ use smithay::backend::{
     },
     drm::{DrmNode, NodeType},
 };
+use std::os::fd::AsRawFd;
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1 as fractional,
     viewporter::client::wp_viewporter,
@@ -40,6 +41,26 @@ pub(super) fn run(
     }
     let gbm = GbmDevice::new(card.0.try_clone()?)?;
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
+    let vary_modifiers = std::env::var("STRATA_TEST_MODIFIERS").as_deref() == Ok("1");
+    let mut layouts = vec![Modifier::Linear];
+    if vary_modifiers {
+        s.queue.roundtrip(&mut s.state)?;
+        layouts = s
+            .state
+            .xrgb_modifiers
+            .iter()
+            .copied()
+            .map(Modifier::from)
+            .filter(|m| *m != Modifier::Invalid)
+            .collect();
+        if !layouts.contains(&Modifier::Linear) || layouts.len() < 2 {
+            return Err("Expected linear and explicit tiled XRGB8888 modifiers".into());
+        }
+        layouts.sort_by_key(|m| u64::from(*m));
+        if layouts.len() > 12 {
+            return Err("More explicit layouts than complete churn cycles".into());
+        }
+    }
     let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
     let view = vp.get_viewport(&s.surface, &q, ());
     view.set_destination(logical.0 as i32, logical.1 as i32);
@@ -61,11 +82,14 @@ pub(super) fn run(
         } else {
             (w, h)
         };
+        // Three consecutive frames exercise each layout: two direct, then
+        // a genuinely scaled fallback. Never substitute a driver-chosen layout.
+        let modifier = layouts[((point - 1) / 3) as usize % layouts.len()];
         let bo = gbm.create_buffer_object_with_modifiers::<()>(
             width,
             height,
             DrmFourcc::Xrgb8888,
-            [Modifier::Linear].into_iter(),
+            [modifier].into_iter(),
         )?;
         let mut input = GbmBuffer::from_bo(bo, false);
         input.map_mut(0, 0, width, height, |map| {
@@ -89,21 +113,48 @@ pub(super) fn run(
             }
         })?;
         let layout = input.export()?;
-        if layout.num_planes() != 1
-            || layout.format().modifier != Modifier::Linear
+        if layout.format().modifier != modifier
             || layout.offsets().next() != Some(0)
+            || !(1..=4).contains(&layout.num_planes())
         {
-            return Err("Expected a single linear plane at offset zero".into());
+            return Err("GBM returned an unexpected layout".into());
         }
+        let id = u64::from(modifier);
         let params = dma.create_params(&q, ());
-        params.add(
-            layout.handles().next().ok_or("Missing PRIME descriptor")?,
-            0,
-            0,
-            layout.strides().next().ok_or("Missing pitch")?,
-            0,
-            0,
-        );
+        for (i, ((handle, offset), pitch)) in layout
+            .handles()
+            .zip(layout.offsets())
+            .zip(layout.strides())
+            .enumerate()
+        {
+            if vary_modifiers {
+                // A map of tiled memory may perform a GPU copy on unmap. Finish
+                // producer writes before manually advancing the test timeline.
+                let mut wait = libc::pollfd {
+                    fd: handle.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one pollfd with a descriptor borrowed from this layout.
+                if unsafe { libc::poll(&mut wait, 1, 3000) } != 1 || wait.revents != libc::POLLIN {
+                    return Err("Timed out waiting for GBM producer writes".into());
+                }
+            }
+            params.add(
+                handle,
+                i as u32,
+                offset,
+                pitch,
+                (id >> 32) as u32,
+                id as u32,
+            );
+        }
+        if vary_modifiers && (point - 1) % 3 == 0 {
+            eprintln!(
+                "Churn XRGB8888 {id:#018x} ({} planes) starting at {point}",
+                layout.num_planes()
+            );
+        }
         let wire = params.create_immed(
             width as i32,
             height as i32,
