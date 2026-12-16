@@ -1303,6 +1303,70 @@ fn desktop_damage_covers_neighboring_samples_only_on_resampled_surfaces() {
 
 #[test]
 #[ignore = "requires a private Wayland runtime directory and GLES renderer"]
+fn asymmetric_viewport_crops_and_surface_damage_follow_all_transforms() {
+    use smithay::backend::renderer::element::{
+        Element, Kind, surface::{SurfaceTreeSnapshot, WaylandSurfaceRenderElement},
+    };
+    use smithay::utils::Rectangle;
+    use wayland_client::protocol::wl_output::Transform::*;
+    use wayland_protocols::wp::viewporter::client::wp_viewporter;
+
+    // An oriented crop at (7,11) / 31×27 in a raw 53×59 buffer. The
+    // asymmetric margins distinguish both inverse and reflected rotations.
+    let expected = [
+        (7, 11, 31, 27), (11, 21, 27, 31), (15, 21, 31, 27), (15, 7, 27, 31),
+        (15, 11, 31, 27), (11, 7, 27, 31), (7, 21, 31, 27), (15, 21, 27, 31),
+    ];
+    let mut gpu = crate::presentation::test_gpu(true);
+    let mut previous = None;
+    let mut step = 0;
+    serve_configured(
+        ImportCapabilities { formats: Default::default(), device: None, timelines: None },
+        |import| import.finish(true),
+        None,
+        |state, _| {
+            let root = state.compositor_state.surfaces().next().unwrap();
+            let element = with_states(root, |data| {
+                WaylandSurfaceRenderElement::from_surface(
+                    &mut gpu, root, data, (0., 0.).into(), 1., Kind::Unspecified,
+                ).unwrap().unwrap()
+            });
+            let tree = SurfaceTreeSnapshot::capture(root);
+            let (x, y, w, h) = expected[step / 2];
+            let raw = Rectangle::new((x, y).into(), (w, h).into()).to_f64();
+            assert_eq!(element.src(), raw, "GLES step {step}");
+            assert_eq!(tree.buffer_views().next().unwrap().source, raw, "snapshot step {step}");
+            if step % 2 == 1 {
+                let changed = Rectangle::new((3, 5).into(), (7, 9).into());
+                assert_eq!(&*element.damage_since(1.0.into(), previous), &[changed], "step {step}");
+            }
+            previous = Some(element.current_commit());
+            step += 1;
+        },
+        |s| {
+            let q = s.queue.handle();
+            let manager: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let surface = s.surface();
+            let view = manager.get_viewport(&surface, &q, ());
+            view.set_source(7., 11., 31., 27.);
+            view.set_destination(31, 27);
+            for transform in [Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270] {
+                surface.set_buffer_transform(transform);
+                surface.attach(Some(&s.shm_size(53, 59)), 0, 0);
+                surface.damage_buffer(0, 0, 53, 59);
+                surface.commit();
+                s.check(0, 1);
+                surface.damage(3, 5, 7, 9);
+                surface.commit();
+                s.check(0, 1);
+            }
+        },
+    );
+    assert_eq!(step, 16);
+}
+
+#[test]
+#[ignore = "requires a private Wayland runtime directory and GLES renderer"]
 fn one_to_one_client_damage_follows_all_buffer_transforms() {
     use smithay::backend::renderer::element::{
         Element, Kind, surface::WaylandSurfaceRenderElement,

@@ -429,11 +429,7 @@ impl<R: Renderer + ImportAll> Element for WaylandSurfaceRenderElement<R> {
     }
 
     fn src(&self) -> Rectangle<f64, BufferCoords> {
-        self.content.view.src.to_buffer(
-            self.content.buffer_scale as f64,
-            self.content.buffer_transform,
-            &self.buffer_size().to_f64(),
-        )
+        self.content.source()
     }
 
     fn transform(&self) -> Transform {

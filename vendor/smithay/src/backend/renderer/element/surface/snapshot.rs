@@ -17,6 +17,18 @@ pub(super) struct SurfaceContent {
 }
 
 impl SurfaceContent {
+    /// wp_viewport specifies its source *after* applying the buffer
+    /// transform and scale. Map those oriented edges back to raw texels.
+    pub(super) fn source(&self) -> Rectangle<f64, BufferCoords> {
+        let logical = self.buffer_dimensions
+            .to_logical(self.buffer_scale, self.buffer_transform);
+        self.view.src.to_buffer(
+            f64::from(self.buffer_scale),
+            self.buffer_transform.invert(),
+            &logical.to_f64(),
+        )
+    }
+
     pub(super) fn capture(data: &RendererSurfaceState) -> Option<Self> {
         Some(Self {
             view: data.view()?,
@@ -230,16 +242,10 @@ impl SurfaceTreeSnapshot {
     pub fn buffer_views(&self) -> impl ExactSizeIterator<Item = SurfaceBufferView<'_>> {
         self.0.iter().map(|node| {
             let content = &node.content;
-            let logical = content.buffer_dimensions
-                .to_logical(content.buffer_scale, content.buffer_transform);
             SurfaceBufferView {
                 buffer: &content.buffer,
                 dimensions: content.buffer_dimensions,
-                source: content.view.src.to_buffer(
-                    f64::from(content.buffer_scale),
-                    content.buffer_transform,
-                    &logical.to_f64(),
-                ),
+                source: content.source(),
                 transform: content.buffer_transform,
                 opacity: content.alpha_multiplier,
                 damage: &content.damage,
