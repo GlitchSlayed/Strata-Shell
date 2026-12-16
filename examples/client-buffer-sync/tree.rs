@@ -36,7 +36,7 @@ pub(super) fn pixel_buffer(
     Ok(buffer)
 }
 
-fn show(surface: &wl_surface::WlSurface, buffer: &wl_buffer::WlBuffer, width: i32, height: i32) {
+pub(super) fn show(surface: &wl_surface::WlSurface, buffer: &wl_buffer::WlBuffer, width: i32, height: i32) {
     surface.attach(Some(buffer), 0, 0);
     surface.damage(0, 0, width, height);
     surface.commit();

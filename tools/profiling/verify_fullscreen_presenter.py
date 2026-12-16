@@ -51,7 +51,41 @@ def check_damage(stage, damage, repair):
     return repair < 1280 * 800
 
 
+def occlusion_frame(stage):
+    image = pattern(20 % 7)
+    if stage == 42:
+        return image
+    x, y = (1184, 368) if stage in (40, 41) else (256, 128)
+    tile = (48, 128, 48) if stage == 35 else (100, 48, 208)
+    image.paste(tile, (x, y, x + 128, y + 96))
+    if stage != 38:
+        left = (66, 161, 229) if stage == 35 else (24, 186, 171)
+        image.paste(left, (x, y, x + 64, y + 96))
+    rx = x + 64 + int(stage in (37, 38))
+    if stage == 41:
+        red = Image.new("RGBA", (64, 96), (255, 0, 0, 128))
+        image.paste(red, (rx, y), red)
+    else:
+        image.paste((240, 116, 84), (rx, y, rx + 64, y + 96))
+    return image
+
+
+def check_occlusion(stage, calls, volume, changed):
+    # The two upper tiles together cover the lower surface. Only one changes
+    # visibly in stage 36. A one-pixel gap in 37 reveals the hidden replacement.
+    if stage == 35 and (calls, volume) != (2, 128 * 96 * 4):
+        raise ValueError("Fully covered SHM child was uploaded")
+    if stage == 36 and (calls, volume, changed) != (1, 64 * 96 * 4, 64 * 96):
+        raise ValueError("A hidden replacement incorrectly changed the output")
+    if stage == 37 and (calls, volume) != (1, 128 * 96 * 4):
+        raise ValueError("A one-pixel opening must reveal the replacement")
+    if stage == 40 and (calls or volume):
+        raise ValueError("Clipped movement must reuse the two visible textures")
+
+
 def expected_frame(stage):
+    if stage >= 35:
+        return occlusion_frame(stage)
     if stage >= 21:
         return child_damage_frame(stage)
     if 10 <= stage <= 17:
@@ -125,6 +159,7 @@ def main(args):
             sources = ("prime", "shm", "shm", "shm", "tree", "tree", "tree", "shm",
                        "tree", "argb") + ("shm",) * 9 + ("resized", "shm")
             sources += ("tree",) * 8 + ("shm",) + ("tree",) * 4 + ("shm",)
+            sources += ("tree",) * 7 + ("shm",)
             partial = 0
             calls = volume = 0
             for stage, source in enumerate(sources):
@@ -140,7 +175,13 @@ def main(args):
                 verify(args.capture, stage)
                 submitted = read_submitted(args.trace)
                 before = check_route(args.mode, source, [row["view"] for row in submitted], before)
-                if stage >= 21 and args.mode == "sampled":
+                if 35 <= stage <= 41 and args.mode == "sampled":
+                    row = submitted[-1]
+                    check_occlusion(stage, int(row["client_shm_uploads"]),
+                                    int(row["client_shm_upload_bytes"]), int(row["damage_pixels"]))
+                    print(f"Occlusion {stage}: {row['client_shm_uploads']} uploads, "
+                          f"{row['client_shm_upload_bytes']} bytes, {row['damage_pixels']} changed pixels")
+                if 21 <= stage <= 34 and args.mode == "sampled":
                     row = submitted[-1]
                     check_uploads(stage, int(row["client_shm_uploads"]), int(row["client_shm_upload_bytes"]))
                     calls += int(row["client_shm_uploads"])

@@ -4,7 +4,9 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from verify_fullscreen_presenter import check_damage, check_route, check_uploads, expected_frame, pattern, verify
+from verify_fullscreen_presenter import (
+    check_damage, check_occlusion, check_route, check_uploads, expected_frame, pattern, verify,
+)
 
 
 def png(image):
@@ -89,6 +91,24 @@ class FullscreenPresenter(unittest.TestCase):
             check_damage(33, 96, 95)
         with self.assertRaises(ValueError):
             check_damage(33, 1280 * 800, 1280 * 800)
+
+    def test_one_pixel_reveal_and_translucent_cover_need_the_current_lower_tile(self):
+        gap = expected_frame(37)
+        self.assertEqual(gap.getpixel((319, 128)), (24, 186, 171))
+        self.assertEqual(gap.getpixel((320, 128)), (100, 48, 208))
+        self.assertEqual(gap.getpixel((321, 128)), (240, 116, 84))
+        self.assertEqual(expected_frame(38).getpixel((256, 128)), (100, 48, 208))
+        self.assertEqual(expected_frame(40).getpixel((1279, 368)), (240, 116, 84))
+        self.assertEqual(expected_frame(41).getpixel((1279, 368)), (178, 24, 104))
+        self.assertEqual(expected_frame(42).tobytes(), pattern(6).tobytes())
+
+    def test_measured_coverage_checks_reject_hidden_copies_and_missing_reveals(self):
+        check_occlusion(36, 1, 24576, 6144)
+        check_occlusion(37, 1, 49152, 12288)
+        for args in ((35, 3, 98304, 12288), (36, 2, 73728, 12288),
+                     (37, 0, 0, 12288), (40, 1, 24576, 12288)):
+            with self.assertRaises(ValueError):
+                check_occlusion(*args)
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

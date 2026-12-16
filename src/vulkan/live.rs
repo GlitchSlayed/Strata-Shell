@@ -55,7 +55,6 @@ enum ClientDraw<'a> {
 struct ShmUpload {
     frames: Frames,
     textures: Vec<LayerTexture>,
-    resident_prefix: usize,
 }
 
 impl ShmUpload {
@@ -551,46 +550,50 @@ impl Presentation {
             .as_ref()
             .is_none_or(|upload| !upload.matches(scene))
         {
-            // Adding or removing a child changes the ring shape but need not
-            // recreate the opaque root. Retain its texture only against the
-            // last successful stamp. The old ring and all other images retire
-            // before allocating the replacement.
-            let mut root = output
-                .shm
-                .take()
-                .filter(|upload| upload.resident_prefix != 0)
-                .filter(|_| {
-                    output
-                        .shm_stamps
-                        .first()
-                        .is_some_and(|stamp| stamp.same_pixels(&scene.layers[0]))
-                })
-                .and_then(|upload| upload.textures.into_iter().next())
-                .map(|texture| texture.source);
-            let resident_prefix = usize::from(root.is_some());
+            // The previous submissions have retired. Preserve only textures
+            // which still have an exact match in the new visible stack. Drop
+            // the old ring and all other images before replacing them.
+            let mut saved: Vec<_> = scene.layers.iter().map(|_| None).collect();
+            if let Some(old) = output.shm.take() {
+                for texture in old.textures {
+                    if let Some(previous) = texture.previous
+                        && let Some(stamp) = output.shm_stamps.get(previous)
+                        && let Some(i) = scene
+                            .layers
+                            .iter()
+                            .position(|layer| stamp.same_pixels(layer))
+                    {
+                        saved[i] = Some((previous, texture.source));
+                    }
+                }
+            }
             let mut allocate = || -> Result<ShmUpload, Error> {
                 let mut offset = 0;
                 let mut textures = Vec::with_capacity(scene.layers.len());
-                for layer in &scene.layers {
+                for (layer, saved) in scene.layers.iter().zip(&mut saved) {
                     let size = layer.raster;
                     let extent = vk::Extent2D {
                         width: size.w as u32,
                         height: size.h as u32,
                     };
                     let end = offset + shm_bytes(size.into()).ok_or(InvalidShm)?;
+                    let (previous, source) = match saved.take() {
+                        Some((index, texture)) => (Some(index), texture),
+                        None => (
+                            None,
+                            super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
+                        ),
+                    };
                     textures.push(LayerTexture {
                         range: offset..end,
-                        source: match root.take() {
-                            Some(previous) => previous,
-                            None => super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
-                        },
+                        source,
+                        previous,
                         sample: super::sampled_present::shm_sample(layer),
                         upload: None,
                     });
                     offset = end;
                 }
                 Ok(ShmUpload {
-                    resident_prefix,
                     frames: Frames::new(
                         &self.gpu,
                         &self.device.0,
@@ -642,7 +645,9 @@ impl Presentation {
         }
         let output = self.output.as_mut().unwrap();
         if let Some(upload) = output.shm.as_mut() {
-            upload.resident_prefix = next.len();
+            for (i, texture) in upload.textures.iter_mut().enumerate() {
+                texture.previous = (i < next.len()).then_some(i);
+            }
         }
         output.shm_stamps = next;
         if !self.client_active {
@@ -677,8 +682,8 @@ impl Presentation {
                     scene.layers.iter().zip(&mut upload.textures).enumerate()
                 {
                     texture.sample = super::sampled_present::shm_sample(layer);
-                    texture.upload = if i < upload.resident_prefix
-                        && let Some(stamp) = output.shm_stamps.get(i)
+                    texture.upload = if let Some(stamp) =
+                        texture.previous.and_then(|i| output.shm_stamps.get(i))
                     {
                         stamp.upload_region(layer)
                     } else {

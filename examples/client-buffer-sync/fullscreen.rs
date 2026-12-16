@@ -136,6 +136,7 @@ pub(super) fn run(
         std::io::stdin().read_line(&mut String::new())?;
         if stage == 20 {
             damage(s, (w, h))?;
+            occlusion(s, (w, h))?;
         }
         next.destroy();
     }
@@ -202,6 +203,83 @@ fn damage(s: &mut Session, (w, h): (u32, u32)) -> Result<()> {
     blue.destroy();
     first.destroy();
     second.destroy();
+    Ok(())
+}
+
+/// A hidden replacement must appear in a one-pixel gap and under alpha.
+/// Reuse the same toplevel so the output history also spans these updates.
+fn occlusion(s: &mut Session, (w, h): (u32, u32)) -> Result<()> {
+    let q = s.queue.handle();
+    let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 4..=5, ())?;
+    let subs: wl_subcompositor::WlSubcompositor = s.globals.bind(&q, 1..=1, ())?;
+    let tile = comp.create_surface(&q, ());
+    let left = comp.create_surface(&q, ());
+    let right = comp.create_surface(&q, ());
+    let tile_role = subs.get_subsurface(&tile, &s.surface, &q, ());
+    let left_role = subs.get_subsurface(&left, &s.surface, &q, ());
+    let right_role = subs.get_subsurface(&right, &s.surface, &q, ());
+    let green = tree::solid(s, 128, 96, 0xff308030)?;
+    let purple = tree::solid(s, 128, 96, 0xff6430d0)?;
+    let cyan = tree::solid(s, 64, 96, 0xff42a1e5)?;
+    let teal = tree::solid(s, 64, 96, 0xff18baab)?;
+    let orange = tree::solid(s, 64, 96, 0xfff07454)?;
+    let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
+    let mut alpha = tempfile::tempfile()?;
+    alpha.write_all(&0x80800000u32.to_ne_bytes().repeat(64 * 96))?;
+    let pool = shm.create_pool(alpha.as_fd(), 64 * 96 * 4, &q, ());
+    let half = pool.create_buffer(0, 64, 96, 256, wl_shm::Format::Argb8888, &q, ());
+    pool.destroy();
+    let position = |x, y| {
+        tile_role.set_position(x, y);
+        left_role.set_position(x, y);
+        right_role.set_position(x + 64, y);
+    };
+    for stage in 35..=42 {
+        match stage {
+            35 => {
+                position(256, 128);
+                tree::show(&tile, &green, 128, 96);
+                tree::show(&left, &cyan, 64, 96);
+                tree::show(&right, &orange, 64, 96);
+            }
+            36 => {
+                tree::show(&tile, &purple, 128, 96);
+                tree::show(&left, &teal, 64, 96);
+            }
+            37 => right_role.set_position(321, 128),
+            38 => left_role.place_below(&tile),
+            39 => {
+                left_role.place_above(&tile);
+                position(256, 128);
+            }
+            40 => position(w as i32 - 96, 368),
+            41 => tree::show(&right, &half, 64, 96),
+            42 => {
+                for role in [&tile_role, &left_role, &right_role] {
+                    role.destroy();
+                }
+                for surface in [&tile, &left, &right] {
+                    surface.destroy();
+                }
+            }
+            _ => unreachable!(),
+        }
+        let previous = s.state.frames;
+        s.surface.frame(&q, ());
+        s.surface.commit();
+        s.until("SHM occlusion frame", |state| {
+            Ok(state.frames == previous + 1)
+        })?;
+        let source = if stage == 42 { "shm" } else { "tree" };
+        println!("fullscreen {source} {w} {h}");
+        std::io::stdout().flush()?;
+        if std::io::stdin().read_line(&mut String::new())? == 0 {
+            return Err("missing SHM occlusion confirmation".into());
+        }
+    }
+    for buffer in [&green, &purple, &cyan, &teal, &orange, &half] {
+        buffer.destroy();
+    }
     Ok(())
 }
 

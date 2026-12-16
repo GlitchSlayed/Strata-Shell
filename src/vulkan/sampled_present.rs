@@ -58,6 +58,8 @@ impl Destination<'_> {
 
 pub(super) struct LayerTexture {
     pub source: Source,
+    /// Matching stamp of a successful presentation; never a client pointer.
+    pub previous: Option<usize>,
     pub sample: Sample,
     pub upload: Option<smithay::utils::Rectangle<i32, smithay::utils::Buffer>>,
     pub range: std::ops::Range<usize>,
