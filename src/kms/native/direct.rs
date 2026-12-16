@@ -1,5 +1,6 @@
 //! Capture a fullscreen client attachment on dispatch and retain it across KMS flips.
 use super::{Card, Connector};
+use crate::client_scene::physical_bounds;
 use smithay::{
     backend::{
         allocator::{
@@ -73,19 +74,6 @@ impl PlaneGeometry {
         })
     }
 }
-// Use the accumulated logical origin and round each edge just as Smithay does
-// for the immutable GLES surface tree. Rounding each ancestor changes the result.
-fn physical_bounds(
-    origin: Point<i32, Logical>,
-    size: Size<i32, Logical>,
-    scale: f64,
-) -> Rectangle<i32, Physical> {
-    let start = origin.to_f64().to_physical(scale);
-    let end = start + size.to_f64().to_physical(scale).to_point();
-    let start = start.to_i32_round();
-    Rectangle::new(start, (end.to_i32_round::<i32>() - start).to_size())
-}
-
 impl Layer {
     fn read(
         states: &SurfaceData,
@@ -134,79 +122,16 @@ impl Candidate {
         let b = &self.primary.layout;
         (self.overlay.is_none()
             && self.output_size == size
-            && self.primary.geometry.destination.contains_rect(Rectangle::from_size(size))
+            && self
+                .primary
+                .geometry
+                .destination
+                .contains_rect(Rectangle::from_size(size))
             && b.format().code == Fourcc::Xrgb8888
             && b.format().modifier == smithay::backend::allocator::Modifier::Linear
             && b.num_planes() == 1
             && b.offsets().next() == Some(0))
         .then_some((&self.primary.attachment, b))
-    }
-
-    /// Retain an opaque, untransformed SHM attachment for a one-to-one
-    /// Vulkan upload. The worker copies bytes only inside Smithay's pool guard.
-    #[cfg(feature = "vulkan")]
-    pub(crate) fn shm_window(
-        window: &Window,
-        location: Point<i32, Logical>,
-        logical: Size<i32, Logical>,
-        pixels: Size<i32, Physical>,
-        scale: f64,
-    ) -> Option<Buffer> {
-        let root = window.wl_surface()?;
-        if location != window.geometry().loc
-            || PopupManager::popups_for_surface(&root).next().is_some()
-        {
-            return None;
-        }
-        Self::shm_surface(&root, logical, pixels, scale)
-    }
-
-    #[cfg(feature = "vulkan")]
-    pub(crate) fn shm_surface(
-        root: &WlSurface,
-        logical: Size<i32, Logical>,
-        pixels: Size<i32, Physical>,
-        scale: f64,
-    ) -> Option<Buffer> {
-        use smithay::{
-            reexports::wayland_server::protocol::wl_shm,
-            wayland::shm::with_buffer_contents,
-        };
-        if logical != pixels.to_f64().to_logical(scale).to_i32_ceil() {
-            return None;
-        }
-        let (attachment, offset) = with_states(root, |states| {
-            let data = states
-                .data_map
-                .get::<RendererSurfaceStateUserData>()?
-                .lock()
-                .ok()?;
-            let view = data.view()?;
-            let alpha = states
-                .cached_state
-                .get_if_present::<AlphaModifierSurfaceCachedState>()
-                .and_then(|mut state| state.current().multiplier_f32())
-                .unwrap_or(1.);
-            if alpha != 1.
-                || data.buffer_transform() != Transform::Normal
-                || view.src != Rectangle::from_size(data.buffer_size()?.to_f64())
-                || view.dst != logical
-                || physical_bounds(view.offset, view.dst, scale) != Rectangle::from_size(pixels)
-            {
-                return None;
-            }
-            let attachment = data.buffer()?;
-            with_buffer_contents(attachment, |_, _, info| {
-                (info.format == wl_shm::Format::Xrgb8888
-                    && (info.width, info.height) == (pixels.w, pixels.h))
-                    .then(|| (attachment.clone(), view.offset))
-            })
-            .ok()?
-        })?;
-        overlay_layer(root, offset, Rectangle::from_size(pixels), scale)
-            .ok()?
-            .is_none()
-            .then_some(attachment)
     }
 
     pub(crate) fn has_overlay(&self) -> bool {

@@ -10,26 +10,48 @@ from PIL import Image, ImageChops
 from verify_fullscreen_churn import pattern, read_route
 
 
+def expected_frame(stage):
+    expected = pattern(stage % 7)
+    # Composite straight red at half opacity to independently predict the
+    # client's premultiplied ARGB sample. Pillow also clips at image edges.
+    blue = Image.new("RGB", (96, 96), (16, 64, 128))
+    red = Image.new("RGBA", (64, 80), (255, 0, 0, 128))
+    if stage == 4:
+        expected.paste(blue, (-13, 17))
+    if stage in (4, 5, 6):
+        location = (1249, 783) if stage == 6 else (24, 48)
+        expected.paste(red, location, red)
+    if stage in (5, 8):
+        expected.paste(blue, (47, 42))
+    return expected
+
+
 def verify(capture, stage):
-    expected = pattern(stage)
+    expected = expected_frame(stage)
     deadline = time.monotonic() + 5
     while True:
         data = subprocess.check_output(["bash", capture], timeout=6)
         with Image.open(io.BytesIO(data)) as frame:
             if frame.size != expected.size:
                 raise ValueError(f"Unexpected host size {frame.size}")
-            bounds = ImageChops.difference(frame.convert("RGB"), expected).getbbox()
+            actual = frame.convert("RGB")
+            bounds = ImageChops.difference(actual, expected).getbbox()
         if not bounds:
             return
         if time.monotonic() >= deadline:
-            raise ValueError(f"Fullscreen stage {stage} disagrees with the client pattern at {bounds}")
+            raise ValueError(f"Fullscreen stage {stage}: mismatch in {bounds}, "
+                             f"got {actual.getpixel(bounds[:2])} expected {expected.getpixel(bounds[:2])}")
         time.sleep(0.05)
 
 
 def check_route(mode, source, routes, before):
     expected = None
     if mode == "sampled":
-        expected = {"prime": "vulkan-fullscreen-client", "shm": "vulkan-fullscreen-shm"}.get(source)
+        expected = {
+            "prime": "vulkan-fullscreen-client",
+            "shm": "vulkan-fullscreen-shm",
+            "tree": "vulkan-fullscreen-shm-tree",
+        }.get(source)
     if len(routes) <= before:
         raise ValueError(f"No submitted frame for {mode} {source}")
     actual = routes[-1] if routes[-1].startswith("vulkan-fullscreen-") else None
@@ -43,7 +65,9 @@ def main(args):
     cmd = ["timeout", "45s", args.client, "--fullscreen-render-node", args.node]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         try:
-            for stage, source in enumerate(("prime", "shm", "shm", "shm", "argb")):
+            sources = ("prime", "shm", "shm", "shm", "tree", "tree", "tree", "shm",
+                       "transformed", "argb", "shm")
+            for stage, source in enumerate(sources):
                 expected = f"fullscreen {source} 1280 800"
                 for line in process.stdout:
                     if line.startswith("linux-drm-syncobj-v1 advertised: "):
@@ -62,7 +86,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, three padded XRGB uploads and ARGB fallback matched 5,120,000 pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, transform and ARGB fallback matched 11,264,000 pixels and all routes")
 
 
 if __name__ == "__main__":

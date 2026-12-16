@@ -300,7 +300,7 @@ pub struct OutputView {
 pub struct Desktop {
     pub direct: Option<crate::kms::native::Candidate>,
     #[cfg(feature = "vulkan")]
-    pub sampled_shm: Option<smithay::backend::renderer::utils::Buffer>,
+    pub sampled_shm: Option<crate::client_scene::ShmScene>,
     pub scene: Scene,
     pub buffer: Option<MemoryRenderBuffer>,
     pub transitions: Option<Transitions>,
@@ -687,7 +687,11 @@ impl Render {
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(route) = (match (&desktop.direct, &desktop.sampled_shm) {
                 (Some(client), _) if vulkan.present_client(client, size)? => Some("vulkan-fullscreen-client"),
-                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some("vulkan-fullscreen-shm"),
+                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some(if shm.layers.len() == 1 {
+                    "vulkan-fullscreen-shm"
+                } else {
+                    "vulkan-fullscreen-shm-tree"
+                }),
                 _ => None,
             })
         {

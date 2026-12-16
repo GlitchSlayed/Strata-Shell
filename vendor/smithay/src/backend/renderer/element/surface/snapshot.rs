@@ -208,6 +208,24 @@ impl SurfaceTreeSnapshot {
         self.0.iter().map(|node| &node.content.buffer)
     }
 
+    /// Retained buffers whose entire raster is visible without a source crop,
+    /// transform or alpha modifier, in the same order as [Self::destinations].
+    /// An ineligible node yields `None` rather than shifting later entries.
+    /// Callers still need to check destination scaling and buffer formats.
+    pub fn unmodified_buffers(&self) -> impl ExactSizeIterator<Item = Option<&Buffer>> {
+        self.0.iter().map(|node| {
+            let content = &node.content;
+            let full = content.buffer_dimensions.to_f64().to_logical(
+                f64::from(content.buffer_scale),
+                content.buffer_transform,
+            );
+            (content.buffer_transform == Transform::Normal
+                && content.alpha_multiplier == 1.
+                && content.view.src == Rectangle::from_size(full))
+                .then_some(&content.buffer)
+        })
+    }
+
     /// Identities used by render elements produced from the captured attachments.
     pub fn element_ids(&self) -> impl ExactSizeIterator<Item = Id> + '_ {
         self.surfaces().map(Id::from_wayland_resource)

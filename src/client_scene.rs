@@ -14,6 +14,116 @@ use smithay::{
 };
 use std::{collections::HashMap, ops::Range};
 
+// Use the accumulated logical origin and round each edge just as Smithay does
+// for the immutable GLES surface tree. Rounding each ancestor changes the result.
+pub(crate) fn physical_bounds(
+    origin: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    scale: f64,
+) -> Rectangle<i32, Physical> {
+    let start = origin.to_f64().to_physical(scale);
+    let end = start + size.to_f64().to_physical(scale).to_point();
+    let start = start.to_i32_round();
+    Rectangle::new(start, (end.to_i32_round::<i32>() - start).to_size())
+}
+
+#[cfg(feature = "vulkan")]
+pub(crate) struct ShmLayer {
+    pub buffer: smithay::backend::renderer::utils::Buffer,
+    pub bounds: Rectangle<i32, Physical>,
+}
+
+/// A fullscreen SHM root followed by its visible children in paint order.
+/// The original scene remains intact in case the worker must fall back.
+#[cfg(feature = "vulkan")]
+pub(crate) struct ShmScene {
+    pub layers: Vec<ShmLayer>,
+}
+
+#[cfg(feature = "vulkan")]
+impl ClientScene {
+    pub(crate) fn fullscreen_shm(
+        &self,
+        window: &Window,
+        location: Point<i32, Logical>,
+        logical: Size<i32, Logical>,
+        pixels: Size<i32, Physical>,
+        scale: f64,
+    ) -> Option<ShmScene> {
+        let content = self.0.get(window)?;
+        if location != content.geometry_origin || !content.popups.is_empty() {
+            return None;
+        }
+        ShmScene::capture(
+            window.toplevel()?.wl_surface(),
+            &content.root,
+            logical,
+            pixels,
+            scale,
+        )
+    }
+}
+
+#[cfg(feature = "vulkan")]
+impl ShmScene {
+    pub(crate) fn capture(
+        root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        tree: &SurfaceTreeSnapshot,
+        logical: Size<i32, Logical>,
+        pixels: Size<i32, Physical>,
+        scale: f64,
+    ) -> Option<Self> {
+        use smithay::{
+            reexports::wayland_server::protocol::wl_shm::Format, wayland::shm::with_buffer_contents,
+        };
+        if logical != pixels.to_f64().to_logical(scale).to_i32_ceil() {
+            return None;
+        }
+        let output = Rectangle::from_size(pixels);
+        let mut layers = Vec::new();
+        // These iterators share the very same applied attachment snapshot used
+        // by the GLES fallback. No live surface state is queried on the worker.
+        for ((surface, rect), buffer) in tree
+            .surfaces()
+            .zip(tree.destinations())
+            .zip(tree.unmodified_buffers())
+        {
+            let primary = surface == root;
+            let bounds = physical_bounds(rect.loc, rect.size, scale);
+            if primary {
+                if rect.size != logical || bounds != output {
+                    return None;
+                }
+            } else if bounds.is_empty() || !bounds.overlaps(output) {
+                continue;
+            }
+            // Bound descriptors independently of the total upload byte budget.
+            if layers.len() >= 16 {
+                return None;
+            }
+            let buffer = buffer?;
+            let eligible = with_buffer_contents(buffer, |_, _, info| {
+                (info.format == Format::Xrgb8888 || (!primary && info.format == Format::Argb8888))
+                    && (info.width, info.height) == (bounds.size.w, bounds.size.h)
+            })
+            .ok()?;
+            if !eligible {
+                return None;
+            }
+            layers.push(ShmLayer {
+                buffer: buffer.clone(),
+                bounds,
+            });
+            if primary {
+                // The opaque root completely occludes all lower siblings.
+                layers.reverse();
+                return Some(Self { layers });
+            }
+        }
+        None
+    }
+}
+
 struct WindowContent {
     geometry_origin: Point<i32, Logical>,
     root: SurfaceTreeSnapshot,

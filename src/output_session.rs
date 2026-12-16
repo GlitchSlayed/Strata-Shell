@@ -564,7 +564,7 @@ pub fn init_output(
             });
             #[cfg(feature = "vulkan")]
             let sampled_shm = eligible.filter(|_| allow_sample && direct.is_none()).and_then(|(win, loc)| {
-                crate::kms::native::Candidate::shm_window(win, *loc, logical, size, scale)
+                scene.clients.as_ref()?.fullscreen_shm(win, *loc, logical, size, scale)
             });
             Content::Desktop(Box::new(Desktop {
                 direct,

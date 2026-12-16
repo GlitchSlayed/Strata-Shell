@@ -56,8 +56,20 @@ impl Destination<'_> {
     }
 }
 
+pub(super) struct LayerTexture {
+    pub source: Source,
+    pub position: vk::Offset2D,
+    pub range: std::ops::Range<usize>,
+}
+
+pub(super) enum Client<'a> {
+    Prime(&'a Source),
+    Shm(&'a [LayerTexture]),
+}
+
 pub(super) struct Sampled {
     pipeline: Pipeline,
+    over: Pipeline,
     source: Source,
     extent: vk::Extent2D,
 }
@@ -75,8 +87,10 @@ impl Sampled {
         // Each repair must replace the full RGBA value, not source-over it onto
         // stale pixels from the previous use of this swapchain image.
         let pipeline = Pipeline::sampled(device, format, source.layout, Blend::Replace)?;
+        let over = Pipeline::sampled(device, format, source.layout, Blend::Over)?;
         Ok(Self {
             pipeline,
+            over,
             source,
             extent,
         })
@@ -88,7 +102,7 @@ impl Sampled {
         slot: &mut Slot,
         target: Destination<'_>,
         view: vk::ImageView,
-        client: Option<&Source>,
+        client: Option<Client<'_>>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
@@ -96,11 +110,19 @@ impl Sampled {
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
-        // In verification mode the readback occupies the prefix; the last
-        // instance is a separate, non-overlapping vertex-buffer range.
+        let (client, overlays) = match client {
+            Some(Client::Prime(source)) => (Some(source), &[][..]),
+            Some(Client::Shm(layers)) => {
+                let (root, children) = layers.split_first().ok_or("empty SHM scene")?;
+                (Some(&root.source), children)
+            }
+            None => (None, &[][..]),
+        };
+        // The readback or tightly packed uploads occupy the prefix. Instance
+        // records occupy a separate, non-overlapping vertex buffer tail.
         let offset = data
             .len()
-            .checked_sub(TEXTURE_STRIDE)
+            .checked_sub(TEXTURE_STRIDE * (1 + overlays.len()))
             .ok_or("missing sample instance")?;
         // Wayland buffers start at the top. With fractional output scale the
         // configured logical width can imply an extra physical column or row.
@@ -122,7 +144,25 @@ impl Sampled {
             dy,
             opacity: 1.,
         }
-        .pack(&mut data[offset..], extent);
+        .pack(&mut data[offset..offset + TEXTURE_STRIDE], extent);
+        for (record, layer) in data[offset + TEXTURE_STRIDE..]
+            .chunks_exact_mut(TEXTURE_STRIDE)
+            .zip(overlays)
+        {
+            // Keep the full translated rectangle, including negative origins:
+            // the scissor clips it without stretching the surviving texels.
+            Sample {
+                bounds: vk::Rect2D {
+                    offset: layer.position,
+                    extent: layer.source.extent,
+                },
+                origin: [0., 0.],
+                dx: [1., 0.],
+                dy: [0., 1.],
+                opacity: 1.,
+            }
+            .pack(record, extent);
+        }
         let cmd = slot.cmd;
         let [begin, end] = target.barriers(preserved);
         let attachment = vk::RenderingAttachmentInfo::default()
@@ -138,6 +178,11 @@ impl Sampled {
             })
             .store_op(vk::AttachmentStoreOp::STORE);
         source.prepare(cmd, slot.staging);
+        for layer in overlays {
+            layer
+                .source
+                .prepare_at(cmd, slot.staging, layer.range.start as u64);
+        }
         unsafe {
             device.cmd_pipeline_barrier2(
                 cmd,
@@ -150,7 +195,6 @@ impl Sampled {
                     .layer_count(1)
                     .color_attachments(&[attachment]),
             );
-            self.pipeline.bind_source(cmd, source.set);
             for region in repair {
                 let clip = vk::Rect2D::default()
                     .offset(vk::Offset2D {
@@ -161,8 +205,15 @@ impl Sampled {
                         width: region.size.w as u32,
                         height: region.size.h as u32,
                     });
+                self.pipeline.bind_source(cmd, source.set);
                 self.pipeline
                     .draw(cmd, extent, clip, slot.staging, offset as u64, 1);
+                for (i, layer) in overlays.iter().enumerate() {
+                    self.over.bind_source(cmd, layer.source.set);
+                    let record = offset + (1 + i) * TEXTURE_STRIDE;
+                    self.over
+                        .draw(cmd, extent, clip, slot.staging, record as u64, 1);
+                }
             }
             device.cmd_end_rendering(cmd);
         }

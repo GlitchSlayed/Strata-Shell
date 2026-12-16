@@ -1,9 +1,13 @@
 //! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
+use super::sampled_present::{Client, LayerTexture};
 use super::{
     Error, LogicalDevice, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested,
     open_device, vk,
 };
-use crate::output_damage::{DamageHistory, DamageSet, Region};
+use crate::{
+    client_scene::ShmScene,
+    output_damage::{DamageHistory, DamageSet, Region},
+};
 use smithay::{
     backend::{
         allocator::{Buffer, Modifier, dmabuf::Dmabuf, gbm::GbmDevice},
@@ -45,13 +49,26 @@ enum Transfer {
 
 enum ClientDraw<'a> {
     Prime(&'a super::texture::Source, std::os::fd::OwnedFd),
-    Shm(&'a smithay::backend::renderer::utils::Buffer),
+    Shm(&'a ShmScene),
 }
 
 struct ShmUpload {
     frames: Frames,
-    source: super::texture::Source,
-    bytes: usize,
+    textures: Vec<LayerTexture>,
+}
+
+impl ShmUpload {
+    fn matches(&self, scene: &ShmScene) -> bool {
+        self.textures.len() == scene.layers.len()
+            && self
+                .textures
+                .iter()
+                .zip(&scene.layers)
+                .all(|(texture, layer)| {
+                    let extent = texture.source.extent;
+                    (extent.width as i32, extent.height as i32) == layer.bounds.size.into()
+                })
+    }
 }
 
 #[derive(Debug)]
@@ -106,6 +123,33 @@ fn shm_bytes((width, height): (i32, i32)) -> Option<usize> {
         .checked_mul(usize::try_from(height).ok()?)?
         .checked_mul(4)?;
     (1..=32 * 1024 * 1024).contains(&bytes).then_some(bytes)
+}
+
+fn upload_budget(mut sizes: impl Iterator<Item = (i32, i32)>, limit: u32) -> Option<usize> {
+    let bytes = sizes.try_fold(0usize, |total, size| {
+        let bytes = shm_bytes(size)?;
+        if size.0 as u32 > limit || size.1 as u32 > limit {
+            return None;
+        }
+        total.checked_add(bytes)
+    })?;
+    (1..=32 * 1024 * 1024).contains(&bytes).then_some(bytes)
+}
+
+#[test]
+fn fullscreen_upload_budget_counts_children_and_device_limits() {
+    assert_eq!(
+        upload_budget([(800, 600), (100, 64)].into_iter(), 4096),
+        Some(1_945_600)
+    );
+    for sizes in [
+        vec![],
+        vec![(3840, 2160), (800, 600)],
+        vec![(5120, 3)],
+        vec![(1, 1), (-1, 2)],
+    ] {
+        assert_eq!(upload_budget(sizes.into_iter(), 4096), None);
+    }
 }
 
 #[test]
@@ -464,13 +508,15 @@ impl Presentation {
 
     pub(crate) fn present_shm(
         &mut self,
-        attachment: &smithay::backend::renderer::utils::Buffer,
+        scene: &ShmScene,
         size: Size<i32, Physical>,
     ) -> Result<bool, Error> {
         if !self.sampled || self.expected.is_some() || self.size() != size {
             return Ok(false);
         }
-        let Some(bytes) = shm_bytes(size.into()) else {
+        let limit = self.gpu.limits().max_image_dimension2_d;
+        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.bounds.size.into()), limit)
+        else {
             return Ok(false);
         };
         if self
@@ -481,21 +527,39 @@ impl Presentation {
             self.resize(size)?;
         }
         let output = self.output.as_mut().unwrap();
-        if output.shm.is_none() {
-            let extent = vk::Extent2D {
-                width: size.w as u32,
-                height: size.h as u32,
-            };
+        if output
+            .shm
+            .as_ref()
+            .is_none_or(|upload| !upload.matches(scene))
+        {
+            // All previous client submissions have retired. Drop the old
+            // staging ring before allocating a differently shaped tree.
+            output.shm = None;
             let allocate = || -> Result<ShmUpload, Error> {
+                let mut offset = 0;
+                let mut textures = Vec::with_capacity(scene.layers.len());
+                for layer in &scene.layers {
+                    let size = layer.bounds.size;
+                    let extent = vk::Extent2D {
+                        width: size.w as u32,
+                        height: size.h as u32,
+                    };
+                    let end = offset + shm_bytes(size.into()).ok_or(InvalidShm)?;
+                    textures.push(LayerTexture {
+                        range: offset..end,
+                        source: super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
+                        position: vk::Offset2D::default(),
+                    });
+                    offset = end;
+                }
                 Ok(ShmUpload {
                     frames: Frames::new(
                         &self.gpu,
                         &self.device.0,
                         self.family,
-                        bytes + super::quad::TEXTURE_STRIDE,
+                        bytes + super::quad::TEXTURE_STRIDE * textures.len(),
                     )?,
-                    source: super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
-                    bytes,
+                    textures,
                 })
             };
             match allocate() {
@@ -510,7 +574,7 @@ impl Presentation {
                 Err(error) => return Err(error),
             }
         }
-        self.finish_client(ClientDraw::Shm(attachment), size)
+        self.finish_client(ClientDraw::Shm(scene), size)
     }
 
     fn finish_client(
@@ -547,30 +611,45 @@ impl Presentation {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
         let (client, acquire, slot) = match client {
-            Some(ClientDraw::Prime(source, fd)) => (Some(source), Some(fd), output.frames.begin()?),
-            Some(ClientDraw::Shm(buffer)) => {
-                let upload = output
-                    .shm
-                    .as_mut()
-                    .ok_or("missing fullscreen staging image")?;
+            Some(ClientDraw::Prime(source, fd)) => (
+                Some(Client::Prime(source)),
+                Some(fd),
+                output.frames.begin()?,
+            ),
+            Some(ClientDraw::Shm(scene)) => {
+                let upload = output.shm.as_mut().ok_or(InvalidShm)?;
                 let slot = upload.frames.begin()?;
-                let pixels = &mut slot.mapped()?[..upload.bytes];
-                // Do not retain a client pointer, or expose any bytes to a
-                // shader after a failed copy. WSI acquisition hasn't begun.
-                let packed =
-                    smithay::wayland::shm::with_buffer_contents(buffer, |pool, len, info| {
-                        use smithay::reexports::wayland_server::protocol::wl_shm::Format;
-                        if info.format != Format::Xrgb8888
-                            || (info.width, info.height) != (output.size.w, output.size.h)
-                        {
-                            return false;
-                        }
-                        unsafe { super::upload::pack(pool, len, info, pixels) }.is_ok()
-                    });
-                if !matches!(packed, Ok(true)) {
-                    return Err(InvalidShm.into());
+                let pixels = slot.mapped()?;
+                // Copy the complete tree before acquiring WSI. A bad pool,
+                // stale attachment or unsupported format rejects the entire
+                // client draw without sampling any previous layer contents.
+                for (i, (layer, texture)) in
+                    scene.layers.iter().zip(&mut upload.textures).enumerate()
+                {
+                    let bounds = layer.bounds;
+                    texture.position = vk::Offset2D {
+                        x: bounds.loc.x,
+                        y: bounds.loc.y,
+                    };
+                    let packed = smithay::wayland::shm::with_buffer_contents(
+                        &layer.buffer,
+                        |pool, len, info| {
+                            use smithay::reexports::wayland_server::protocol::wl_shm::Format;
+                            if !(info.format == Format::Xrgb8888
+                                || (i != 0 && info.format == Format::Argb8888))
+                                || (info.width, info.height) != (bounds.size.w, bounds.size.h)
+                            {
+                                return false;
+                            }
+                            let target = &mut pixels[texture.range.clone()];
+                            unsafe { super::upload::pack(pool, len, info, target) }.is_ok()
+                        },
+                    );
+                    if !matches!(packed, Ok(true)) {
+                        return Err(InvalidShm.into());
+                    }
                 }
-                (Some(&upload.source), None, slot)
+                (Some(Client::Shm(&upload.textures)), None, slot)
             }
             None => {
                 let mut target = self.renderer.bind(&mut output.stage)?;

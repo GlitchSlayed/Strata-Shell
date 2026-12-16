@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from verify_fullscreen_presenter import check_route, pattern, verify
+from verify_fullscreen_presenter import check_route, expected_frame, pattern, verify
 
 
 def png(image):
@@ -25,6 +25,27 @@ class FullscreenPresenter(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 check_route(mode, source, frames, before)
+
+    def test_shm_tree_must_not_silently_take_the_single_layer_route(self):
+        route = ["vulkan-fullscreen-shm-tree"]
+        self.assertEqual(check_route("sampled", "tree", route, 0), 1)
+        for name in ("desktop", "vulkan-fullscreen-shm", "vulkan-fullscreen-client"):
+            with self.assertRaises(ValueError):
+                check_route("sampled", "tree", [name], 0)
+        with self.assertRaises(ValueError):
+            check_route("sampled", "transformed", route, 0)
+
+    def test_tree_preserves_premultiplied_alpha_order_and_clipping(self):
+        blue = (16, 64, 128)
+        first = expected_frame(4)
+        self.assertEqual(first.getpixel((0, 17)), blue)
+        self.assertNotEqual(first.getpixel((83, 17)), blue)
+        self.assertEqual(first.getpixel((47, 48)), (136, 32, 64))
+        self.assertEqual(expected_frame(5).getpixel((47, 48)), blue)
+        clipped = expected_frame(6)
+        self.assertEqual(clipped.getpixel((1248, 783)), pattern(6).getpixel((1248, 783)))
+        self.assertEqual(clipped.getpixel((1279, 799)), (229, 42, 23))
+        self.assertEqual(expected_frame(7).tobytes(), pattern(0).tobytes())
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

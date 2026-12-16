@@ -688,8 +688,9 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
 #[cfg(feature = "vulkan")]
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
-fn fullscreen_shm_rejects_visible_children_crop_rotation_and_alpha() {
-    use crate::kms::native::Candidate;
+fn fullscreen_shm_captures_children_but_rejects_crop_rotation_and_translucent_root() {
+    use crate::client_scene::ShmScene;
+    use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
     use smithay::wayland::compositor::get_parent;
     use wayland_client::protocol::{wl_output, wl_subcompositor::WlSubcompositor};
     use wayland_protocols::wp::viewporter::client::wp_viewporter;
@@ -706,10 +707,12 @@ fn fullscreen_shm_rejects_visible_children_crop_rotation_and_alpha() {
         |state, _| {
             let root = state.compositor_state.surfaces()
                 .find(|s| get_parent(s).is_none()).unwrap();
-            let candidate = |pixels| Candidate::shm_surface(root, (64, 64).into(), pixels, 1.);
-            assert_eq!(candidate((64, 64).into()).is_some(), matches!(step, 0 | 2 | 5), "step {step}");
+            let tree = SurfaceTreeSnapshot::capture(root);
+            let candidate = |pixels| ShmScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
+            let layers = candidate((64, 64).into()).map_or(0, |scene| scene.layers.len());
+            assert_eq!(layers, [1, 2, 1, 0, 0, 1, 0][step], "step {step}");
             assert!(candidate((63, 64).into()).is_none());
-            assert!(Candidate::shm_surface(root, (64, 64).into(), (80, 80).into(), 1.25).is_none());
+            assert!(ShmScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25).is_none());
             step += 1;
         },
         |s| {

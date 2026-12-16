@@ -219,8 +219,12 @@ impl Source {
     }
 
     pub fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
+        self.prepare_at(cmd, staging, 0);
+    }
+
+    pub fn prepare_at(&self, cmd: vk::CommandBuffer, staging: vk::Buffer, offset: u64) {
         match &self.backing {
-            Backing::Staged(upload) => upload.record(cmd, staging),
+            Backing::Staged(upload) => upload.record(cmd, staging, offset),
             Backing::Imported { image, family } => {
                 let [acquire, _] = image.ownership(*family, ImageUse::Sampled);
                 unsafe {
@@ -247,7 +251,7 @@ impl Source {
 }
 
 impl Uploaded {
-    fn record(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
+    fn record(&self, cmd: vk::CommandBuffer, staging: vk::Buffer, offset: u64) {
         use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
         let image = vk::ImageMemoryBarrier2::default()
             .image(self.image)
@@ -270,6 +274,7 @@ impl Uploaded {
             .dst_stage_mask(Stage::FRAGMENT_SHADER)
             .dst_access_mask(Access::SHADER_SAMPLED_READ);
         let region = vk::BufferImageCopy::default()
+            .buffer_offset(offset)
             .image_extent(self.extent)
             .image_subresource(
                 vk::ImageSubresourceLayers::default()
