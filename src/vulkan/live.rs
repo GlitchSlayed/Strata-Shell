@@ -35,6 +35,8 @@ impl Drop for LogicalDevice {
 // Field order keeps the physical device's instance alive through device and surface destruction.
 pub(crate) struct Presentation {
     output: Option<Output>,
+    expected: Option<Vec<u8>>,
+    partial_checks: usize,
     pub renderer: GlesRenderer,
     gbm: GbmDevice<File>,
     family: u32,
@@ -77,8 +79,16 @@ impl Presentation {
     pub fn new(host: WinitHost) -> Result<Self, Error> {
         let instance = nested::instance()?;
         let surface = nested::Surface::from_host(&instance, host)?;
+        Self::create(&instance, surface, false)
+    }
+
+    fn create(
+        instance: &super::Instance,
+        surface: nested::Surface,
+        verify: bool,
+    ) -> Result<Self, Error> {
         let mut failures = Vec::new();
-        for gpu in PhysicalDevice::enumerate(&instance)? {
+        for gpu in PhysicalDevice::enumerate(instance)? {
             let prepare = || -> Result<_, Error> {
                 let path = gpu
                     .render_node()?
@@ -102,6 +112,8 @@ impl Presentation {
                     );
                     let mut result = Self {
                         output: None,
+                        expected: verify.then(Vec::new),
+                        partial_checks: 0,
                         renderer,
                         device,
                         family,
@@ -129,7 +141,7 @@ impl Presentation {
         // Partial repair requires preservation of pixels even when a host occludes the window.
         let info = self
             .surface
-            .swapchain_info(&self.gpu, width, height)?
+            .swapchain_info(&self.gpu, width, height, self.expected.is_some())?
             .clipped(false);
         let properties = unsafe {
             self.gpu
@@ -170,7 +182,17 @@ impl Presentation {
             vk::ImageUsageFlags::TRANSFER_SRC,
         )?;
         let api = khr::swapchain::Device::new(self.gpu.instance().handle(), device);
-        let frames = Frames::new(&self.gpu, device, self.family, 4)?;
+        let capacity = if let Some(expected) = &mut self.expected {
+            let bytes = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("readback too large")?;
+            expected.resize(bytes, 0);
+            bytes
+        } else {
+            4
+        };
+        let frames = Frames::new(&self.gpu, device, self.family, capacity)?;
         let old = self
             .output
             .as_ref()
@@ -344,11 +366,42 @@ impl Presentation {
                     vk::Filter::NEAREST,
                 );
             }
-            let end = dest
+            let mut end = dest
                 .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                 .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
                 .src_stage_mask(vk::PipelineStageFlags2::BLIT)
                 .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+            if self.expected.is_some() {
+                let read = end
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_READ);
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&[read]),
+                );
+                let copy = vk::BufferImageCopy::default()
+                    .image_subresource(layer)
+                    .image_extent(vk::Extent3D {
+                        width: output.size.w as u32,
+                        height: h as u32,
+                        depth: 1,
+                    });
+                device.cmd_copy_image_to_buffer(
+                    cmd,
+                    image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    slot.staging,
+                    &[copy],
+                );
+                end = end
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_READ);
+                if repair.pixels() < i64::from(output.size.w) * i64::from(h) {
+                    self.partial_checks += 1;
+                }
+            }
             device.cmd_pipeline_barrier2(
                 cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&[release, end]),
@@ -368,6 +421,23 @@ impl Presentation {
             );
             // GLES can write the shared stage again only after Vulkan relinquishes ownership.
             slot.wait(device)?;
+            if let Some(expected) = &self.expected {
+                let actual = slot.readback(device)?;
+                if let Some((i, (got, want))) = actual
+                    .chunks_exact(4)
+                    .zip(expected.chunks_exact(4))
+                    .enumerate()
+                    .find(|(_, (got, want))| got != want)
+                {
+                    let width = output.size.w as usize;
+                    return Err(format!(
+                        "bridge pixel ({}, {}) got {got:?}, expected {want:?}",
+                        i % width,
+                        i / width
+                    )
+                    .into());
+                }
+            }
             output.recreate = presented? || suboptimal;
             for age in output.ages.iter_mut().flatten() {
                 *age = age.saturating_add(1);
@@ -377,4 +447,56 @@ impl Presentation {
         }
         Ok(())
     }
+}
+
+pub(super) fn verify() -> Result<(), Error> {
+    let instance = nested::instance()?;
+    let surface = nested::Surface::new(&instance)?;
+    let mut presenter = Presentation::create(&instance, surface, true)?;
+    let size = presenter.size();
+    if size.w < 180 || size.h < 100 {
+        return Err("bridge test surface too small".into());
+    }
+    for i in 0..12 {
+        // Exercise retained stage contents across a same-size swapchain replacement.
+        if i == 6 {
+            presenter.output.as_mut().unwrap().recreate = true;
+        }
+        let rect = if i == 0 {
+            Region::from_size(size)
+        } else {
+            Region::new((i * 13, 5 + i * 6).into(), (11, 9).into())
+        };
+        {
+            let (renderer, mut fb) = presenter.bind(size)?;
+            let mut frame = renderer.render(&mut fb, size, Transform::Flipped180)?;
+            let color = if i == 0 {
+                [0., 0., 1., 1.]
+            } else {
+                [1., 0., 0., 1.]
+            };
+            frame.clear(color.into(), &[rect])?;
+            drop(frame.finish()?);
+        }
+        let expected = presenter.expected.as_mut().unwrap();
+        for y in rect.loc.y..rect.loc.y + rect.size.h {
+            for x in rect.loc.x..rect.loc.x + rect.size.w {
+                let offset = ((y * size.w + x) * 4) as usize;
+                expected[offset..offset + 4].copy_from_slice(if i == 0 {
+                    &[255, 0, 0, 255]
+                } else {
+                    &[0, 0, 255, 255]
+                });
+            }
+        }
+        presenter.submit(&[rect])?;
+    }
+    if presenter.partial_checks == 0 {
+        return Err("no partial swapchain repairs observed".into());
+    }
+    eprintln!(
+        "Verified 12 bridge frames including {} partial repairs",
+        presenter.partial_checks
+    );
+    Ok(())
 }

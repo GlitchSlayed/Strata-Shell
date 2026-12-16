@@ -88,4 +88,10 @@ The opt-in [nested presenter](RUNNING.md#experimental-nested-vulkan-presentation
 
 Each swapchain image has a presentation semaphore and an age. Missing history forces full repair. Resize replaces the output resources. A suboptimal result schedules replacement on the next bind. An out-of-date error triggers one retry with the existing composition image and fresh swapchain history. Teardown waits for device idle.
 
-The RADV smoke test launched Strata Settings under the nested compositor with Khronos synchronization validation and Wayland client tracing. The trace confirmed repeated host buffer submissions. Pixel orientation, forced swapchain failure, interactive resize and latency remain unverified. Client composition, effects and shell drawing still use GLES. This bridge does not qualify the native Vulkan renderer for rollout.
+The RADV smoke test launched Strata Settings under the nested compositor with Khronos synchronization validation and Wayland client tracing. The trace confirmed repeated host buffer submissions. Forced swapchain failure, interactive resize and latency remain unverified. Client composition, effects and shell drawing still use GLES. This bridge does not qualify the native Vulkan renderer for rollout.
+
+### Bridge pixel verification
+
+Run `target/release/strata-shell --check-vulkan --bridge` on the Wayland host with the validation environment above. This diagnostic additionally requires swapchain transfer-source support. It starts with a blue GLES stage and adds disjoint red rectangles at asymmetric positions. Before each present it copies the repaired Vulkan image into the slot's dedicated buffer. After fence completion and noncoherent invalidation it compares every BGRA pixel with a top-left CPU reference. Halfway through it requests a same-size swapchain rebuild and continues drawing on the existing stage.
+
+RADV NAVI10 passed all 12 frames including six partial repairs with synchronization validation enabled. This establishes orientation and preservation through image reuse and replacement for this pattern. It does not verify physical display output or simulate a driver returning an out-of-date error. The separate nested diagnostic passed on both RADV and llvmpipe.

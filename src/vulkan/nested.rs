@@ -86,6 +86,7 @@ impl Surface {
         gpu: &PhysicalDevice,
         width: u32,
         height: u32,
+        readback: bool,
     ) -> Result<vk::SwapchainCreateInfoKHR<'static>, Error> {
         let physical = gpu.handle();
         let caps = unsafe {
@@ -121,7 +122,10 @@ impl Surface {
         .into_iter()
         .find(|flag| caps.supported_composite_alpha.contains(*flag))
         .ok_or("unsupported surface alpha mode")?;
-        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
+        let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
+        if readback {
+            usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
         if !caps.supported_usage_flags.contains(usage) {
             return Err(
                 "Wayland swapchain lacks transfer destination or color attachment support".into(),
@@ -145,7 +149,7 @@ impl Surface {
 
     pub fn present(&self, gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
         let (width, height) = self.host.window().surface_size().into();
-        let info = self.swapchain_info(gpu, width, height)?;
+        let info = self.swapchain_info(gpu, width, height, false)?;
         let extent = info.image_extent;
         if extent.width < 70 || extent.height < 40 {
             return Err("surface too small for verification scene".into());

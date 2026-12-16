@@ -20,6 +20,12 @@ type Error = Box<dyn std::error::Error>;
 
 pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let mut args = args.by_ref().peekable();
+    if args.next_if(|arg| arg == "--bridge").is_some() {
+        if args.next().is_some() {
+            return Err("--bridge takes no additional arguments".into());
+        }
+        return live::verify();
+    }
     let nested = args.next_if(|arg| arg == "--nested").is_some();
     let dma = args.next_if(|arg| arg == "--dmabuf").is_some();
     let node = args

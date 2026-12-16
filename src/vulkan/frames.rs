@@ -123,9 +123,9 @@ impl Slot {
             );
             let staging = guard(
                 device.create_buffer(
-                    &vk::BufferCreateInfo::default()
-                        .size(capacity as u64)
-                        .usage(vk::BufferUsageFlags::TRANSFER_SRC),
+                    &vk::BufferCreateInfo::default().size(capacity as u64).usage(
+                        vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
+                    ),
                     None,
                 )?,
                 |buffer| device.destroy_buffer(buffer, None),
@@ -155,6 +155,23 @@ impl Slot {
                 capacity,
             })
         }
+    }
+
+    pub fn readback(&mut self, device: &Device) -> Result<&[u8], Error> {
+        self.wait(device)?;
+        if !self
+            .memory
+            .memory_properties()
+            .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+        {
+            // Each slot owns its entire dedicated allocation.
+            unsafe {
+                device.invalidate_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
+                    .memory(self.memory.memory())
+                    .size(vk::WHOLE_SIZE)])?;
+            }
+        }
+        Ok(self.mapped()?)
     }
 
     pub fn mapped(&mut self) -> Result<&mut [u8], Error> {
