@@ -17,20 +17,25 @@ fi
 client=
 node=
 pixels=no
-if [[ ${1:-} == --client-pixels && $bridge == no ]]; then
+if [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales ) && $bridge == no ]]; then
     pixels=yes
+    if [[ $1 == --client-scales ]]; then pixels=scales; fi
     shift
     command -v weston-screenshooter >/dev/null || { echo 'Missing weston-screenshooter' >&2; exit 2; }
     python3 -B -c 'from PIL import Image, ImageChops'
 fi
 if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge | --client-pixels] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge | --client-pixels | --client-scales] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
 fi
-if [[ -n $node || $pixels == yes ]]; then
+if [[ $pixels == scales && -z $node ]]; then
+    echo '--client-scales requires --render-node /dev/dri/renderD…' >&2
+    exit 2
+fi
+if [[ -n $node || $pixels != no ]]; then
     client=${STRATA_SYNC_CLIENT_BIN:-${CARGO_TARGET_DIR:-target}/debug/examples/client-buffer-sync}
     [[ -x $client ]] || { echo 'Build the client-buffer-sync example first.' >&2; exit 2; }
 fi
@@ -100,12 +105,12 @@ check() {
     grep -v '\[Vulkan Loader\]' "$log"
 }
 weston_options=()
-if [[ $pixels == yes ]]; then weston_options+=(--debug); fi
+if [[ $pixels != no ]]; then weston_options+=(--debug); fi
 weston "${weston_options[@]}" --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
     --width=1280 --height=800 --socket=strata-wsi --idle-time=0 >"$tmp/weston.log" 2>&1 &
 weston=$!
 wait_for_socket "$weston" "$tmp/weston.log" strata-wsi
-if [[ $pixels == yes ]]; then
+if [[ $pixels != no ]]; then
     # This debug protocol is enabled only on the private, headless host. The
     # capture client never receives the real user's Wayland connection.
     cat >"$tmp/capture.sh" <<'CAPTURE'
@@ -123,21 +128,29 @@ CAPTURE
     strata=$!
     wait_for_socket "$strata" "$tmp/outer.log"
     outer=$WAYLAND_DISPLAY
-    for mode in gles blit sampled; do
+    modes=(gles:120:1.0 blit:120:1.0 sampled:120:1.0)
+    if [[ $pixels == scales ]]; then
+        modes=(sampled:120:1.0 sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
+    fi
+    for spec in "${modes[@]}"; do
+        IFS=: read -r mode units scale <<< "$spec"
+        config="$tmp/profile-$mode-$units"
+        mkdir -p "$config/strata-shell"
+        printf '{"output_scale":%s,"import_clocks":false}\n' "$scale" >"$config/strata-shell/settings.json"
         args=()
         case "$mode" in
             blit) args+=(--vulkan-present);;
             sampled) args+=(--vulkan-sampled-present);;
         esac
-        log="$tmp/$mode.log"
-        WAYLAND_DISPLAY="$outer" STRATA_PROFILE_FRAMES="$tmp/$mode.csv" \
+        log="$config/desktop.log"
+        WAYLAND_DISPLAY="$outer" XDG_CONFIG_HOME="$config" STRATA_PROFILE_FRAMES="$config/frames.csv" \
             VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
             VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
             "$bin" --shared-session-bus --fullscreen "${args[@]}" >"$log" 2>&1 &
         child=$!
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
-        if [[ -n $node ]]; then
+        if [[ -n $node && $pixels != scales ]]; then
             if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode"; then
                 tail -n 30 "$log" >&2
                 exit 1
@@ -146,20 +159,22 @@ CAPTURE
                 echo 'Fullscreen pixels matched but Vulkan client sampling was not exercised.' >&2
                 exit 1
             fi
-            if [[ $mode == sampled ]] && ! python3 -B tools/profiling/verify_fullscreen_churn.py \
-                "$client" "$node" "$tmp/capture.sh" "$tmp/$mode.csv" "$child"; then
-                tail -n 30 "$log" >&2
-                exit 1
-            fi
         fi
-        for suite in precommit-child stack; do
-            if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
-                --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \
-                --capture bash "$tmp/capture.sh"; then
-                tail -n 30 "$log" >&2
-                exit 1
-            fi
-        done
+        if [[ $mode == sampled && -n $node ]] && ! python3 -B tools/profiling/verify_fullscreen_churn.py \
+            "$client" "$node" "$tmp/capture.sh" "$config/frames.csv" "$child" --units "$units"; then
+            tail -n 30 "$log" >&2
+            exit 1
+        fi
+        if [[ $pixels != scales ]]; then
+            for suite in precommit-child stack; do
+                if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
+                    --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \
+                    --capture bash "$tmp/capture.sh"; then
+                    tail -n 30 "$log" >&2
+                    exit 1
+                fi
+            done
+        fi
         if ! kill -0 "$child" 2>/dev/null || grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|panicked' "$log"; then
             cat "$log" >&2
             exit 1
@@ -170,7 +185,9 @@ CAPTURE
                 echo "$mode presenter or validation missing" >&2
                 exit 1
             fi
-            python3 -B tools/profiling/compare_presenters.py "$tmp/gles" "$tmp/$mode"
+            if [[ $pixels != scales ]]; then
+                python3 -B tools/profiling/compare_presenters.py "$tmp/gles" "$tmp/$mode"
+            fi
         fi
         kill "$child"
         wait "$child" 2>/dev/null || :

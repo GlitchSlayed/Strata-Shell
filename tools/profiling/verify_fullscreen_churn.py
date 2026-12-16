@@ -50,6 +50,15 @@ def check_descriptors(counts):
     return min(counts[3:]), max(counts[3:])
 
 
+def geometry(units):
+    # Fullscreen configure rounds up to logical pixels. Rendering that logical
+    # size may add a raster row or column. An overhang may not use the direct
+    # full-image sampler because it would rescale a different source area.
+    logical = tuple((pixels * 120 + units - 1) // units for pixels in (1280, 800))
+    raster = tuple((v * units + 60) // 120 for v in logical)
+    return logical, raster
+
+
 def run(args, disconnect):
     counts = []
     before = len(read_route(args.trace))
@@ -58,9 +67,16 @@ def run(args, disconnect):
         try:
             if p.stdout.readline().strip() != "linux-drm-syncobj-v1 advertised: true":
                 raise RuntimeError("Missing DRM timeline support")
+            logical, raster = geometry(args.units)
+            expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
+            actual = p.stdout.readline().strip()
+            if actual != expected:
+                raise ValueError(f"Expected {expected}, got {actual}")
             for point in range(1, 37):
-                scaled = point % 3 == 0
-                size = "640 400" if scaled else "1280 800"
+                divisor = 2 if point % 3 == 0 else 1
+                source = tuple(v // divisor for v in raster)
+                scaled = source != (1280, 800)
+                size = " ".join(map(str, source))
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
@@ -91,9 +107,10 @@ if __name__ == "__main__":
     for name in ("client", "node", "capture", "trace"):
         parser.add_argument(name, type=Path)
     parser.add_argument("pid", type=int)
+    parser.add_argument("--units", type=int, choices=(120, 150, 180, 210, 240), default=120)
     args = parser.parse_args()
     run(args, disconnect=True)
     counts = run(args, disconnect=False)
     low, high = check_descriptors(counts)
     print(f"Compositor descriptor range after warm-up: {low} to {high}")
-    print("Verified 40 fullscreen frames, 36 ordered releases and a fresh client after disconnect")
+    print(f"Verified 40 fullscreen frames at {args.units / 1.2:.0f}%, 36 ordered releases and a fresh client after disconnect")

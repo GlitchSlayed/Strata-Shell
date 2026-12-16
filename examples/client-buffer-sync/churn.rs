@@ -8,15 +8,26 @@ use smithay::backend::{
     },
     drm::{DrmNode, NodeType},
 };
-use wayland_protocols::wp::viewporter::client::wp_viewporter;
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::wp_fractional_scale_manager_v1 as fractional,
+    viewporter::client::wp_viewporter,
+};
 
 pub(super) fn run(
     s: &mut Session,
     path: &std::ffi::OsStr,
     manager: &manager::WpLinuxDrmSyncobjManagerV1,
 ) -> Result<()> {
-    let (w, h) = s.state.size;
-    if !(2..=8192).contains(&w) || !(2..=8192).contains(&h) {
+    let q = s.queue.handle();
+    let manager_scale: fractional::WpFractionalScaleManagerV1 = s.globals.bind(&q, 1..=1, ())?;
+    let hint = manager_scale.get_fractional_scale(&s.surface, &q, overlay::ScaleTarget::Root);
+    s.until("preferred scale", |state| {
+        Ok(state.preferred_scale.is_some())
+    })?;
+    let units = s.state.preferred_scale.unwrap();
+    let logical = s.state.size;
+    let (w, h) = overlay::scaled_size(logical, units)?;
+    if !(2..=8192).contains(&w) || !(2..=8192).contains(&h) || !(60..=480).contains(&units) {
         return Err("Expected bounded fullscreen dimensions".into());
     }
     let node = DrmNode::from_path(std::path::Path::new(path))?;
@@ -28,11 +39,11 @@ pub(super) fn run(
         return Err("Render device changed".into());
     }
     let gbm = GbmDevice::new(card.0.try_clone()?)?;
-    let q = s.queue.handle();
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
     let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
     let view = vp.get_viewport(&s.surface, &q, ());
-    view.set_destination(w as i32, h as i32);
+    view.set_destination(logical.0 as i32, logical.1 as i32);
+    println!("geometry {} {} {w} {h} {units}", logical.0, logical.1);
     let timeline = || -> Result<_> {
         let handle = card.create_syncobj(false)?;
         let fd = card.syncobj_to_fd(handle, false)?;
@@ -96,7 +107,7 @@ pub(super) fn run(
         params.destroy();
         binding.set_acquire_point(&acquire, 0, point);
         binding.set_release_point(&release, 0, point);
-        s.surface.damage(0, 0, w as i32, h as i32);
+        s.surface.damage(0, 0, logical.0 as i32, logical.1 as i32);
         s.attach(&wire);
         s.queue.roundtrip(&mut s.state)?;
         if s.state.frames != point as usize - 1 || card.point(reader)? >= u64::from(point) {
@@ -123,6 +134,7 @@ pub(super) fn run(
     last.unwrap().destroy();
     binding.destroy();
     view.destroy();
+    hint.destroy();
     acquire.destroy();
     release.destroy();
     s.queue.roundtrip(&mut s.state)?;
