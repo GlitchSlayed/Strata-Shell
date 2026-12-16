@@ -21,6 +21,18 @@ class FullscreenChurn(unittest.TestCase):
         self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
         self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
 
+    def test_premultiplied_root_exposes_only_the_underlay_not_the_unblended_tile(self):
+        frame = mixed_pixels(1, 120, partial=True, blended=True)
+        self.assertEqual(frame.getpixel((11, 40)), (21, 6, 20))
+        self.assertEqual(frame.getpixel((12, 40)), (29, 38, 84))
+        self.assertEqual(frame.getpixel((30, 60)), (142, 23, 47))
+        for step, color in (("clear", (138, 7, 15)), ("half", (86, 35, 70))):
+            changed = mixed_pixels(1, 120, partial=True, opacity=step, blended=True)
+            self.assertEqual(changed.getpixel((30, 60)), color)
+        raised = mixed_pixels(4, 120, partial=True, blended=True)
+        self.assertEqual(raised.getpixel((30, 60)), (16, 64, 128))
+        self.assertEqual(raised.getpixel((1279, 799)), (119, 64, 2))
+
     def test_opacity_changes_only_the_requested_layer(self):
         clear = mixed_pixels(1, 120, opacity="clear")
         half = mixed_pixels(1, 120, opacity="half")

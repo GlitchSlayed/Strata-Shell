@@ -203,11 +203,15 @@ pub(super) fn run(
         return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
     }
     let xbgr = std::env::var("STRATA_TEST_XBGR").as_deref() == Ok("1");
-    let argb = std::env::var("STRATA_TEST_ARGB").as_deref() == Ok("1");
+    let alpha_mode = std::env::var("STRATA_TEST_ARGB");
+    let blended = alpha_mode.as_deref() == Ok("blend");
+    let argb = blended || alpha_mode.as_deref() == Ok("1");
     if argb && (xbgr || test_view) {
         return Err("Use ARGB without XBGR or a potentially filtered crop".into());
     }
-    let format = if argb {
+    let format = if blended {
+        DrmFourcc::Argb8888
+    } else if argb {
         let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 1..=5, ())?;
         let region = comp.create_region(&q, ());
         region.add(0, 0, logical.0 as i32, logical.1 as i32);
@@ -268,7 +272,9 @@ pub(super) fn run(
     } else {
         String::new()
     };
-    let tag = if argb {
+    let tag = if blended {
+        " ARGB-blend"
+    } else if argb {
         " ARGB"
     } else if xbgr {
         " XBGR"
@@ -317,6 +323,9 @@ pub(super) fn run(
     } else {
         None
     };
+    if blended && (children.is_none() || alias) {
+        return Err("A blended root needs one distinct layer on each side".into());
+    }
     let opacity = std::env::var("STRATA_TEST_OPACITY").as_deref() == Ok("1");
     let mut last: Option<wl_buffer::WlBuffer> = None;
     for point in 1..=36u32 {
@@ -403,7 +412,22 @@ pub(super) fn run(
                         dst[..row.len()].copy_from_slice(&row);
                     }
                 }
-                if xbgr {
+                if blended {
+                    // The producer supplies premultiplied ARGB, not straight
+                    // alpha. Keep half of the blue layer visible below it.
+                    for row in map
+                        .buffer_mut()
+                        .chunks_exact_mut(pitch)
+                        .take(height as usize)
+                    {
+                        for pixel in row.chunks_exact_mut(4).take(width as usize) {
+                            for byte in &mut pixel[..3] {
+                                *byte = ((u16::from(*byte) * 128 + 127) / 255) as u8;
+                            }
+                            pixel[3] = 128;
+                        }
+                    }
+                } else if xbgr {
                     // Keep the independent RGB oracle unchanged. XBGR stores red
                     // first in memory; the X lane is padding, not transparency.
                     for row in map
@@ -480,6 +504,8 @@ pub(super) fn run(
             red.role.set_position(24, 52);
             if point % 4 == 0 {
                 blue.role.place_above(&red.surface);
+            } else if blended {
+                blue.role.place_below(&s.surface);
             } else {
                 red.role.place_above(&blue.surface);
             }

@@ -83,7 +83,7 @@ def expected_pixels(point, partial=False, view=None):
     return pattern(point % 7)
 
 
-def mixed_pixels(point, units, partial=False, view=None, alias=False, opacity=None):
+def mixed_pixels(point, units, partial=False, view=None, alias=False, opacity=None, blended=False):
     expected = expected_pixels(point, partial, view)
     size = (64 * units // 120, 48 * units // 120)
     blue = Image.new("RGB", size, (16, 64, 128))
@@ -92,7 +92,15 @@ def mixed_pixels(point, units, partial=False, view=None, alias=False, opacity=No
     red_alpha = 64 if opacity == "half" else 128
     red = Image.new("RGBA", size, (16, 64, 128, 255) if alias else (255, 0, 0, red_alpha))
     pos = ((-8 if point % 2 == 0 else 12) * units // 120, 40 * units // 120)
-    if point % 4 and opacity != "clear":
+    if blended:
+        # The producer quantizes straight gradient channels to premultiplied
+        # half intensity. Blend the lower tile into that quantized result.
+        expected = expected.point(lambda byte: (byte + 1) // 2)
+        if point % 4 and opacity != "clear":
+            behind = Image.new("RGB", expected.size)
+            behind.paste(Image.new("RGB", size, (8, 32, 64)), pos)
+            expected = ImageChops.add(expected, behind)
+    elif point % 4 and opacity != "clear":
         expected.paste(blue, pos)
     expected.paste(red, (24 * units // 120, 52 * units // 120), red)
     if not point % 4:
@@ -224,12 +232,12 @@ def verify_filtered(p, args, before, raster):
     return before
 
 
-def verify_opacity(p, args, before, direct, route, partial, view, alias):
+def verify_opacity(p, args, before, direct, route, partial, view, alias, blended):
     for name in ("clear", "restore", "half", "reset"):
         line = p.stdout.readline().strip()
         if line != f"opacity {name}":
             raise ValueError(f"Unexpected opacity response: {line!r}")
-        expected = mixed_pixels(1, args.units, partial, view, alias, name)
+        expected = mixed_pixels(1, args.units, partial, view, alias, name, blended)
         pixels(args.capture, name, expected)
         submissions = read_submitted(args.trace)
         if len(submissions) <= before:
@@ -288,6 +296,11 @@ def run(args, disconnect):
     route = "vulkan-fullscreen-mixed" if mixed else "vulkan-fullscreen-client"
     if prime_children == 2:
         route = "vulkan-fullscreen-prime-tree"
+    blended = os.environ.get("STRATA_TEST_ARGB") == "blend"
+    if blended:
+        if not mixed or alias:
+            raise ValueError("A blended ARGB root needs distinct overlay and underlay")
+        route = "vulkan-fullscreen-blended"
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
     env = dict(os.environ, STRATA_TEST_PRESENTER=args.presenter)
@@ -300,7 +313,9 @@ def run(args, disconnect):
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
             if os.environ.get("STRATA_TEST_XBGR") == "1":
                 expected += " XBGR"
-            if os.environ.get("STRATA_TEST_ARGB") == "1":
+            if blended:
+                expected += " ARGB-blend"
+            elif os.environ.get("STRATA_TEST_ARGB") == "1":
                 expected += " ARGB"
             if prime_children:
                 expected += f" children={child_mode}"
@@ -316,7 +331,7 @@ def run(args, disconnect):
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                expected = (mixed_pixels(point, args.units, partial, view, alias)
+                expected = (mixed_pixels(point, args.units, partial, view, alias, blended=blended)
                             if mixed else expected_pixels(point, partial, view))
                 pixels(args.capture, point, expected)
                 submissions = read_submitted(args.trace)
@@ -347,9 +362,10 @@ def run(args, disconnect):
                 p.stdin.write("\n")
                 p.stdin.flush()
                 if point == 1 and opacity:
-                    before = verify_opacity(p, args, before, direct, route, partial, view, alias)
+                    before = verify_opacity(p, args, before, direct, route, partial, view, alias, blended)
             else:
-                if partial:
+                # Other presenters and aliased trees deliberately use the GLES path.
+                if partial and expect_direct:
                     if not repairs:
                         raise ValueError("No partial PRIME swapchain repairs")
                     print(f"Partial PRIME repairs: {repairs} of 35 updates")
