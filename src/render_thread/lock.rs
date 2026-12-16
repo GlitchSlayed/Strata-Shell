@@ -215,7 +215,11 @@ impl Render {
         drop(target);
         let rendered = start.map(|_| Instant::now());
         if submitted {
-            done.cost.flip_wait = self.backend.submit(damage.as_slice(), false)?;
+            done.cost.flip_wait = if matches!(pass, Pass::Locked(LockUpdate::Full)) {
+                self.backend.submit_lock(damage.as_slice())?
+            } else {
+                self.backend.submit(damage.as_slice(), false)?
+            };
             done.callback_clock = self.backend.submitted_clock();
             if let (Some(timer), Some(trace)) = (&mut self.gpu_trace, &self.trace) {
                 timer.submitted(trace.next_id());

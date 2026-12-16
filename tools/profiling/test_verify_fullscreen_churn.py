@@ -5,6 +5,40 @@ from verify_fullscreen_churn import (
 )
 
 
+class ProtectedTrace(unittest.TestCase):
+    def setUp(self):
+        self.full = dict(view="lock", damage_pixels="1024000", repair_pixels="1024000")
+
+    def test_black_transitions_both_repaint_even_after_partial_edits(self):
+        from verify_nested_lock import verify_lock_trace
+        rows = [self.full, *[dict(self.full, damage_pixels=64) for _ in range(6)], self.full]
+        verify_lock_trace(rows)
+        for edge in [0, -1]:
+            for metric in ["damage_pixels", "repair_pixels"]:
+                changed = list(rows)
+                changed[edge] = dict(self.full, **{metric: "1023999"})
+                with self.assertRaisesRegex(ValueError, "fully replace"):
+                    verify_lock_trace(changed)
+
+    def test_all_protected_submissions_must_be_present_and_locked(self):
+        from verify_nested_lock import verify_lock_trace
+        rows = [self.full] * 8
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            verify_lock_trace(rows[1:])
+        rows[4] = dict(self.full, view="desktop")
+        with self.assertRaisesRegex(ValueError, "non-lock"):
+            verify_lock_trace(rows)
+
+    def test_first_post_unlock_submission_matters_not_an_idle_duplicate(self):
+        from verify_nested_lock import verify_full_resume
+        full = dict(self.full, view="vulkan-fullscreen-mixed")
+        partial = dict(full, repair_pixels="1073")
+        verify_full_resume([full, partial], full["view"])
+        for rows in [[], [self.full, full], [partial, full]]:
+            with self.assertRaisesRegex(ValueError, "after unlock"):
+                verify_full_resume(rows, full["view"])
+
+
 class FullscreenChurn(unittest.TestCase):
     def test_spatial_oracle_distinguishes_the_final_physical_row_and_column(self):
         image = expected_pixels(1)

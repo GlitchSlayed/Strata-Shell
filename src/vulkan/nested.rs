@@ -36,6 +36,14 @@ impl Drop for Surface {
     }
 }
 
+fn live_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+        vk::PresentModeKHR::MAILBOX
+    } else {
+        vk::PresentModeKHR::FIFO
+    }
+}
+
 impl Surface {
     pub fn new(instance: &Instance) -> Result<Self, Error> {
         let (host, events) = winit::init_host(
@@ -109,6 +117,17 @@ impl Surface {
             self.api
                 .get_physical_device_surface_support(physical, family, self.handle)
         }
+    }
+
+    /// FIFO on some nested hosts can leave a lone update queued across an
+    /// idle interval. Prefer a replaceable, still vsynced image for the live
+    /// shell. The standalone FIFO diagnostic keeps testing the mandatory mode.
+    pub(super) fn live_mode(&self, gpu: &PhysicalDevice) -> Result<vk::PresentModeKHR, Error> {
+        let modes = unsafe {
+            self.api
+                .get_physical_device_surface_present_modes(gpu.handle(), self.handle)?
+        };
+        Ok(live_mode(&modes))
     }
 
     pub fn swapchain_info(
@@ -290,5 +309,22 @@ impl Surface {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{live_mode, vk::PresentModeKHR as Mode};
+
+    #[test]
+    fn prefer_mailbox_without_enabling_tearing() {
+        assert_eq!(
+            live_mode(&[Mode::FIFO, Mode::IMMEDIATE, Mode::MAILBOX]),
+            Mode::MAILBOX
+        );
+        assert_eq!(
+            live_mode(&[Mode::IMMEDIATE, Mode::FIFO_RELAXED, Mode::FIFO]),
+            Mode::FIFO
+        );
     }
 }

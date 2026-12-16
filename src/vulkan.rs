@@ -55,6 +55,7 @@ fn allocator(
 enum Probe {
     Composition,
     LinuxInterop,
+    LiveNested,
     DmaBuf,
 }
 
@@ -171,12 +172,22 @@ fn open_device(
     let instance = gpu.instance().handle();
     let physical = gpu.handle();
     let mut features = vk::PhysicalDeviceVulkan13Features::default();
+    let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut present_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut available = vk::PhysicalDeviceFeatures2::default().push_next(&mut features);
+    if probe == Probe::LiveNested {
+        if !gpu.has_device_extension(khr::present_id::NAME)
+            || !gpu.has_device_extension(khr::present_wait::NAME)
+        {
+            return Err("nested Vulkan lock confirmation needs VK_KHR_present_id and VK_KHR_present_wait; use the default GLES presenter".into());
+        }
+        available = available
+            .push_next(&mut present_id)
+            .push_next(&mut present_wait);
+    }
     // The physical handle belongs to this instance, and the feature chain lives through the query.
     let queues = unsafe {
-        instance.get_physical_device_features2(
-            physical,
-            &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
-        );
+        instance.get_physical_device_features2(physical, &mut available);
         instance.get_physical_device_queue_family_properties(physical)
     };
     if features.dynamic_rendering == 0 || features.synchronization2 == 0 {
@@ -214,6 +225,15 @@ fn open_device(
     if surface.is_some() {
         extensions.push(khr::swapchain::NAME);
     }
+    if probe == Probe::LiveNested {
+        if present_id.present_id == 0 || present_wait.present_wait == 0 {
+            return Err(
+                "nested Vulkan lacks presentation confirmation; use the default GLES presenter"
+                    .into(),
+            );
+        }
+        extensions.extend([khr::present_id::NAME, khr::present_wait::NAME]);
+    }
     for &name in &extensions {
         if !gpu.has_device_extension(name) {
             return Err(format!("missing {}", name.to_string_lossy()).into());
@@ -234,10 +254,15 @@ fn open_device(
     let mut enabled = vk::PhysicalDeviceVulkan13Features::default()
         .dynamic_rendering(true)
         .synchronization2(true);
-    let info = vk::DeviceCreateInfo::default()
+    let mut info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue)
         .enabled_extension_names(&names)
         .push_next(&mut enabled);
+    let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+    let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+    if probe == Probe::LiveNested {
+        info = info.push_next(&mut id).push_next(&mut wait);
+    }
     let device = unsafe { instance.create_device(physical, &info, None)? };
     Ok((device, family))
 }

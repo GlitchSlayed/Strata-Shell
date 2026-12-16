@@ -31,6 +31,8 @@ pub(crate) struct Presentation {
     sampled: bool,
     modifiers: Vec<Modifier>,
     client_active: bool,
+    lock_wait: Option<khr::present_wait::Device>,
+    lock_id: u64,
     pub renderer: GlesRenderer,
     gbm: GbmDevice<File>,
     family: u32,
@@ -105,8 +107,12 @@ impl Presentation {
                 };
                 let display = unsafe { EGLDisplay::new(open()?)? };
                 let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
-                let (device, family) =
-                    open_device(&gpu, Some(&surface), super::Probe::LinuxInterop)?;
+                let probe = if verify {
+                    super::Probe::LinuxInterop
+                } else {
+                    super::Probe::LiveNested
+                };
+                let (device, family) = open_device(&gpu, Some(&surface), probe)?;
                 let device = LogicalDevice(device);
                 let modifiers = if sampled {
                     super::modifiers::sampled(&gpu, &renderer)?
@@ -129,6 +135,10 @@ impl Presentation {
                         sampled,
                         modifiers,
                         client_active: false,
+                        lock_wait: (!verify).then(|| {
+                            khr::present_wait::Device::new(gpu.instance().handle(), &device.0)
+                        }),
+                        lock_id: 0,
                         renderer,
                         device,
                         family,
@@ -189,10 +199,15 @@ impl Presentation {
             usage |= vk::ImageUsageFlags::TRANSFER_SRC;
         }
         // Partial repair requires preservation of pixels even when a host occludes the window.
-        let info = self
+        let mut info = self
             .surface
             .swapchain_info(&self.gpu, width, height, usage)?
             .clipped(false);
+        if self.lock_wait.is_some() {
+            let mode = self.surface.live_mode(&self.gpu)?;
+            info = info.present_mode(mode);
+            eprintln!("Nested Vulkan WSI: {mode:?}, confirmed lock transitions");
+        }
         if !self.sampled {
             let properties = unsafe {
                 self.gpu
@@ -365,6 +380,14 @@ impl Presentation {
     }
 
     pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        self.submit_stage(dirty, false)
+    }
+
+    pub(crate) fn submit_lock(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        self.submit_stage(dirty, true)
+    }
+
+    fn submit_stage(&mut self, dirty: &[Region], confirm: bool) -> Result<(), Error> {
         // A client frame replaced the whole swapchain image. Never trust
         // desktop damage from before it, even when returning to a lock layer.
         let full = [Region::from_size(self.output.as_ref().unwrap().size)];
@@ -377,14 +400,14 @@ impl Presentation {
         } else {
             dirty
         };
-        match self.present_once(dirty, None) {
+        match self.present_once(dirty, None, confirm) {
             Err(error)
                 if error.downcast_ref::<vk::Result>()
                     == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) =>
             {
                 // Retry only once. The new image has no history and receives a full repair.
                 self.resize(self.output.as_ref().unwrap().size)?;
-                self.present_once(dirty, None)
+                self.present_once(dirty, None, confirm)
             }
             result => result,
         }
@@ -417,7 +440,7 @@ impl Presentation {
             return Ok(false);
         };
         let (changed, next) = output.clients.changes(scene);
-        let result = self.present_once(changed.as_slice(), Some(client));
+        let result = self.present_once(changed.as_slice(), Some(client), false);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
                 return Ok(false);
@@ -441,6 +464,7 @@ impl Presentation {
         &mut self,
         dirty: &[Region],
         client: Option<ClientDraw<'_>>,
+        confirm: bool,
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
@@ -612,13 +636,25 @@ impl Presentation {
             let queue = device.get_device_queue(self.family, 0);
             slot.submit(device, queue, &waits, &[signal])?;
             self.surface.host.window().pre_present_notify();
-            let presented = output.api.queue_present(
-                queue,
-                &vk::PresentInfoKHR::default()
-                    .wait_semaphores(&[done])
-                    .swapchains(&[output.chain])
-                    .image_indices(&[index]),
-            );
+            let semaphores = [done];
+            let chains = [output.chain];
+            let indices = [index];
+            let mut info = vk::PresentInfoKHR::default()
+                .wait_semaphores(&semaphores)
+                .swapchains(&chains)
+                .image_indices(&indices);
+            let ids;
+            let mut identify;
+            if confirm {
+                self.lock_id = self
+                    .lock_id
+                    .checked_add(1)
+                    .ok_or("presentation ID exhausted")?;
+                ids = [self.lock_id];
+                identify = vk::PresentIdKHR::default().present_ids(&ids);
+                info = info.push_next(&mut identify);
+            }
+            let presented = output.api.queue_present(queue, &info);
             // Keep the sampled attachment and all imported views until reads retire.
             slot.wait(device)?;
             if let Some(expected) = &self.expected {
@@ -642,6 +678,14 @@ impl Presentation {
                 }
             }
             output.recreate = presented? || suboptimal;
+            if confirm {
+                // GPU submission alone does not establish that the host
+                // presented the replacement image. Never confirm on timeout.
+                self.lock_wait
+                    .as_ref()
+                    .ok_or("missing lock presentation support")?
+                    .wait_for_present(output.chain, self.lock_id, 2_000_000_000)?;
+            }
             for age in output.ages.iter_mut().flatten() {
                 *age = age.saturating_add(1);
             }

@@ -529,6 +529,24 @@ pub(super) fn run(
                 card.syncobj_timeline_signal(&[*write], &[1])?;
             }
         }
+        if point == 2 && std::env::var_os("STRATA_TEST_PENDING_LOCK").is_some() {
+            // Keep the client deliberately pending while a private session
+            // locker maps, repaints, and removes its own surfaces.
+            s.queue.roundtrip(&mut s.state)?;
+            println!("queued behind lock");
+            std::io::stdout().flush()?;
+            if std::io::stdin().read_line(&mut String::new())? == 0 {
+                return Err("Missing lock checkpoint".into());
+            }
+            s.queue.roundtrip(&mut s.state)?;
+            if s.state.frames != 1 || card.point(reader)? >= u64::from(point) {
+                return Err(
+                    "Background callback or current buffer release advanced under lock".into(),
+                );
+            }
+            println!("still pending");
+            std::io::stdout().flush()?;
+        }
         s.until("frame and prior attachment release", |state| {
             Ok(state.frames == point as usize && card.point(reader)? == u64::from(point - 1))
         })?;

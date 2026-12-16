@@ -21,22 +21,26 @@ if [[ ${1:-} == --client-cursors && $bridge == no && $# == 1 ]]; then
     pixels=cursors
     shift
     pkg-config --exists libweston-15 || { echo 'Cursor test requires libweston-15 headers.' >&2; exit 2; }
-elif [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales ) && $bridge == no ]]; then
+elif [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales || ${1:-} == --client-lock ) && $bridge == no ]]; then
     pixels=yes
     if [[ $1 == --client-scales ]]; then pixels=scales; fi
+    if [[ $1 == --client-lock ]]; then
+        pixels=lock
+        pkg-config --exists libweston-15 wayland-client || { echo 'Lock check requires libweston-15 and Wayland client headers.' >&2; exit 2; }
+    fi
     shift
     command -v weston-screenshooter >/dev/null || { echo 'Missing weston-screenshooter' >&2; exit 2; }
     python3 -B -c 'from PIL import Image, ImageChops'
 fi
 if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors | --client-lock] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
 fi
-if [[ $pixels == scales && -z $node ]]; then
-    echo '--client-scales requires --render-node /dev/dri/renderD…' >&2
+if [[ ( $pixels == scales || $pixels == lock ) && -z $node ]]; then
+    echo '--client-scales and --client-lock require --render-node /dev/dri/renderD…' >&2
     exit 2
 fi
 if [[ -n $node || $pixels != no ]]; then
@@ -119,14 +123,24 @@ if [[ $pixels == cursors ]]; then
     # and opt-in guard prevent this module from using another server's seat.
     cc -shared -fPIC tools/profiling/weston-cursor.c -o "$tmp/cursor.so" $(pkg-config --cflags --libs libweston-15)
     weston_options+=(--fake-seat --modules="$tmp/cursor.so")
+elif [[ $pixels == lock ]]; then
+    # Compile the existing private fixtures, never invoke a host locker.
+    mkdir -m 700 "$tmp/fixture"
+    xml=${STRATA_TEST_LOCK_XML:-$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-session-lock/ext-session-lock-v1.xml}
+    wayland-scanner client-header "$xml" "$tmp/lock.h"
+    wayland-scanner private-code "$xml" "$tmp/lock.c"
+    cc -O2 -I"$tmp" tools/profiling/lock-idle-client.c "$tmp/lock.c" \
+        $(pkg-config --cflags --libs wayland-client) -o "$tmp/fixture/swaylock"
+    cc -shared -fPIC -DSTRATA_TEST_KEYBOARD_ONLY tools/profiling/weston-input.c -o "$tmp/input.so" $(pkg-config --cflags --libs libweston-15)
+    weston_options+=(--debug --modules="$tmp/input.so")
 elif [[ $pixels != no ]]; then
     weston_options+=(--debug)
 fi
 (
-    if [[ $pixels == cursors ]]; then
+    if [[ $pixels == cursors || $pixels == lock ]]; then
         cd "$tmp"
         ulimit -c 0
-        export STRATA_CURSOR_TEST=1
+        if [[ $pixels == lock ]]; then export STRATA_LOCK_TEST=1; else export STRATA_CURSOR_TEST=1; fi
     fi
     exec weston "${weston_options[@]}" --no-config --backend=headless --renderer=gl --shell=kiosk-shell.so \
         --width=1280 --height=800 --socket=strata-wsi --idle-time=0) >"$tmp/weston.log" 2>&1 &
@@ -146,7 +160,7 @@ rm -- "$1"
 CAPTURE
     mkdir -p "$XDG_CONFIG_HOME/strata-shell"
     printf '%s\n' '{"output_scale":1.0,"import_clocks":false}' >"$XDG_CONFIG_HOME/strata-shell/settings.json"
-    if [[ $pixels != cursors ]]; then
+    if [[ $pixels != cursors && $pixels != lock ]]; then
         "$bin" --shared-session-bus --fullscreen >"$tmp/outer.log" 2>&1 &
         strata=$!
         wait_for_socket "$strata" "$tmp/outer.log"
@@ -158,6 +172,8 @@ CAPTURE
         modes=({gles,blit,sampled}:{120:1.0,150:1.25,180:1.5,210:1.75,240:2.0})
     elif [[ $pixels == scales ]]; then
         modes=(sampled:120:1.0 sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
+    elif [[ $pixels == lock ]]; then
+        modes+=(sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
     fi
     for spec in "${modes[@]}"; do
         IFS=: read -r mode units scale <<< "$spec"
@@ -165,6 +181,17 @@ CAPTURE
         mkdir -p "$config/strata-shell"
         printf '{"output_scale":%s,"import_clocks":false}\n' "$scale" >"$config/strata-shell/settings.json"
         args=()
+        churn_args=()
+        launcher=(env)
+        if [[ $pixels == lock ]]; then
+            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8"]}}\n' \
+                "$scale" >"$config/strata-shell/settings.json"
+            mkfifo -m 600 "$config/commands"
+            : >"$config/locker.log"
+            launcher+=("PATH=$tmp/fixture:$PATH" "STRATA_TEST_LOCK_EVENTS=$config/locker.log"
+                "STRATA_TEST_LOCK_COMMANDS=$config/commands" "STRATA_TEST_LOCK_ALPHA=all")
+            churn_args+=(--session-lock)
+        fi
         case "$mode" in
             blit) args+=(--vulkan-present);;
             sampled) args+=(--vulkan-sampled-present);;
@@ -173,11 +200,11 @@ CAPTURE
         WAYLAND_DISPLAY="$outer" XDG_CONFIG_HOME="$config" STRATA_PROFILE_FRAMES="$config/frames.csv" \
             VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
             VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
-            "$bin" --shared-session-bus --fullscreen "${args[@]}" >"$log" 2>&1 &
+            "${launcher[@]}" "$bin" --shared-session-bus --fullscreen "${args[@]}" >"$log" 2>&1 &
         child=$!
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
-        if [[ -n $node && $pixels != scales ]]; then
+        if [[ -n $node && $pixels == yes ]]; then
             if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode" "$config/frames.csv"; then
                 tail -n 30 "$log" >&2
                 exit 1
@@ -187,9 +214,9 @@ CAPTURE
                 exit 1
             fi
         fi
-        if [[ -n $node && ( $mode == sampled || ${STRATA_TEST_PRIME_VIEW:-0} == 1 || ${STRATA_TEST_OPACITY:-0} == 1 ) ]] &&
+        if [[ -n $node && ( $pixels == lock || $mode == sampled || ${STRATA_TEST_PRIME_VIEW:-0} == 1 || ${STRATA_TEST_OPACITY:-0} == 1 ) ]] &&
             ! python3 -B tools/profiling/verify_fullscreen_churn.py \
-            "$client" "$node" "$tmp/capture.sh" "$config/frames.csv" "$child" --units "$units" --presenter "$mode"; then
+            "$client" "$node" "$tmp/capture.sh" "$config/frames.csv" "$child" --units "$units" --presenter "$mode" "${churn_args[@]}"; then
             tail -n 30 "$log" >&2
             exit 1
         fi
@@ -198,7 +225,7 @@ CAPTURE
                 tail -n 8 "$tmp/weston.log" >&2
                 exit 1
             fi
-        elif [[ $pixels != scales ]]; then
+        elif [[ $pixels == yes ]]; then
             for suite in precommit-child stack; do
                 if ! timeout 90s python3 -B tools/profiling/verify-idle-tree.py "--$suite" \
                     --app-env "$tmp/app.env" --client "$client" --output "$tmp/$mode/$suite" \
@@ -214,7 +241,8 @@ CAPTURE
         fi
         if [[ $mode != gles ]]; then
             if ! grep -q 'Inserted device layer "VK_LAYER_KHRONOS_validation"' "$log" ||
-                ! grep -q "GLES composition via $mode" "$log"; then
+                ! grep -q "GLES composition via $mode" "$log" ||
+                ! grep -Eq '^Nested Vulkan WSI: (MAILBOX|FIFO), confirmed lock transitions$' "$log"; then
                 echo "$mode presenter or validation missing" >&2
                 exit 1
             fi

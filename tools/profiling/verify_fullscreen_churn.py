@@ -296,6 +296,10 @@ def run(args, disconnect):
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
     env = dict(os.environ, STRATA_TEST_PRESENTER=args.presenter)
+    if args.session_lock:
+        if opacity:
+            raise ValueError("Test session locking separately from opacity edits")
+        env["STRATA_TEST_PENDING_LOCK"] = "1"
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as p:
         try:
             if p.stdout.readline().strip() != "linux-drm-syncobj-v1 advertised: true":
@@ -330,17 +334,24 @@ def run(args, disconnect):
                 submissions = read_submitted(args.trace)
                 routes = [row["view"] for row in submissions]
                 direct = routes[-1] == route if routes else False
-                if partial and direct and point > 1:
+                if args.session_lock and point == 2 and direct:
+                    from verify_nested_lock import verify_full_resume
+                    verify_full_resume(submissions[before:], route)
+                elif partial and direct and point > 1:
                     repairs += check_partial(submissions[-1], mixed)
                 if direct and mixed:
-                    calls = int(submissions[-1]["client_shm_uploads"])
-                    volume = int(submissions[-1]["client_shm_upload_bytes"])
-                    if point == 1:
+                    resumed = args.session_lock and point == 2
+                    # Unlock may be followed immediately by another dispatch
+                    # of the same client. Only the first one rebuilds the cache.
+                    metrics = submissions[before] if resumed else submissions[-1]
+                    calls = int(metrics["client_shm_uploads"])
+                    volume = int(metrics["client_shm_upload_bytes"])
+                    if point == 1 or resumed:
                         width, height = (v * args.units // 120 for v in (64, 48))
                         staged = 2 - prime_children
                         if (calls, volume) != (staged, staged * width * height * 4):
-                            raise ValueError(f"Expected exactly {staged} initial child uploads")
-                    if point % 3 == 2 and (calls or volume):
+                            raise ValueError(f"Frame {point}: expected {staged} initial child uploads, got {calls} ({volume} bytes)")
+                    elif point % 3 == 2 and (calls or volume):
                         raise ValueError(f"Frame {point}: unnecessary SHM upload after movement")
                 expect_direct = args.presenter == "sampled" and not alias
                 if (len(routes) <= before or direct != expect_direct
@@ -352,6 +363,10 @@ def run(args, disconnect):
                 if disconnect and point == 4:
                     p.stdin.close()
                     break
+                if args.session_lock and point == 1:
+                    from verify_nested_lock import pause_client
+                    before = pause_client(p, args, read_submitted)
+                    continue
                 p.stdin.write("\n")
                 p.stdin.flush()
                 if point == 1 and opacity:
@@ -361,7 +376,7 @@ def run(args, disconnect):
                 if partial and expect_direct:
                     if not repairs:
                         raise ValueError("No partial PRIME swapchain repairs")
-                    print(f"Partial PRIME repairs: {repairs} of 35 updates")
+                    print(f"Partial PRIME repairs: {repairs} of {35 - int(args.session_lock)} updates")
                 for index in range(4):
                     width, height = raster if index % 2 == 0 else raster[::-1]
                     line = p.stdout.readline().strip()
@@ -397,6 +412,7 @@ if __name__ == "__main__":
     parser.add_argument("pid", type=int)
     parser.add_argument("--presenter", choices=("gles", "blit", "sampled"), default="sampled")
     parser.add_argument("--units", type=int, choices=(120, 150, 180, 210, 240), default=120)
+    parser.add_argument("--session-lock", action="store_true")
     args = parser.parse_args()
     _, interrupted = run(args, disconnect=True)
     counts, complete = run(args, disconnect=False)

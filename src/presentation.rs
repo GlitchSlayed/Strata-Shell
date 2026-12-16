@@ -209,6 +209,15 @@ impl Graphics {
             Self::Kms(b) => b.bind(),
         }
     }
+    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>]) -> Result<std::time::Duration, Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            let start = std::time::Instant::now();
+            presenter.submit_lock(dirty)?;
+            return Ok(start.elapsed());
+        }
+        self.submit(dirty, false)
+    }
     pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
         match self {
             #[cfg(feature = "vulkan")]
