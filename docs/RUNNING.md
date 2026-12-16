@@ -157,6 +157,8 @@ For a GPU with a matching render node, add `--dmabuf` to check real PRIME descri
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json dbus-run-session -- ./tools/check-vulkan.sh --dmabuf /dev/dri/renderD128
 ```
 
+On render nodes supporting DRM timeline syncobjs and eventfd, append `--timeline` after the render node to exercise a Wayland client's explicit acquire and release points through an offscreen Vulkan draw. The client uses a separate DRM file descriptor. This test does not start a native session.
+
 For **headless nested** tests install Weston with GL and kiosk-shell support, the Khronos validation layers, and `dbus-run-session`. The following commands use the debug build made above (or set `STRATA_SHELL_BIN` to another build). Each run starts a private GL Wayland host, a nested Strata compositor and the diagnostic client. It does not connect to the desktop's Wayland socket. The outer EGL host must support hardware rendering even when the Vulkan client uses software.
 
 ```sh

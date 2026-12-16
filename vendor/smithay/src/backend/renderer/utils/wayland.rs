@@ -158,15 +158,26 @@ impl Buffer {
         self.inner.release.is_some()
     }
 
-    #[cfg(all(feature = "backend_drm", feature = "renderer_gl"))]
-    pub(crate) fn record_read(&self, stream: &Arc<()>, fence: &super::super::sync::SyncPoint) {
+    /// Associate a submitted GPU read with this attachment's explicit release.
+    /// Reuse a stream identity only for ordered work whose newest completion
+    /// also covers all earlier reads. Implicit attachments are unaffected.
+    #[cfg(feature = "backend_drm")]
+    pub fn record_read(&self, stream: &Arc<()>, fence: &super::super::sync::SyncPoint) {
         if let Some(release) = &self.inner.release {
             release.reads.lock().unwrap().record(stream, fence);
         }
     }
 
+    /// Export the attachment's explicit acquire as a sync_file, if present.
+    /// A failed export must not be interpreted as an implicit attachment.
     #[cfg(feature = "backend_drm")]
-    #[allow(dead_code)]
+    pub fn export_acquire_sync_file(&self) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+        self.acquire_point()
+            .map(DrmSyncPoint::export_sync_file)
+            .transpose()
+    }
+
+    #[cfg(feature = "backend_drm")]
     pub(crate) fn acquire_point(&self) -> Option<&DrmSyncPoint> {
         self.inner.acquire_point.as_ref()
     }

@@ -9,11 +9,19 @@ case "${VK_DRIVER_FILES:-}" in
 esac
 test -r "$VK_DRIVER_FILES" || { echo "Cannot read $VK_DRIVER_FILES" >&2; exit 2; }
 
+usage() {
+    echo "Usage: $0 [--dmabuf /dev/dri/renderD… [--timeline]]" >&2
+    exit 2
+}
+
+case "$#:${3-}" in
+    0:|2:|3:--timeline) ;;
+    *) usage ;;
+esac
 if [ "$#" -ne 0 ]; then
-    if [ "$#" -ne 2 ] || [ "$1" != --dmabuf ] ||
+    if [ "$1" != --dmabuf ] ||
         ! printf '%s\n' "$2" | grep -Eq '^/dev/dri/renderD[0-9]+$' || [ ! -c "$2" ]; then
-        echo "Usage: $0 [--dmabuf /dev/dri/renderD…]" >&2
-        exit 2
+        usage
     fi
     export STRATA_VULKAN_TEST_RENDER_NODE="$2"
 fi
@@ -51,4 +59,8 @@ if [ "$#" -ne 0 ]; then
     check cargo run --locked --features vulkan --bin strata-shell -- --check-vulkan --dmabuf "$2"
     check cargo test --locked --features vulkan --bin strata-shell \
         client_sync::tests::samples_detached_prime_buffers -- --ignored --exact --nocapture
+    if [ "$#" -eq 3 ]; then
+        check cargo test --locked --features vulkan --bin strata-shell \
+            client_sync::tests::explicit_timeline::samples_explicit_prime_buffer -- --ignored --exact --nocapture
+    fi
 fi

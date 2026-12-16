@@ -11,7 +11,9 @@ use std::{ffi::OsString, path::Path};
 
 mod dmabuf;
 #[cfg(test)]
-pub(crate) use dmabuf::verify_detached_clients;
+pub(crate) use dmabuf::{verify_detached_clients, verify_timeline_client};
+#[cfg(test)]
+mod explicit;
 mod frames;
 mod live;
 pub(crate) use live::Presentation;

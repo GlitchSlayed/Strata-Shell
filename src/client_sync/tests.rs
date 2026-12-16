@@ -5,6 +5,10 @@ mod child_stack;
 mod snapshot_churn;
 mod snapshot_markers;
 mod surface_scale;
+#[cfg(feature = "vulkan")]
+mod explicit_timeline;
+#[cfg(feature = "vulkan")]
+pub(crate) use explicit_timeline::with_timeline_buffer;
 
 use super::*;
 use smithay::{

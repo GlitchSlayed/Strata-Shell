@@ -554,24 +554,13 @@ mod tests {
 #[cfg(test)]
 pub(crate) fn verify_detached_clients() -> Result<(), Error> {
     use super::{
-        DrmNode, Instance, Probe, Version,
+        Probe,
         offscreen::{self, SIZE},
     };
     use smithay::wayland::dmabuf::get_dmabuf;
 
-    let path = std::env::var_os("STRATA_VULKAN_TEST_RENDER_NODE")
-        .ok_or("set STRATA_VULKAN_TEST_RENDER_NODE to a matching render node")?;
-    let node = DrmNode::from_path(std::path::Path::new(&path))?;
-    let instance = Instance::new(Version::VERSION_1_3, None)?;
-    let gpu = PhysicalDevice::enumerate(&instance)?
-        .find(|gpu| gpu.render_node().ok().flatten() == Some(node))
-        .ok_or("no Vulkan GPU matched the requested render node")?;
-    let gbm = GbmDevice::new(
-        File::options()
-            .read(true)
-            .write(true)
-            .open(node.dev_path().ok_or("missing render device path")?)?,
-    )?;
+    let (gpu, open) = fixture_device()?;
+    let gbm = GbmDevice::new(open()?)?;
     let mut layouts = Vec::new();
     let mut seeds = Vec::new();
     for (format, seed) in [(Fourcc::Xrgb8888, 44), (Fourcc::Argb8888, 155)] {
@@ -674,4 +663,54 @@ pub(crate) fn verify_detached_clients() -> Result<(), Error> {
             Ok(())
         },
     )
+}
+
+#[cfg(test)]
+fn fixture_device() -> Result<(PhysicalDevice, impl Fn() -> Result<File, Error>), Error> {
+    use super::{DrmNode, Instance, Version};
+    use smithay::backend::drm::NodeType;
+    let path = std::env::var_os("STRATA_VULKAN_TEST_RENDER_NODE")
+        .ok_or("set STRATA_VULKAN_TEST_RENDER_NODE to a matching render node")?;
+    let node = DrmNode::from_path(std::path::Path::new(&path))?;
+    if node.ty() != NodeType::Render {
+        return Err("explicit fixture requires a render node".into());
+    }
+    let instance = Instance::new(Version::VERSION_1_3, None)?;
+    let gpu = PhysicalDevice::enumerate(&instance)?
+        .find(|gpu| gpu.render_node().ok().flatten() == Some(node))
+        .ok_or("no matching render device")?;
+    let open = move || -> Result<File, Error> {
+        let f = File::options().read(true).write(true).open(&path)?;
+        if DrmNode::from_file(&f)? != node {
+            return Err("unexpected render device".into());
+        }
+        Ok(f)
+    };
+    Ok((gpu, open))
+}
+
+#[cfg(test)]
+pub(crate) fn verify_timeline_client() -> Result<(), Error> {
+    use super::Probe;
+    use smithay::backend::drm::DrmDeviceFd;
+    let (gpu, open) = fixture_device()?;
+    let gbm = GbmDevice::new(open()?)?;
+    let mut input = sample_buffer(&gbm, Fourcc::Argb8888)?;
+    let seed = 93;
+    paint_sample(&mut input, Fourcc::Argb8888, seed)?;
+    let layout = input.export()?;
+    drop(input);
+    let server = DrmDeviceFd::new(OwnedFd::from(open()?).into());
+    let client = DrmDeviceFd::new(OwnedFd::from(open()?).into());
+    crate::client_sync::tests::with_timeline_buffer(server, client, layout, |held| {
+        std::thread::spawn(move || {
+            super::with_device(&gpu, None, Probe::DmaBuf, |device, family| {
+                super::offscreen::verify_explicit(&gpu, device, family, held, seed)
+            })
+            .map_err(|error| error.to_string())
+        })
+        .join()
+        .expect("explicit buffer worker")
+        .map_err(Error::from)
+    })
 }

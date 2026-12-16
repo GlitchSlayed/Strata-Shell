@@ -202,6 +202,7 @@ pub(super) fn verify(
                 seed,
             })
         },
+        |_| Ok(()),
     )
 }
 
@@ -223,10 +224,57 @@ pub(super) fn verify_imported(
     mut produce: impl FnMut(usize, Option<OwnedFd>) -> Result<(u8, Option<OwnedFd>), Error>,
 ) -> Result<(), Error> {
     let source = Source::from_dmabuf(gpu, device, family, buffer, EXTENT)?;
-    verify_frames(gpu, device, family, source, 4, |frame, _, release| {
-        let (seed, acquire) = produce(frame, release)?;
-        Ok(Prepared::Imported { seed, acquire })
-    })
+    verify_frames(
+        gpu,
+        device,
+        family,
+        source,
+        4,
+        |frame, _, release| {
+            let (seed, acquire) = produce(frame, release)?;
+            Ok(Prepared::Imported { seed, acquire })
+        },
+        |_| Ok(()),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn verify_explicit(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    attachment: smithay::backend::renderer::utils::Buffer,
+    seed: u8,
+) -> Result<(), Error> {
+    let buffer = smithay::wayland::dmabuf::get_dmabuf(&attachment)
+        .map_err(|_| "missing explicit PRIME attachment")?
+        .clone();
+    let source = Source::from_dmabuf(gpu, device, family, buffer, EXTENT)?;
+    let mut acquire = attachment.export_acquire_sync_file()?;
+    if acquire.is_none() {
+        return Err("missing acquire point on explicit attachment".into());
+    }
+    // Until handoff succeeds, retain the protocol buffer outside verify_frames.
+    // Its slots retire first even if submission succeeds but fence export fails.
+    let mut held = Some(attachment);
+    verify_frames(
+        gpu,
+        device,
+        family,
+        source,
+        1,
+        |_, _, _| {
+            Ok(Prepared::Imported {
+                seed,
+                acquire: acquire.take(),
+            })
+        },
+        |release| {
+            let fence = release.map(OwnedFd::try_clone).transpose()?;
+            super::explicit::release(held.take().expect("one explicit submission"), fence);
+            Ok(())
+        },
+    )
 }
 
 fn verify_frames(
@@ -236,6 +284,7 @@ fn verify_frames(
     source: Source,
     count: usize,
     mut prepare_pixels: impl FnMut(usize, &mut [u8], Option<OwnedFd>) -> Result<Prepared, Error>,
+    mut submitted: impl FnMut(Option<&OwnedFd>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let allocator = super::allocator(gpu, device)?;
     let image_info = vk::ImageCreateInfo::default()
@@ -327,6 +376,7 @@ fn verify_frames(
             }
             Prepared::Imported { seed, acquire } => {
                 release = slot.submit_external(gpu, device, family, acquire)?;
+                submitted(release.as_ref())?;
                 (None, seed)
             }
         };
