@@ -113,11 +113,46 @@ pub(crate) struct SampledScene {
     pub layers: Vec<SampledLayer>,
 }
 
+/// Application-declared coverage is snapshot state, not texture state. Only
+/// trust complete coverage, in the destination's logical coordinates. The
+/// subtraction budget bounds work on highly fragmented client regions.
+fn fully_covered(size: Size<i32, Logical>, regions: &[Rectangle<i32, Logical>]) -> bool {
+    let target = Rectangle::from_size(size);
+    if target.is_empty() || regions.is_empty() {
+        return false;
+    }
+    if regions.iter().any(|region| region.contains_rect(target)) {
+        return true;
+    }
+    regions.len() <= 16 && target.subtract_rects(regions.iter().copied()).is_empty()
+}
+
+#[test]
+fn opaque_root_requires_a_complete_bounded_union() {
+    let size = (1024, 512).into();
+    let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+    let left = rect(0, 0, 512, 512);
+    let right = rect(512, 0, 512, 512);
+    assert!(fully_covered(size, &[left, right]));
+    assert!(fully_covered(size, &[rect(-5, -1, 1030, 513)]));
+    assert!(!fully_covered(size, &[]));
+    assert!(!fully_covered(size, &[left, left]));
+    assert!(!fully_covered(size, &[left, rect(513, 0, 511, 512)]));
+    assert!(!fully_covered(
+        size,
+        &[left, rect(512, 0, 512, 511), rect(512, 511, 511, 1)]
+    ));
+    let strips: Vec<_> = (0..32).map(|i| rect(i * 32, 0, 32, 512)).collect();
+    assert!(!fully_covered(size, &strips));
+}
+
 /// Full device- and plane-specific checks remain on the rendering worker.
-fn sampleable_layout(layout: &Dmabuf, primary: bool) -> bool {
+fn sampleable_layout(layout: &Dmabuf) -> bool {
     layout.flags().is_empty()
-        && (matches!(layout.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
-            || (!primary && layout.format().code == Fourcc::Argb8888))
+        && matches!(
+            layout.format().code,
+            Fourcc::Xrgb8888 | Fourcc::Xbgr8888 | Fourcc::Argb8888
+        )
         && layout.format().modifier != Modifier::Invalid
         && (1..=4).contains(&layout.num_planes())
         && layout.offsets().next() == Some(0)
@@ -222,19 +257,30 @@ impl SampledScene {
             let opaque = if let Some(layout) = prime {
                 // PRIME uses the same validated viewport source and
                 // destination mapping as SHM. Check the full import extent.
-                if !sampleable_layout(layout, primary) || layout.size() != view.dimensions {
+                if !sampleable_layout(layout) || layout.size() != view.dimensions {
                     return None;
                 }
                 layout.format().code != Fourcc::Argb8888
             } else {
                 with_buffer_contents(view.buffer, |_, _, info| {
                     let xrgb = info.format == Format::Xrgb8888;
-                    ((xrgb || (!primary && info.format == Format::Argb8888))
+                    ((xrgb || info.format == Format::Argb8888)
                         && (info.width, info.height) == view.dimensions.into())
                     .then_some(xrgb)
                 })
                 .ok()??
             };
+            // Replace the entire backdrop only if opacity is proved. A filtered
+            // crop may sample outside the promised region. Full raster sampling
+            // is safe at any scale because our samplers clamp to the edge.
+            let opaque = opaque
+                || (primary
+                    && (source == Rectangle::from_size(view.dimensions.to_f64())
+                        || aligned_source(source, view.transform, bounds).is_some())
+                    && fully_covered(rect.size, view.opaque_regions));
+            if primary && !opaque {
+                return None;
+            }
             // Only an unattenuated opaque layer proves coverage. Unknown or
             // translucent regions, even a one-pixel gap, preserve the layer
             // below. Always retain the opaque root as the replacement pass.

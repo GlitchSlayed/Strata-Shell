@@ -28,6 +28,17 @@ class FullscreenPresenter(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_route(mode, source, frames, before)
 
+    def test_opaque_argb_needs_a_proven_region_to_use_the_client_path(self):
+        direct = "vulkan-fullscreen-shm"
+        self.assertEqual(check_route("sampled", "argb-opaque", [direct], 0), 1)
+        self.assertEqual(check_route("sampled", "argb", ["desktop"], 0), 1)
+        unexpected = [("argb", direct), ("argb-opaque", "desktop")]
+        for source, route in unexpected:
+            with self.assertRaises(ValueError):
+                check_route("sampled", source, [route], 0)
+        for stage in range(52, 59):
+            self.assertEqual(expected_frame(stage).tobytes(), pattern(stage % 7).tobytes())
+
     def test_shm_tree_must_not_silently_take_the_single_layer_route(self):
         route = ["vulkan-fullscreen-shm-tree"]
         self.assertEqual(check_route("sampled", "tree", route, 0), 1)

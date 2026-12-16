@@ -200,16 +200,29 @@ pub(super) fn run(
         return Err("Partial PRIME requires a 1280×800 or larger raster and wl_surface v4".into());
     }
     let xbgr = std::env::var("STRATA_TEST_XBGR").as_deref() == Ok("1");
-    let format = if xbgr {
+    let argb = std::env::var("STRATA_TEST_ARGB").as_deref() == Ok("1");
+    if argb && (xbgr || test_view) {
+        return Err("Use ARGB without XBGR or a potentially filtered crop".into());
+    }
+    let format = if argb {
+        let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 1..=5, ())?;
+        let region = comp.create_region(&q, ());
+        region.add(0, 0, logical.0 as i32, logical.1 as i32);
+        s.surface.set_opaque_region(Some(&region));
+        region.destroy();
+        DrmFourcc::Argb8888
+    } else if xbgr {
         DrmFourcc::Xbgr8888
     } else {
         DrmFourcc::Xrgb8888
     };
     let vary_modifiers = std::env::var("STRATA_TEST_MODIFIERS").as_deref() == Ok("1");
     let mut layouts = vec![Modifier::Linear];
-    if vary_modifiers || xbgr {
+    if vary_modifiers || xbgr || argb {
         s.queue.roundtrip(&mut s.state)?;
-        let advertised = if xbgr {
+        let advertised = if argb {
+            &s.state.argb_modifiers
+        } else if xbgr {
             &s.state.xbgr_modifiers
         } else {
             &s.state.xrgb_modifiers
@@ -252,7 +265,13 @@ pub(super) fn run(
     } else {
         String::new()
     };
-    let tag = if xbgr { " XBGR" } else { "" };
+    let tag = if argb {
+        " ARGB"
+    } else if xbgr {
+        " XBGR"
+    } else {
+        ""
+    };
     println!(
         "geometry {} {} {w} {h} {units}{tag}{child_tag}",
         logical.0, logical.1

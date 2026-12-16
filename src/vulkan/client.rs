@@ -323,7 +323,7 @@ impl ClientCache {
         // Copy all changed layers before submitting. A bad pool,
         // stale attachment or unsupported format rejects the entire
         // client draw without sampling any previous layer contents.
-        for (i, (layer, texture)) in scene.staged().zip(&mut upload.textures).enumerate() {
+        for (layer, texture) in scene.staged().zip(&mut upload.textures) {
             if !texture.source.select_filter(gpu, layer.filtered())? {
                 eprintln!("Vulkan SHM format lacks linear filtering, using GLES");
                 return Err(InvalidShm.into());
@@ -341,9 +341,9 @@ impl ClientCache {
             let packed =
                 smithay::wayland::shm::with_buffer_contents(&layer.buffer, |pool, len, info| {
                     use smithay::reexports::wayland_server::protocol::wl_shm::Format;
-                    if !(info.format == Format::Xrgb8888
-                        || ((scene.layers[0].prime.is_some() || i != 0)
-                            && info.format == Format::Argb8888))
+                    // The snapshot already checked full root coverage and
+                    // the alpha multiplier against the committed region.
+                    if !matches!(info.format, Format::Xrgb8888 | Format::Argb8888)
                         || (info.width, info.height) != layer.raster.into()
                     {
                         return None;

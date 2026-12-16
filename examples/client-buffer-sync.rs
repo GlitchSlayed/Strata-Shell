@@ -56,6 +56,7 @@ struct Client {
     enter_serial: Option<u32>,
     xrgb_modifiers: Vec<u64>,
     xbgr_modifiers: Vec<u64>,
+    argb_modifiers: Vec<u64>,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -120,6 +121,7 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
 }
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
@@ -142,6 +144,8 @@ impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
                 &mut state.xrgb_modifiers
             } else if format == DrmFourcc::Xbgr8888 as u32 {
                 &mut state.xbgr_modifiers
+            } else if format == DrmFourcc::Argb8888 as u32 {
+                &mut state.argb_modifiers
             } else {
                 return;
             };

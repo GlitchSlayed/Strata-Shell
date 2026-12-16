@@ -274,6 +274,8 @@ def run(args, disconnect):
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
             if os.environ.get("STRATA_TEST_XBGR") == "1":
                 expected += " XBGR"
+            if os.environ.get("STRATA_TEST_ARGB") == "1":
+                expected += " ARGB"
             if prime_children:
                 expected += f" children={child_mode}"
             actual = p.stdout.readline().strip()

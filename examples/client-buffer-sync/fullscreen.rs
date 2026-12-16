@@ -32,7 +32,12 @@ pub(super) fn run(
     ];
     let manager: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
     let viewport = manager.get_viewport(&s.surface, &q, ());
-    for stage in 1u8..=20 {
+    use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+    let alpha_manager: WpAlphaModifierV1 = s.globals.bind(&q, 1..=1, ())?;
+    let multiplier = alpha_manager.get_surface(&s.surface, &q, ());
+    alpha_manager.destroy();
+    let region = comp.create_region(&q, ());
+    for stage in (1u8..=20).chain(52..=58) {
         match stage {
             4 => {
                 blue_role.set_position(-13, 17);
@@ -96,7 +101,30 @@ pub(super) fn run(
         let mut pixels = tempfile::tempfile()?;
         let mut data = vec![0xA5; offset + pitch * height as usize];
         scanout::paint(&mut data[offset..], pitch, (width, height), stage % 7);
-        let (format, source) = if stage == 9 {
+        // Identical alpha semantics for all seven new attachments. The
+        // committed opaque region and multiplier determine eligibility, not
+        // an inspection of client pixels. Leave stages 56/57's region alone.
+        if stage == 53 {
+            let half = (w / 2) as i32;
+            region.add(0, 0, half, h as i32);
+            region.add(half, 0, w as i32 - half, h as i32);
+            s.surface.set_opaque_region(Some(&region));
+        } else if stage == 54 {
+            region.subtract(41, 39, 1, 1);
+            s.surface.set_opaque_region(Some(&region));
+        } else if stage == 55 {
+            region.add(41, 39, 1, 1);
+            s.surface.set_opaque_region(Some(&region));
+        } else if stage == 56 {
+            multiplier.set_multiplier(u32::MAX - 1);
+        } else if stage == 57 {
+            multiplier.set_multiplier(u32::MAX);
+        } else if stage == 58 {
+            s.surface.set_opaque_region(None);
+        }
+        let (format, source) = if matches!(stage, 53 | 55 | 57) {
+            (wl_shm::Format::Argb8888, "argb-opaque")
+        } else if stage == 9 || stage >= 52 {
             (wl_shm::Format::Argb8888, "argb")
         } else {
             // Padding is not alpha, even when the X byte is zero.
@@ -129,9 +157,10 @@ pub(super) fn run(
         );
         pool.destroy();
         s.surface.damage(0, 0, w as i32, h as i32);
+        let frame = s.state.frames + 1;
         s.attach(&next);
         s.until("SHM replacement and second release", |s| {
-            Ok(s.frames == 2 + usize::from(stage) && card.point(reader)? == 2)
+            Ok(s.frames == frame && card.point(reader)? == 2)
         })?;
         println!("fullscreen {source} {w} {h}");
         std::io::stdout().flush()?;
@@ -143,7 +172,8 @@ pub(super) fn run(
         }
         next.destroy();
     }
-
+    region.destroy();
+    multiplier.destroy();
     Ok(())
 }
 

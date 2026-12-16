@@ -123,6 +123,8 @@ def popup_frame(stage):
 
 
 def expected_frame(stage):
+    if stage >= 52:
+        return pattern(stage % 7)
     if stage >= 43:
         return popup_frame(stage)
     if stage >= 35:
@@ -183,6 +185,7 @@ def check_route(mode, source, routes, before):
             "prime": "vulkan-fullscreen-client",
             "shm": "vulkan-fullscreen-shm",
             "resized": "vulkan-fullscreen-shm",
+            "argb-opaque": "vulkan-fullscreen-shm",
             "tree": "vulkan-fullscreen-shm-tree",
         }.get(source)
     if len(routes) <= before:
@@ -203,6 +206,7 @@ def main(args):
             sources += ("tree",) * 8 + ("shm",) + ("tree",) * 4 + ("shm",)
             sources += ("tree",) * 7 + ("shm",)
             sources += ("tree",) * 6 + ("shm", "tree", "shm")
+            sources += ("argb", "argb-opaque") * 3 + ("argb",)
             partial = 0
             calls = volume = 0
             for stage, source in enumerate(sources):
@@ -248,7 +252,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, popups, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, ARGB coverage, stacked SHM, popups, transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
 
 
 if __name__ == "__main__":

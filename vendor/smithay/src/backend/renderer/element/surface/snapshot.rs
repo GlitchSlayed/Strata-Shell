@@ -153,6 +153,9 @@ pub struct SurfaceBufferView<'a> {
     pub transform: Transform,
     /// Multiplier applied to the premultiplied color and alpha channels.
     pub opacity: f32,
+    /// Applied surface-local opaque regions in destination coordinates.
+    /// A separate alpha multiplier may still attenuate the whole surface.
+    pub opaque_regions: &'a [Rectangle<i32, Logical>],
     /// Damage of the committed raster, independent of later attachments.
     pub damage: &'a DamageSnapshot<i32, BufferCoords>,
 }
@@ -248,6 +251,7 @@ impl SurfaceTreeSnapshot {
                 source: content.source(),
                 transform: content.buffer_transform,
                 opacity: content.alpha_multiplier,
+                opaque_regions: &content.opaque_regions,
                 damage: &content.damage,
             }
         })
