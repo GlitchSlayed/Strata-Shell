@@ -130,7 +130,8 @@ CAPTURE
             sampled) args+=(--vulkan-sampled-present);;
         esac
         log="$tmp/$mode.log"
-        WAYLAND_DISPLAY="$outer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+        WAYLAND_DISPLAY="$outer" STRATA_PROFILE_FRAMES="$tmp/$mode.csv" \
+            VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
             VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
             "$bin" --shared-session-bus --fullscreen "${args[@]}" >"$log" 2>&1 &
         child=$!
@@ -143,6 +144,11 @@ CAPTURE
             fi
             if [[ $mode == sampled ]] && ! grep -q 'Vulkan sampled fullscreen XRGB client without GLES composition' "$log"; then
                 echo 'Fullscreen pixels matched but Vulkan client sampling was not exercised.' >&2
+                exit 1
+            fi
+            if [[ $mode == sampled ]] && ! python3 -B tools/profiling/verify_fullscreen_churn.py \
+                "$client" "$node" "$tmp/capture.sh" "$tmp/$mode.csv" "$child"; then
+                tail -n 30 "$log" >&2
                 exit 1
             fi
         fi

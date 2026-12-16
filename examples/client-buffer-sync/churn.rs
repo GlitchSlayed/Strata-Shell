@@ -1,0 +1,133 @@
+//! Replace a private fullscreen client's GPU buffers at two raster sizes.
+use super::*;
+use smithay::backend::{
+    allocator::{
+        Buffer as _, Modifier,
+        dmabuf::AsDmabuf,
+        gbm::{GbmBuffer, GbmDevice},
+    },
+    drm::{DrmNode, NodeType},
+};
+use wayland_protocols::wp::viewporter::client::wp_viewporter;
+
+pub(super) fn run(
+    s: &mut Session,
+    path: &std::ffi::OsStr,
+    manager: &manager::WpLinuxDrmSyncobjManagerV1,
+) -> Result<()> {
+    let (w, h) = s.state.size;
+    if !(2..=8192).contains(&w) || !(2..=8192).contains(&h) {
+        return Err("Expected bounded fullscreen dimensions".into());
+    }
+    let node = DrmNode::from_path(std::path::Path::new(path))?;
+    if node.ty() != NodeType::Render {
+        return Err("Expected a DRM render node".into());
+    }
+    let card = Card(OpenOptions::new().read(true).write(true).open(path)?);
+    if DrmNode::from_file(&card.0)? != node {
+        return Err("Render device changed".into());
+    }
+    let gbm = GbmDevice::new(card.0.try_clone()?)?;
+    let q = s.queue.handle();
+    let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
+    let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
+    let view = vp.get_viewport(&s.surface, &q, ());
+    view.set_destination(w as i32, h as i32);
+    let timeline = || -> Result<_> {
+        let handle = card.create_syncobj(false)?;
+        let fd = card.syncobj_to_fd(handle, false)?;
+        Ok((handle, manager.import_timeline(fd.as_fd(), &q, ())))
+    };
+    let (producer, acquire) = timeline()?;
+    let (reader, release) = timeline()?;
+    let binding = manager.get_surface(&s.surface, &q, ());
+    let mut last: Option<wl_buffer::WlBuffer> = None;
+    for point in 1..=36u32 {
+        // Same logical window, alternating groups of GPU frames and viewport
+        // scaling. Every frame owns a fresh allocation and release point.
+        let (width, height) = if point % 3 == 0 {
+            (w / 2, h / 2)
+        } else {
+            (w, h)
+        };
+        let bo = gbm.create_buffer_object_with_modifiers::<()>(
+            width,
+            height,
+            DrmFourcc::Xrgb8888,
+            [Modifier::Linear].into_iter(),
+        )?;
+        let mut input = GbmBuffer::from_bo(bo, false);
+        let pixel = [point as u8, 127, 241 - point as u8, 255];
+        let row = pixel.repeat(width as usize);
+        input.map_mut(0, 0, width, height, |map| {
+            let pitch = map.stride() as usize;
+            for dst in map
+                .buffer_mut()
+                .chunks_exact_mut(pitch)
+                .take(height as usize)
+            {
+                dst[..row.len()].copy_from_slice(&row);
+            }
+        })?;
+        let layout = input.export()?;
+        if layout.num_planes() != 1
+            || layout.format().modifier != Modifier::Linear
+            || layout.offsets().next() != Some(0)
+        {
+            return Err("Expected a single linear plane at offset zero".into());
+        }
+        let params = dma.create_params(&q, ());
+        params.add(
+            layout.handles().next().ok_or("Missing PRIME descriptor")?,
+            0,
+            0,
+            layout.strides().next().ok_or("Missing pitch")?,
+            0,
+            0,
+        );
+        let wire = params.create_immed(
+            width as i32,
+            height as i32,
+            DrmFourcc::Xrgb8888 as u32,
+            params::Flags::empty(),
+            &q,
+            (),
+        );
+        params.destroy();
+        binding.set_acquire_point(&acquire, 0, point);
+        binding.set_release_point(&release, 0, point);
+        s.surface.damage(0, 0, w as i32, h as i32);
+        s.attach(&wire);
+        s.queue.roundtrip(&mut s.state)?;
+        if s.state.frames != point as usize - 1 || card.point(reader)? >= u64::from(point) {
+            return Err("Unsignaled attachment advanced".into());
+        }
+        card.syncobj_timeline_signal(&[producer], &[u64::from(point)])?;
+        s.until("frame and prior attachment release", |state| {
+            Ok(state.frames == point as usize && card.point(reader)? == u64::from(point - 1))
+        })?;
+        if let Some(old) = last.replace(wire) {
+            old.destroy();
+        }
+        println!("frame {point} {width} {height}");
+        std::io::stdout().flush()?;
+        if std::io::stdin().read_line(&mut String::new())? == 0 {
+            // A closed controller pipe intentionally tests disconnect while
+            // this attachment is still mapped. No further protocol requests.
+            return Ok(());
+        }
+    }
+    s.surface.attach(None, 0, 0);
+    s.surface.commit();
+    s.until("final release", |_| Ok(card.point(reader)? == 36))?;
+    last.unwrap().destroy();
+    binding.destroy();
+    view.destroy();
+    acquire.destroy();
+    release.destroy();
+    s.queue.roundtrip(&mut s.state)?;
+    card.destroy_syncobj(producer)?;
+    card.destroy_syncobj(reader)?;
+    println!("36 releases verified");
+    Ok(())
+}

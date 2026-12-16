@@ -32,6 +32,8 @@ use wayland_protocols::{
     xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+#[path = "client-buffer-sync/churn.rs"]
+mod churn;
 #[path = "client-buffer-sync/overlay.rs"]
 mod overlay;
 #[path = "client-buffer-sync/scanout.rs"]
@@ -375,7 +377,7 @@ fn main() -> Result<()> {
         Some(
             "--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree",
         ) => None,
-        Some("--render-node" | "--fullscreen-render-node") => {
+        Some("--render-node" | "--fullscreen-render-node" | "--fullscreen-churn") => {
             Some(args.next().ok_or("Expected a DRM render node")?)
         }
         Some("--card" | "--scanout-card" | "--scanout-cadence" | "--overlay-card") => {
@@ -383,7 +385,7 @@ fn main() -> Result<()> {
         }
         _ => {
             return Err(
-                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
+                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --fullscreen-churn RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
                     .into(),
             );
         }
@@ -414,7 +416,11 @@ fn main() -> Result<()> {
     if matches!(
         mode,
         Some(
-            "--scanout-card" | "--scanout-cadence" | "--overlay-card" | "--fullscreen-render-node"
+            "--scanout-card"
+                | "--scanout-cadence"
+                | "--overlay-card"
+                | "--fullscreen-render-node"
+                | "--fullscreen-churn"
         )
     ) {
         top.set_fullscreen(None);
@@ -432,6 +438,13 @@ fn main() -> Result<()> {
         .bind::<manager::WpLinuxDrmSyncobjManagerV1, _, _>(&q, 1..=1, ())
         .ok();
     println!("linux-drm-syncobj-v1 advertised: {}", timelines.is_some());
+    if mode == Some("--fullscreen-churn") {
+        return churn::run(
+            &mut session,
+            card.as_deref().unwrap(),
+            &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
+        );
+    }
     if mode == Some("--stack-tree") {
         tree::stacking(&mut session)?;
     } else if mode == Some("--position-tree") {

@@ -181,7 +181,7 @@ To compare live client pixels, install Python 3 with Pillow and Weston's `weston
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-pixels
 ```
 
-Add `--render-node /dev/dri/renderD128` after `--client-pixels` to test a fullscreen Wayland client with explicit synchronization before the client-tree checks. The fixture compares every RGB pixel against a known spatial gradient and then verifies a different SHM image on the same surface. It also checks that the sampled presenter actually used the direct client route.
+Add `--render-node /dev/dri/renderD128` after `--client-pixels` to test a fullscreen Wayland client with explicit synchronization before the client-tree checks. The fixture compares every RGB pixel against a known spatial gradient and then verifies a different SHM image on the same surface. It also checks that the sampled presenter actually used the direct client route. A second client alternates full and half-size PRIME allocations at the same logical size. The test verifies host pixels, the selected route and release points, disconnects one client while mapped, and reports the test compositor’s descriptor range after warm-up.
 
 The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.
 
