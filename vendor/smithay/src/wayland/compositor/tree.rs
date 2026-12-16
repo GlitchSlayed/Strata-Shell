@@ -268,7 +268,6 @@ impl PrivateSurfaceData {
     fn commit_sync_surface_tree(
         surface: &WlSurface,
         parent_transaction: &mut Transaction,
-        dh: &DisplayHandle,
     ) {
         let mut my_data = Self::lock_user_data(surface);
 
@@ -278,11 +277,14 @@ impl PrivateSurfaceData {
             ..
         } = &mut *my_data;
         for child in Self::child_surfaces(children, surface) {
-            Self::commit_sync_surface_tree(child, pending_transaction, dh);
+            Self::commit_sync_surface_tree(child, pending_transaction);
         }
 
         let current_txid = my_data.current_txid;
-        my_data.public_data.cached_state.commit(Some(current_txid), dh);
+        // Latch only the child's already committed state. A parent commit
+        // is not a wl_surface.commit on the child and must not consume its
+        // pending attachment, damage, callbacks or double-buffered properties.
+        // Retain the child in the transaction for ordering across blockers.
         my_data.pending_transaction.insert_state(surface, current_txid);
 
         let child_tx = std::mem::take(&mut my_data.pending_transaction);
@@ -324,7 +326,7 @@ impl PrivateSurfaceData {
             // if we are not sync, but the child is we also have to commit the complete child surface tree
             if !is_sync && is_child_sync {
                 std::mem::drop(child_data);
-                Self::commit_sync_surface_tree(child, pending_transaction, dh);
+                Self::commit_sync_surface_tree(child, pending_transaction);
             } else if is_sync || is_child_sync {
                 let child_tx = std::mem::take(&mut child_data.pending_transaction);
                 pending_transaction.merge(child_tx);

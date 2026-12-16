@@ -21,6 +21,15 @@ class FullscreenChurn(unittest.TestCase):
         self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
         self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
 
+    def test_opacity_changes_only_the_requested_layer(self):
+        clear = mixed_pixels(1, 120, opacity="clear")
+        half = mixed_pixels(1, 120, opacity="half")
+        self.assertEqual(clear.getpixel((13, 41)), (68, 13, 41))
+        self.assertEqual(half.getpixel((13, 41)), (16, 64, 128))
+        self.assertEqual(half.getpixel((30, 60)), (76, 48, 96))
+        self.assertEqual(clear.getpixel((30, 60)), (162, 15, 30))
+        self.assertEqual(mixed_pixels(1, 120, opacity="reset"), mixed_pixels(1, 120))
+
     def test_shared_storage_is_visible_at_both_child_positions(self):
         image = mixed_pixels(2, 120, alias=True)
         self.assertEqual(image.getpixel((0, 40)), (16, 64, 128))

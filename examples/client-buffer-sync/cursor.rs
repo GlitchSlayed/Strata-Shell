@@ -48,11 +48,36 @@ pub(super) fn run(s: &mut Session, comp: &wl_compositor::WlCompositor) -> Result
     s.queue.roundtrip(&mut s.state)?;
     let image = comp.create_surface(&q, ());
     pointer.set_cursor(serial, Some(&image), 3, 5);
+    let opacity = if std::env::var("STRATA_TEST_CURSOR_OPACITY").as_deref() == Ok("1") {
+        use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+        let manager: WpAlphaModifierV1 = s.globals.bind(&q, 1..=1, ())?;
+        let modifier = manager.get_surface(&image, &q, ());
+        manager.destroy();
+        Some(modifier)
+    } else {
+        None
+    };
+    let mut current: Option<wl_buffer::WlBuffer> = None;
     for i in 1..=16 {
-        let color = if i % 2 == 0 { 0x40e080 } else { 0xf06020 };
-        let tile = tree::solid(s, 32, 24, color)?;
         image.frame(&q, ());
-        tree::show(&image, &tile, 32, 24);
+        if let Some(modifier) = &opacity
+            && i >= 14
+        {
+            // Keep the thirteenth attachment mapped. Only the multiplier changes.
+            match i {
+                14 => modifier.set_multiplier(0x8000_0000),
+                15 => modifier.set_multiplier(0),
+                _ => modifier.destroy(),
+            }
+            image.commit();
+        } else {
+            let color = if i % 2 == 0 { 0x40e080 } else { 0xf06020 };
+            let tile = tree::solid(s, 32, 24, color)?;
+            tree::show(&image, &tile, 32, 24);
+            if let Some(old) = current.replace(tile) {
+                old.destroy();
+            }
+        }
         s.until("cursor callback", |state| Ok(state.frames == i))?;
         if s.state.enter_serial != Some(serial) {
             return Err("cursor lost pointer focus".into());
@@ -64,7 +89,9 @@ pub(super) fn run(s: &mut Session, comp: &wl_compositor::WlCompositor) -> Result
                 return Err("cursor fixture input closed".into());
             }
         }
-        tile.destroy();
+    }
+    if let Some(last) = current {
+        last.destroy();
     }
     image.destroy();
     s.queue.roundtrip(&mut s.state)?;

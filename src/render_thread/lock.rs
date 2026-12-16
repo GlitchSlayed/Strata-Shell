@@ -303,6 +303,48 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses private Wayland and offscreen GLES"]
+    fn opacity_only_changes_repair_lock_content_over_black() {
+        use super::*;
+        use smithay::backend::{
+            allocator::Fourcc,
+            renderer::{Bind, ExportMem, Offscreen, gles::GlesTexture},
+        };
+        let mut gpu = crate::presentation::test_gpu(true);
+        let size = (16, 12).into();
+        let output = Region::from_size(size);
+        let mut texture: GlesTexture = gpu.create_buffer(Fourcc::Abgr8888, (16, 12).into()).unwrap();
+        let mut history = LockFrames::default();
+        crate::client_sync::tests::with_opacity_surface(|tree, opacity, changed| {
+            let elements = tree.render_elements(
+                &mut gpu, (0, 0).into(), 1.0.into(), 1., Kind::Unspecified,
+            );
+            assert_eq!(elements.len(), 1);
+            let repair = history.changed(&elements, 1.0.into(), output);
+            if changed {
+                assert_eq!(repair.as_slice(), &[output]);
+                let mut target = gpu.bind(&mut texture).unwrap();
+                let mut frame = gpu.render(&mut target, size, Transform::Flipped180).unwrap();
+                // A stale, bright green output must never bleed through.
+                frame.clear([0., 1., 0., 1.].into(), &[output]).unwrap();
+                draw_repaired_tree(&mut frame, output, 1.0.into(), &repair, &elements, true).unwrap();
+                drop(frame.finish().unwrap());
+            } else {
+                assert!(repair.as_slice().is_empty());
+            }
+            let bounds = smithay::utils::Rectangle::from_size(texture.size());
+            let map = gpu.copy_texture(&texture, bounds, Fourcc::Abgr8888).unwrap();
+            let pixels = gpu.map_texture(&map).unwrap();
+            let [r, g, b] = [224., 64., 32.].map(|c| (c * opacity) as u8);
+            assert_eq!(pixels.len(), 16 * 12 * 4);
+            for pixel in pixels.chunks_exact(4) {
+                assert_eq!(pixel, [r, g, b, 255], "lock opacity {opacity}");
+            }
+            history.previous = Some(elements);
+        });
+    }
+
+    #[test]
     fn only_a_missing_route_is_recoverable_when_blanking() {
         assert!(unavailable_output(&Error::from_raw_os_error(libc::ENODEV)));
         assert!(unavailable_output(&Error::from_raw_os_error(libc::EINVAL)));

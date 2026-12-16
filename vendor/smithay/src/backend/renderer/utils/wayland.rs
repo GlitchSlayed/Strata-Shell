@@ -269,8 +269,18 @@ impl RendererSurfaceState {
         // These double-buffered surface properties also apply to the current attachment.
         self.buffer_scale = attrs.buffer_scale;
         self.buffer_transform = attrs.buffer_transform.into();
+        let previous_alpha = self.alpha_multiplier;
         self.alpha_multiplier = states.cached_state.get_if_present::<AlphaModifierSurfaceCachedState>()
-            .and_then(|mut cache| cache.current().multiplier_f32())
+            .and_then(|mut cache| cache.current().multiplier())
+            .map(|factor| {
+                // Only the exact protocol maximum is proof of opacity for
+                // scanout, occlusion and skipping a lock background clear.
+                if factor == u32::MAX {
+                    1.0
+                } else {
+                    (factor as f32 / u32::MAX as f32).min(1.0_f32.next_down())
+                }
+            })
             .unwrap_or(1.0);
 
         let surface_size = buffer_dimensions.to_logical(self.buffer_scale, self.buffer_transform);
@@ -337,7 +347,8 @@ impl RendererSurfaceState {
                 self.opaque_regions = opaque_regions;
             }
         }
-        surface_view_changed
+        // Changing the blend factor repaints the composition, not the texels.
+        surface_view_changed || previous_alpha != self.alpha_multiplier
     }
 
     /// Get the current commit position of this surface
@@ -381,6 +392,11 @@ impl RendererSurfaceState {
     /// Returns the transform of the current attached buffer
     pub fn buffer_transform(&self) -> Transform {
         self.buffer_transform
+    }
+
+    /// Returns the committed wp_alpha_modifier multiplier, or 1 for an unmodified surface.
+    pub fn alpha_multiplier(&self) -> f32 {
+        self.alpha_multiplier
     }
 
     /// Returns the logical size of the surface.
@@ -450,7 +466,7 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
 }
 
 /// Apply buffer state as in [`on_commit_buffer_handler`] and report whether a mapped
-/// surface changed its view (source, destination or position), appeared or disappeared.
+/// surface changed its view (source, destination or position), opacity or mapped state.
 #[profiling::function]
 pub fn update_buffer_tree<D: 'static>(surface: &WlSurface) -> bool {
     let mut view_changed = false;

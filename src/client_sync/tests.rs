@@ -3,6 +3,8 @@
 mod child_position;
 mod child_stack;
 mod cursor;
+mod opacity;
+pub(crate) use opacity::with_opacity_surface;
 mod snapshot_churn;
 mod snapshot_markers;
 mod surface_scale;
@@ -798,7 +800,7 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
         |state, _| {
             let root = state.compositor_state.surfaces().next().unwrap();
             let valid = Candidate::surface(root, (64, 64).into(), (64, 64).into(), 1.).is_some();
-            assert_eq!(valid, matches!(step, 0 | 3), "step {step}");
+            assert_eq!(valid, matches!(step, 0 | 3 | 6 | 7), "step {step}");
             assert!(Candidate::surface(root, (64, 64).into(), (63, 64).into(), 1.).is_none());
             if valid {
                 assert!(Candidate::surface(root, (64, 64).into(), (64, 64).into(), 1.5).is_none());
@@ -832,6 +834,18 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
             viewport.destroy();
             root.commit();
             session.check(0, 1);
+            use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+            let manager: WpAlphaModifierV1 = session.globals.bind(&q, 1..=1, ()).unwrap();
+            let modifier = manager.get_surface(&root, &q, ());
+            for factor in [0x8000_0000, u32::MAX - 1, u32::MAX] {
+                modifier.set_multiplier(factor);
+                root.commit();
+                session.check(0, 1);
+            }
+            modifier.destroy();
+            root.commit();
+            session.check(0, 1);
+            manager.destroy();
             attach(&rgba);
             session.check(0, 1);
             root.destroy();
@@ -839,7 +853,7 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
             rgba.destroy();
         },
     );
-    assert_eq!(step, 5);
+    assert_eq!(step, 9);
 }
 delegate_noop!(Peer: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 delegate_noop!(Peer: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);

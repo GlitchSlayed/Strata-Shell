@@ -99,6 +99,7 @@ impl Smallvil {
         let dh = display.handle();
         smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
         smithay::wayland::viewporter::ViewporterState::new::<Self>(&dh);
+        smithay::wayland::alpha_modifier::AlphaModifierState::new::<Self>(&dh);
 
         // Here we initialize implementations of some wayland protocols
         // Some of them require us to implement traits on the Smallvil state,

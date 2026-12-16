@@ -57,13 +57,16 @@ def expected_pixels(point, partial=False, view=None):
     return pattern(point % 7)
 
 
-def mixed_pixels(point, units, partial=False, view=None, alias=False):
+def mixed_pixels(point, units, partial=False, view=None, alias=False, opacity=None):
     expected = expected_pixels(point, partial, view)
     size = (64 * units // 120, 48 * units // 120)
     blue = Image.new("RGB", size, (16, 64, 128))
-    red = Image.new("RGBA", size, (16, 64, 128, 255) if alias else (255, 0, 0, 128))
+    # The premultiplied red plane starts at (128, 0, 0, 128). Halving it
+    # produces exact UNORM8 values (64, 0, 0, 64), avoiding ambiguous .5 ties.
+    red_alpha = 64 if opacity == "half" else 128
+    red = Image.new("RGBA", size, (16, 64, 128, 255) if alias else (255, 0, 0, red_alpha))
     pos = ((-8 if point % 2 == 0 else 12) * units // 120, 40 * units // 120)
-    if point % 4:
+    if point % 4 and opacity != "clear":
         expected.paste(blue, pos)
     expected.paste(red, (24 * units // 120, 52 * units // 120), red)
     if not point % 4:
@@ -92,7 +95,10 @@ def pixels(capture, point, expected):
         if not bounds:
             return
         if time.monotonic() >= deadline:
-            start = bounds[:2]
+            start = next((x, y)
+                         for y in range(bounds[1], bounds[3])
+                         for x in range(bounds[0], bounds[2])
+                         if actual.getpixel((x, y)) != expected.getpixel((x, y)))
             raise ValueError(f"Frame {point}: wrong RGB at {bounds}: "
                              f"got {actual.getpixel(start)}, expected {expected.getpixel(start)} at {start}")
         time.sleep(0.05)
@@ -136,6 +142,29 @@ def check_partial(row, mixed):
     return repaired < 1280 * 800
 
 
+def verify_opacity(p, args, before, direct, route, partial, view, alias):
+    for name in ("clear", "restore", "half", "reset"):
+        line = p.stdout.readline().strip()
+        if line != f"opacity {name}":
+            raise ValueError(f"Unexpected opacity response: {line!r}")
+        expected = mixed_pixels(1, args.units, partial, view, alias, name)
+        pixels(args.capture, name, expected)
+        submissions = read_submitted(args.trace)
+        if len(submissions) <= before:
+            raise ValueError(f"Opacity {name}: no new frame")
+        for row in submissions[before:]:
+            actual = row["view"] if row["view"].startswith("vulkan-fullscreen-") else None
+            if actual != (route if direct else None):
+                raise ValueError(f"Opacity {name}: unexpected route {actual}")
+            if int(row["client_shm_uploads"]) or int(row["client_shm_upload_bytes"]):
+                raise ValueError(f"Opacity {name}: unnecessary texture upload")
+        before = len(submissions)
+        p.stdin.write("\n")
+        p.stdin.flush()
+    print(f"Verified XRGB clear/restore and ARGB half/reset opacity without buffer damage ({args.presenter})")
+    return before
+
+
 def run(args, disconnect):
     partial = os.environ.get("STRATA_TEST_PRIME_DAMAGE") == "1"
     repairs = 0
@@ -147,6 +176,11 @@ def run(args, disconnect):
     if prime_children not in (0, 1, 2):
         raise ValueError("Expected zero, one or two PRIME children")
     mixed = prime_children > 0 or os.environ.get("STRATA_TEST_MIXED") == "1"
+    opacity = os.environ.get("STRATA_TEST_OPACITY") == "1"
+    if opacity and alias:
+        raise ValueError("Opacity requires a separate ARGB child")
+    if opacity and not mixed:
+        raise ValueError("Opacity requires STRATA_TEST_MIXED=1 or a PRIME child")
     route = "vulkan-fullscreen-mixed" if mixed else "vulkan-fullscreen-client"
     if prime_children == 2:
         route = "vulkan-fullscreen-prime-tree"
@@ -206,6 +240,8 @@ def run(args, disconnect):
                     break
                 p.stdin.write("\n")
                 p.stdin.flush()
+                if point == 1 and opacity:
+                    before = verify_opacity(p, args, before, direct, route, partial, view, alias)
             else:
                 if partial:
                     if not repairs:

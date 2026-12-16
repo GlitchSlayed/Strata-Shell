@@ -187,7 +187,7 @@ CAPTURE
                 exit 1
             fi
         fi
-        if [[ -n $node && ( $mode == sampled || ${STRATA_TEST_PRIME_VIEW:-0} == 1 ) ]] &&
+        if [[ -n $node && ( $mode == sampled || ${STRATA_TEST_PRIME_VIEW:-0} == 1 || ${STRATA_TEST_OPACITY:-0} == 1 ) ]] &&
             ! python3 -B tools/profiling/verify_fullscreen_churn.py \
             "$client" "$node" "$tmp/capture.sh" "$config/frames.csv" "$child" --units "$units" --presenter "$mode"; then
             tail -n 30 "$log" >&2

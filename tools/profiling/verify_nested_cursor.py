@@ -62,6 +62,8 @@ def run(binary, host_log, mode, units):
                     raise ValueError(f"out-of-order callback: {line}")
                 # The host's selected cursor uses premultiplied ARGB8888.
                 color = "fff06020" if step % 2 else "ff40e080"
+                if os.environ.get("STRATA_TEST_CURSOR_OPACITY") == "1" and step >= 14:
+                    color = ("80783010", "00000000", "fff06020")[step - 14]
                 check_surface(pipe, log, f"cursor {w} {h} {x} {y} {color} {w * h}")
                 client.stdin.write(b"\n")
                 step += 1

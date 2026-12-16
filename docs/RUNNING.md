@@ -203,11 +203,15 @@ Set `STRATA_TEST_XBGR=1` for an opaque XBGR8888 PRIME root with the padding byte
 
 Set `STRATA_TEST_PRIME_CHILDREN=1` for an explicitly synchronized translucent PRIME child plus an opaque SHM child, or `=2` for both children on separate PRIME allocations. The client holds each child’s initial acquire while the root is ready, then checks each child’s release after removal. Use `=alias` to present two separate child buffers backed by the same opaque PRIME allocation. That negative control requires GLES fallback on every frame, so run it separately from `STRATA_TEST_PRIME_DAMAGE=1`.
 
+Set `STRATA_TEST_OPACITY=1` with `STRATA_TEST_MIXED=1` or `STRATA_TEST_PRIME_CHILDREN=1` or `=2` to change each overlay’s opacity without new buffers, damage or frame requests. The fixture checks transparent XRGB, half-opacity ARGB, both resets and the absence of unnecessary SHM uploads. Use `--client-pixels` to compare all presenters or `--client-scales` for all five sampled scales. Use a separate run for `=alias`, which lacks an ARGB child.
+
 For nested cursor tests, use Weston 15 with its development headers, a C compiler, pkg-config, Python 3 and the same two debug binaries. The script loads a test module **only on a private headless host with a fake seat**. It checks the submitted cursor buffer, hotspot and callback at each step, not the user's desktop. No screenshot tool or DRM primary node is used.
 
 ```sh
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-cursors
 ```
+
+Set `STRATA_TEST_CURSOR_OPACITY=1` for three extra state changes on the thirteenth cursor attachment instead of replacing it: halve the multiplier, make the cursor transparent, then destroy the modifier. The same 16 callbacks and host buffer checks must pass.
 
 The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.
 

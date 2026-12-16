@@ -11,6 +11,10 @@ use smithay::backend::{
 use std::os::fd::AsRawFd;
 use wayland_client::Proxy as _;
 use wayland_protocols::wp::{
+    alpha_modifier::v1::client::{
+        wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
+        wp_alpha_modifier_v1::WpAlphaModifierV1,
+    },
     fractional_scale::v1::client::wp_fractional_scale_manager_v1 as fractional,
     viewporter::client::wp_viewporter,
 };
@@ -125,6 +129,39 @@ impl Overlay {
         self.surface.destroy();
         self.buffer.destroy();
     }
+}
+
+delegate_noop!(Client: ignore WpAlphaModifierV1);
+delegate_noop!(Client: ignore WpAlphaModifierSurfaceV1);
+
+/// No buffer changes, explicit damage, frame callbacks, position or stacking requests.
+/// The controller holds the client here until it has verified each host capture.
+fn opacity_steps(s: &mut Session, blue: &Overlay, red: &Overlay) -> Result<()> {
+    let q = s.queue.handle();
+    let manager: WpAlphaModifierV1 = s.globals.bind(&q, 1..=1, ())?;
+    let opaque = manager.get_surface(&blue.surface, &q, ());
+    let translucent = manager.get_surface(&red.surface, &q, ());
+    manager.destroy();
+    for (name, layer, modifier, factor) in [
+        ("clear", blue, &opaque, Some(0)),
+        ("restore", blue, &opaque, None),
+        ("half", red, &translucent, Some(0x8000_0000)),
+        ("reset", red, &translucent, None),
+    ] {
+        match factor {
+            Some(value) => modifier.set_multiplier(value),
+            None => modifier.destroy(),
+        }
+        layer.surface.commit();
+        s.surface.commit();
+        s.queue.roundtrip(&mut s.state)?;
+        println!("opacity {name}");
+        std::io::stdout().flush()?;
+        if std::io::stdin().read_line(&mut String::new())? == 0 {
+            return Err("Missing opacity acknowledgement".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn run(
@@ -258,6 +295,7 @@ pub(super) fn run(
     } else {
         None
     };
+    let opacity = std::env::var("STRATA_TEST_OPACITY").as_deref() == Ok("1");
     let mut last: Option<wl_buffer::WlBuffer> = None;
     for point in 1..=36u32 {
         // Same logical window, alternating groups of GPU frames and viewport
@@ -442,6 +480,10 @@ pub(super) fn run(
             // A closed controller pipe intentionally tests disconnect while
             // this attachment is still mapped. No further protocol requests.
             return Ok(());
+        }
+        if opacity && point == 1 {
+            let (blue, red) = children.as_ref().ok_or("Opacity requires child surfaces")?;
+            opacity_steps(s, blue, red)?;
         }
     }
     binding.destroy();

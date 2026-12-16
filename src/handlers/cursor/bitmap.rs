@@ -32,6 +32,20 @@ fn channel(premultiplied: u8, alpha: u8) -> u8 {
         .min(255) as u8
 }
 
+fn straight_rgba(bgra: &[u8], opacity: f32) -> [u8; 4] {
+    // Apply the modifier in premultiplied space before unpremultiplying.
+    // Rounding the original RGB to straight bytes first can lose a channel
+    // when Winit multiplies it by the new, rounded alpha.
+    let scaled = |c| (f32::from(c) * opacity).round() as u8;
+    let a = scaled(bgra[3]);
+    [
+        channel(scaled(bgra[2]), a),
+        channel(scaled(bgra[1]), a),
+        channel(scaled(bgra[0]), a),
+        a,
+    ]
+}
+
 pub(crate) fn bitmap(surface: &WlSurface, scale: f64) -> Bitmap {
     let hotspot = with_states(surface, |states| {
         states
@@ -53,6 +67,7 @@ pub(crate) fn bitmap(surface: &WlSurface, scale: f64) -> Bitmap {
         let area = state.buffer_size()?;
         let transform = state.buffer_transform();
         let buffer_scale = state.buffer_scale();
+        let opacity = state.alpha_multiplier();
         let screen = view.dst.to_f64().to_physical(scale).to_i32_round::<i32>();
         let pixels = area.to_buffer(buffer_scale, transform);
         if ![screen.w, screen.h, pixels.w, pixels.h]
@@ -91,13 +106,7 @@ pub(crate) fn bitmap(surface: &WlSurface, scale: f64) -> Bitmap {
                     return None;
                 }
                 let at = ((src.y * pixels.w + src.x) * 4) as usize;
-                let a = source[at + 3];
-                rgba.extend_from_slice(&[
-                    channel(source[at + 2], a),
-                    channel(source[at + 1], a),
-                    channel(source[at], a),
-                    a,
-                ]);
+                rgba.extend_from_slice(&straight_rgba(&source[at..at + 4], opacity));
             }
         }
         CustomCursorSource::from_rgba(
@@ -117,6 +126,21 @@ pub(crate) fn bitmap(surface: &WlSurface, scale: f64) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opacity_scales_each_premultiplied_cursor_channel_once() {
+        for opacity in [0., 0.25, 0.5, 0.75, 1.] {
+            for alpha in 0..=255u8 {
+                for component in 0..=alpha {
+                    let input = [component, alpha, 0, alpha];
+                    let [r, g, b, a] = straight_rgba(&input, opacity);
+                    let output = [b, g, r].map(|c| (f32::from(c) * (f32::from(a) / 255.)) as u8);
+                    let expected = input.map(|c| (f32::from(c) * opacity).round() as u8);
+                    assert_eq!([output[0], output[1], output[2], a], expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn straight_alpha_round_trips_valid_wayland_channels() {
         for alpha in 1..=255u8 {
