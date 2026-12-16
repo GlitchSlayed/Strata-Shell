@@ -33,7 +33,7 @@ gdk-pixbuf="0.21"
 pango = "0.21"
 tempfile = "3"
 libc = "0.2"
-libloading = "0.8"
+libloading = "0.9"
 rustix = { version = "1", features = ["event", "fs"] }
 roxmltree = { version = "0.20", optional = true }
 adw = { package = "libadwaita", version = "0.8", features = ["v1_4"], optional = true }
