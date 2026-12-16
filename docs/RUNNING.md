@@ -159,6 +159,12 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json dbus-run-session 
 
 On render nodes supporting DRM timeline syncobjs and eventfd, append `--timeline` after the render node to exercise a Wayland client's explicit acquire and release points through an offscreen Vulkan draw. The client uses a separate DRM file descriptor. When a matching primary node is reported, the test also checks a detached XRGB client with a moving translucent SHM child in two rotating native-compatible Vulkan output images. It compares the images after a full black interlude, checks upload reuse and verifies the release point. It never opens the primary node or starts a native session.
 
+The profile watcher has a separate teardown check. It launches its own temporary D-Bus, exercises subscription delivery and counts descriptors in the test process. Run the exact test alone so other tests do not affect that count.
+
+```sh
+cargo test --locked --lib -- power_profiles::teardown::private_profile_subscriptions_retire_with_their_context --ignored --exact --nocapture
+```
+
 For **headless nested** tests install Weston with GL and kiosk-shell support, the Khronos validation layers, and `dbus-run-session`. The following commands use the debug build made above (or set `STRATA_SHELL_BIN` to another build). Each run starts a private GL Wayland host, a nested Strata compositor and the diagnostic client. It does not connect to the desktop's Wayland socket. The outer EGL host must support hardware rendering even when the Vulkan client uses software.
 
 ```sh
