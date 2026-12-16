@@ -1,6 +1,7 @@
 //! Texture eligibility, damage and upload lifetime for a captured SHM tree.
 //! Only metadata from successful presentations survives on the output worker.
 use super::{ClientScene, Coverage, SurfaceTreeSnapshot, Window, physical_bounds};
+use smithay::backend::allocator::{Buffer as _, Fourcc, Modifier, dmabuf::Dmabuf};
 use smithay::{
     backend::renderer::{
         element::Id,
@@ -83,10 +84,21 @@ impl ShmStamp {
 
 mod damage;
 
-/// A fullscreen SHM root followed by its visible children in paint order.
+/// A bounded SHM stack in paint order. With a PRIME root all SHM layers
+/// are overlays. Otherwise the first SHM layer is itself the opaque root.
 /// The original scene remains intact in case the worker must fall back.
 pub(crate) struct ShmScene {
+    pub prime_root: Option<(Buffer, Dmabuf)>,
     pub layers: Vec<ShmLayer>,
+}
+
+/// Full device- and plane-specific checks remain on the rendering worker.
+pub(crate) fn sampleable_layout(layout: &Dmabuf) -> bool {
+    layout.flags().is_empty()
+        && layout.format().code == Fourcc::Xrgb8888
+        && layout.format().modifier != Modifier::Invalid
+        && (1..=4).contains(&layout.num_planes())
+        && layout.offsets().next() == Some(0)
 }
 
 impl ClientScene {
@@ -160,6 +172,23 @@ impl ShmScene {
             {
                 return None;
             }
+            if primary && let Ok(layout) = smithay::wayland::dmabuf::get_dmabuf(view.buffer) {
+                // Keep plain PRIME frames on the direct candidate path. An
+                // external root currently uses an untransformed full image.
+                if layers.is_empty()
+                    || !sampleable_layout(layout)
+                    || view.transform != Transform::Normal
+                    || source != Rectangle::from_size(view.dimensions)
+                    || layout.size() != view.dimensions
+                {
+                    return None;
+                }
+                layers.reverse();
+                return Some(Self {
+                    prime_root: Some((view.buffer.clone(), layout.clone())),
+                    layers,
+                });
+            }
             let opaque = with_buffer_contents(view.buffer, |_, _, info| {
                 let xrgb = info.format == Format::Xrgb8888;
                 ((xrgb || (!primary && info.format == Format::Argb8888))
@@ -187,7 +216,10 @@ impl ShmScene {
             if primary {
                 // The opaque root completely occludes all lower siblings.
                 layers.reverse();
-                return Some(Self { layers });
+                return Some(Self {
+                    prime_root: None,
+                    layers,
+                });
             }
         }
         None

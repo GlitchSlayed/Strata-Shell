@@ -106,7 +106,7 @@ pub(super) fn shm_sample(layer: &crate::client_scene::ShmLayer) -> Sample {
 }
 
 pub(super) enum Client<'a> {
-    Prime(&'a Source),
+    Prime(&'a Source, &'a [LayerTexture]),
     Shm(&'a [LayerTexture]),
 }
 
@@ -160,8 +160,9 @@ impl Sampled {
             dy: [0., -1.],
             opacity: 1.,
         };
+        let external = !matches!(&client, Some(Client::Shm(_)));
         let (source, uploads, overlays) = match client {
-            Some(Client::Prime(source)) => {
+            Some(Client::Prime(source, children)) => {
                 // Client rasters start at the top. Trim rounding overhang at
                 // the right/bottom rather than stretching the extra texels.
                 if source.extent.width < extent.width || source.extent.height < extent.height {
@@ -170,7 +171,7 @@ impl Sampled {
                 root_sample.origin = [0., 0.];
                 root_sample.dx = [extent.width as f32 / source.extent.width as f32, 0.];
                 root_sample.dy = [0., extent.height as f32 / source.extent.height as f32];
-                (source, &[][..], &[][..])
+                (source, children, children)
             }
             Some(Client::Shm(layers)) => {
                 let (root, children) = layers.split_first().ok_or("empty SHM scene")?;
@@ -206,10 +207,11 @@ impl Sampled {
                 color: vk::ClearColorValue { float32: [0.; 4] },
             })
             .store_op(vk::AttachmentStoreOp::STORE);
-        if uploads.is_empty() {
+        if external {
             // External PRIME and GLES stage images always need ownership.
             source.prepare(cmd, slot.staging);
-        } else {
+        }
+        if !uploads.is_empty() {
             // Unchanged staged textures remain in SHADER_READ_ONLY_OPTIMAL.
             for layer in uploads {
                 if let Some(rect) = layer.upload {

@@ -49,7 +49,10 @@ enum Transfer {
 
 enum ClientDraw<'a> {
     Prime(&'a super::texture::Source, std::os::fd::OwnedFd),
-    Shm(&'a ShmScene),
+    Shm(
+        &'a ShmScene,
+        Option<(&'a super::texture::Source, std::os::fd::OwnedFd)>,
+    ),
 }
 
 struct ShmUpload {
@@ -479,16 +482,6 @@ impl Presentation {
         let Some((attachment, layout)) = client.sampleable(size) else {
             return Ok(false);
         };
-        let acquire = match attachment.export_acquire_sync_file() {
-            Ok(Some(fd)) => fd,
-            Ok(None) => return Ok(false),
-            Err(error) => {
-                // Re-enter the existing synchronized GLES renderer with the
-                // original attachment; never sample without the required wait.
-                eprintln!("Vulkan acquire export unavailable, using GLES: {error}");
-                return Ok(false);
-            }
-        };
         if self
             .output
             .as_ref()
@@ -496,6 +489,29 @@ impl Presentation {
         {
             self.resize(size)?;
         }
+        let Some((source, acquire)) = self.import_prime(attachment, layout)? else {
+            return Ok(false);
+        };
+        self.finish_client(ClientDraw::Prime(&source, acquire), size)
+    }
+
+    // Both the standalone and mixed paths must use the exact committed
+    // attachment's fence. Import failure leaves the fallback scene intact.
+    fn import_prime(
+        &self,
+        attachment: &smithay::backend::renderer::utils::Buffer,
+        layout: &Dmabuf,
+    ) -> Result<Option<(super::texture::Source, std::os::fd::OwnedFd)>, Error> {
+        let acquire = match attachment.export_acquire_sync_file() {
+            Ok(Some(fd)) => fd,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                // Re-enter the existing synchronized GLES renderer with the
+                // original attachment; never sample without the required wait.
+                eprintln!("Vulkan acquire export unavailable, using GLES: {error}");
+                return Ok(None);
+            }
+        };
         let extent = vk::Extent2D {
             width: layout.width(),
             height: layout.height(),
@@ -519,11 +535,11 @@ impl Presentation {
                 ) =>
             {
                 eprintln!("Vulkan client import unavailable, using GLES: {error}");
-                return Ok(false);
+                return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        self.finish_client(ClientDraw::Prime(&source, acquire), size)
+        Ok(Some((source, acquire)))
     }
 
     pub(crate) fn present_shm(
@@ -545,6 +561,16 @@ impl Presentation {
         {
             self.resize(size)?;
         }
+        let source;
+        let prime = if let Some((attachment, layout)) = &scene.prime_root {
+            let Some((imported, fd)) = self.import_prime(attachment, layout)? else {
+                return Ok(false);
+            };
+            source = imported;
+            Some((&source, fd))
+        } else {
+            None
+        };
         let output = self.output.as_mut().unwrap();
         if output
             .shm
@@ -599,7 +625,8 @@ impl Presentation {
                         &self.gpu,
                         &self.device.0,
                         self.family,
-                        bytes + super::quad::TEXTURE_STRIDE * textures.len(),
+                        // A mixed frame has an independently imported root.
+                        bytes + super::quad::TEXTURE_STRIDE * (textures.len() + 1),
                     )?,
                     textures,
                 })
@@ -616,7 +643,7 @@ impl Presentation {
                 Err(error) => return Err(error),
             }
         }
-        self.finish_client(ClientDraw::Shm(scene), size)
+        self.finish_client(ClientDraw::Shm(scene, prime), size)
     }
 
     fn finish_client(
@@ -629,7 +656,7 @@ impl Presentation {
         let full = Region::from_size(size);
         let (changed, next) = match &client {
             ClientDraw::Prime(..) => (DamageSet::from(full), Vec::new()),
-            ClientDraw::Shm(scene) => {
+            ClientDraw::Shm(scene, _) => {
                 scene.changes(&self.output.as_ref().unwrap().shm_stamps, full)
             }
         };
@@ -668,12 +695,25 @@ impl Presentation {
         output.client_upload = Default::default();
         let (client, acquire, slot) = match client {
             Some(ClientDraw::Prime(source, fd)) => (
-                Some(Client::Prime(source)),
+                Some(Client::Prime(source, &[])),
                 Some(fd),
                 output.frames.begin()?,
             ),
-            Some(ClientDraw::Shm(scene)) => {
+            Some(ClientDraw::Shm(scene, prime)) => {
                 let upload = output.shm.as_mut().ok_or(InvalidShm)?;
+                // Swapping two equal-sized children does not change the
+                // allocation layout. Keep each texture with its own texels.
+                for (i, layer) in scene.layers.iter().enumerate() {
+                    if let Some(j) = upload.textures.iter().position(|texture| {
+                        texture
+                            .previous
+                            .and_then(|p| output.shm_stamps.get(p))
+                            .is_some_and(|stamp| stamp.same_pixels(layer))
+                    }) && i != j
+                    {
+                        upload.textures.swap(i, j);
+                    }
+                }
                 let slot = upload.frames.begin()?;
                 let pixels = slot.mapped()?;
                 // Copy all changed layers before acquiring WSI. A bad pool,
@@ -698,7 +738,7 @@ impl Presentation {
                         |pool, len, info| {
                             use smithay::reexports::wayland_server::protocol::wl_shm::Format;
                             if !(info.format == Format::Xrgb8888
-                                || (i != 0 && info.format == Format::Argb8888))
+                                || ((prime.is_some() || i != 0) && info.format == Format::Argb8888))
                                 || (info.width, info.height) != layer.raster.into()
                             {
                                 return None;
@@ -714,7 +754,12 @@ impl Presentation {
                     output.client_upload.calls += 1;
                     output.client_upload.bytes += bytes;
                 }
-                (Some(Client::Shm(&upload.textures)), None, slot)
+                match prime {
+                    Some((root, fd)) => {
+                        (Some(Client::Prime(root, &upload.textures)), Some(fd), slot)
+                    }
+                    None => (Some(Client::Shm(&upload.textures)), None, slot),
+                }
             }
             None => {
                 let mut target = self.renderer.bind(&mut output.stage)?;

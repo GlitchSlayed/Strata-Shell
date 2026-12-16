@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -32,6 +33,20 @@ def expected_pixels(point):
     if point % 3 == 0:
         return Image.new("RGB", (1280, 800), (241 - point, 127, point))
     return pattern(point % 7)
+
+
+def mixed_pixels(point, units):
+    expected = expected_pixels(point)
+    size = (64 * units // 120, 48 * units // 120)
+    blue = Image.new("RGB", size, (16, 64, 128))
+    red = Image.new("RGBA", size, (255, 0, 0, 128))
+    pos = ((-8 if point % 2 == 0 else 12) * units // 120, 40 * units // 120)
+    if point % 4:
+        expected.paste(blue, pos)
+    expected.paste(red, (24 * units // 120, 52 * units // 120), red)
+    if not point % 4:
+        expected.paste(blue, pos)
+    return expected
 
 
 def rotated_pixels(index, raster):
@@ -88,6 +103,8 @@ def geometry(units):
 def run(args, disconnect):
     counts = []
     sampled = 0
+    mixed = os.environ.get("STRATA_TEST_MIXED") == "1"
+    route = "vulkan-fullscreen-mixed" if mixed else "vulkan-fullscreen-client"
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
@@ -107,9 +124,19 @@ def run(args, disconnect):
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                pixels(args.capture, point, expected_pixels(point))
-                routes = read_route(args.trace)
-                direct = routes[-1] == "vulkan-fullscreen-client" if routes else False
+                pixels(args.capture, point, mixed_pixels(point, args.units) if mixed else expected_pixels(point))
+                submissions = read_submitted(args.trace)
+                routes = [row["view"] for row in submissions]
+                direct = routes[-1] == route if routes else False
+                if direct and mixed:
+                    calls = int(submissions[-1]["client_shm_uploads"])
+                    volume = int(submissions[-1]["client_shm_upload_bytes"])
+                    if point == 1:
+                        width, height = (v * args.units // 120 for v in (64, 48))
+                        if (calls, volume) != (2, 2 * width * height * 4):
+                            raise ValueError("Expected only the two initial child uploads")
+                    if point % 3 == 2 and (calls or volume):
+                        raise ValueError(f"Frame {point}: unnecessary SHM upload after movement")
                 if (len(routes) <= before or direct == scaled
                         or (scaled and routes[-1].startswith("vulkan-fullscreen-"))):
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")

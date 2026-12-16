@@ -84,7 +84,8 @@ impl ShmScene {
         output: Region,
     ) -> (DamageSet, Vec<ShmStamp>) {
         let next: Vec<_> = self.layers.iter().map(ShmStamp::from).collect();
-        if previous.is_empty() {
+        // PRIME contents can change independently of all overlay stamps.
+        if self.prime_root.is_some() || previous.is_empty() {
             return (output.into(), next);
         }
         let mut result = Projection::remap(previous, &next, output);

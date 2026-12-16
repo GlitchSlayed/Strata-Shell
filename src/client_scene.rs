@@ -30,7 +30,7 @@ pub(crate) fn physical_bounds(
 #[cfg(feature = "vulkan")]
 mod shm;
 #[cfg(feature = "vulkan")]
-pub(crate) use shm::{ShmLayer, ShmScene, ShmStamp};
+pub(crate) use shm::{ShmLayer, ShmScene, ShmStamp, sampleable_layout};
 
 struct WindowContent {
     geometry_origin: Point<i32, Logical>,

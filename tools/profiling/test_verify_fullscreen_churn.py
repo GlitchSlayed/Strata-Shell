@@ -1,6 +1,6 @@
 import unittest
 
-from verify_fullscreen_churn import check_descriptors, expected_pixels, geometry, rotated_pixels
+from verify_fullscreen_churn import check_descriptors, expected_pixels, geometry, mixed_pixels, rotated_pixels
 
 
 class FullscreenChurn(unittest.TestCase):
@@ -10,6 +10,14 @@ class FullscreenChurn(unittest.TestCase):
         self.assertNotEqual(image.getpixel((1278, 799)), image.getpixel((1279, 799)))
         self.assertNotEqual(image.getpixel((1279, 798)), image.getpixel((1279, 799)))
         self.assertEqual(expected_pixels(3).getcolors(), [(1280 * 800, (238, 127, 3))])
+
+    def test_mixed_overlays_change_order_and_clip_in_output_pixels(self):
+        self.assertEqual(mixed_pixels(1, 120).getpixel((30, 60)), (136, 32, 64))
+        self.assertEqual(mixed_pixels(4, 120).getpixel((30, 60)), (16, 64, 128))
+        clipped = mixed_pixels(4, 240)
+        self.assertEqual(clipped.getpixel((111, 88)), (16, 64, 128))
+        self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
+        self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
 
     def test_fractional_raster_preserves_rounding_overhang(self):
         self.assertEqual(geometry(120), ((1280, 800), (1280, 800)))

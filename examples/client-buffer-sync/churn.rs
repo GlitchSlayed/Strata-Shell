@@ -14,6 +14,53 @@ use wayland_protocols::wp::{
     viewporter::client::wp_viewporter,
 };
 
+/// Two synchronized SHM children over an explicitly synchronized PRIME root.
+/// Whole logical multiples of four keep all fixture scales texel-aligned.
+struct Overlay {
+    surface: wl_surface::WlSurface,
+    role: wayland_client::protocol::wl_subsurface::WlSubsurface,
+    viewport: wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport,
+    buffer: wl_buffer::WlBuffer,
+}
+
+impl Overlay {
+    fn new(s: &Session, vp: &wp_viewporter::WpViewporter, units: u32, alpha: bool) -> Result<Self> {
+        use wayland_client::protocol::wl_subcompositor;
+        let q = s.queue.handle();
+        let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 1..=5, ())?;
+        let subs: wl_subcompositor::WlSubcompositor = s.globals.bind(&q, 1..=1, ())?;
+        let surface = comp.create_surface(&q, ());
+        let role = subs.get_subsurface(&surface, &s.surface, &q, ());
+        let viewport = vp.get_viewport(&surface, &q, ());
+        viewport.set_destination(64, 48);
+        let (w, h) = overlay::scaled_size((64, 48), units)?;
+        let (format, color) = if alpha {
+            (wl_shm::Format::Argb8888, 0x80800000u32)
+        } else {
+            (wl_shm::Format::Xrgb8888, 0xff104080u32)
+        };
+        let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&color.to_ne_bytes().repeat((w * h) as usize))?;
+        let pool = shm.create_pool(file.as_fd(), (w * h * 4) as i32, &q, ());
+        let buffer = pool.create_buffer(0, w as i32, h as i32, 4 * w as i32, format, &q, ());
+        pool.destroy();
+        tree::show(&surface, &buffer, 64, 48);
+        Ok(Self {
+            surface,
+            role,
+            viewport,
+            buffer,
+        })
+    }
+    fn destroy(self) {
+        self.viewport.destroy();
+        self.role.destroy();
+        self.surface.destroy();
+        self.buffer.destroy();
+    }
+}
+
 pub(super) fn run(
     s: &mut Session,
     path: &std::ffi::OsStr,
@@ -73,6 +120,14 @@ pub(super) fn run(
     let (producer, acquire) = timeline()?;
     let (reader, release) = timeline()?;
     let binding = manager.get_surface(&s.surface, &q, ());
+    let children = if std::env::var("STRATA_TEST_MIXED").as_deref() == Ok("1") {
+        Some((
+            Overlay::new(s, &vp, units, false)?,
+            Overlay::new(s, &vp, units, true)?,
+        ))
+    } else {
+        None
+    };
     let mut last: Option<wl_buffer::WlBuffer> = None;
     for point in 1..=36u32 {
         // Same logical window, alternating groups of GPU frames and viewport
@@ -164,6 +219,16 @@ pub(super) fn run(
             (),
         );
         params.destroy();
+        if let Some((blue, red)) = &children {
+            blue.role
+                .set_position(if point % 2 == 0 { -8 } else { 12 }, 40);
+            red.role.set_position(24, 52);
+            if point % 4 == 0 {
+                blue.role.place_above(&red.surface);
+            } else {
+                red.role.place_above(&blue.surface);
+            }
+        }
         binding.set_acquire_point(&acquire, 0, point);
         binding.set_release_point(&release, 0, point);
         s.surface.damage(0, 0, logical.0 as i32, logical.1 as i32);
@@ -188,6 +253,10 @@ pub(super) fn run(
         }
     }
     binding.destroy();
+    if let Some((blue, red)) = children {
+        blue.destroy();
+        red.destroy();
+    }
     fullscreen::rotated(s, (w, h), &card, reader)?;
     s.surface.attach(None, 0, 0);
     s.surface.commit();

@@ -191,6 +191,8 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 
 Set `STRATA_TEST_MODIFIERS=1` on the same command to rotate through the host's explicitly advertised XRGB8888 modifiers instead of testing only linear buffers. This optional check needs a render node with linear and at least one tiled layout that GBM can map and Vulkan can sample. The 36-frame fixture covers up to 12 layouts. A missing layout, failed allocation, unexpected fallback, mismatched pixel or incorrect release fails the check rather than silently substituting a linear buffer.
 
+Set `STRATA_TEST_MIXED=1` on the same command to add two moving, restacking SHM overlays to the synchronized PRIME root. Their overlap checks premultiplied alpha against an opaque child and the PRIME content. The verifier checks the expected route and requires movement-only frames to reuse the child textures. Combine it with `STRATA_TEST_MODIFIERS=1` to exercise tiled roots in the same run.
+
 For nested cursor tests, use Weston 15 with its development headers, a C compiler, pkg-config, Python 3 and the same two debug binaries. The script loads a test module **only on a private headless host with a fake seat**. It checks the submitted cursor buffer, hotspot and callback at each step, not the user's desktop. No screenshot tool or DRM primary node is used.
 
 ```sh

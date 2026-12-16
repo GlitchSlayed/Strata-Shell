@@ -443,6 +443,10 @@ fn main() -> Result<()> {
         .ok();
     println!("linux-drm-syncobj-v1 advertised: {}", timelines.is_some());
     if mode == Some("--fullscreen-churn") {
+        // An intentionally clipped child must not shift the fullscreen
+        // toplevel's logical origin or enlarge its configure dimensions.
+        let (w, h) = session.state.size;
+        xdg.set_window_geometry(0, 0, w.try_into()?, h.try_into()?);
         return churn::run(
             &mut session,
             card.as_deref().unwrap(),

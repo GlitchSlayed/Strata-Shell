@@ -687,7 +687,9 @@ impl Render {
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(route) = (match (&desktop.direct, &desktop.sampled_shm) {
                 (Some(client), _) if vulkan.present_client(client, size)? => Some("vulkan-fullscreen-client"),
-                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some(if shm.layers.len() == 1 {
+                (None, Some(shm)) if vulkan.present_shm(shm, size)? => Some(if shm.prime_root.is_some() {
+                    "vulkan-fullscreen-mixed"
+                } else if shm.layers.len() == 1 {
                     "vulkan-fullscreen-shm"
                 } else {
                     "vulkan-fullscreen-shm-tree"
