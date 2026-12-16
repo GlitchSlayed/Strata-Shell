@@ -896,10 +896,16 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
             if cand.is_some() {
                 let pixels = (extent, extent).into();
                 let scene = sampled(pixels);
-                assert_eq!(scene.is_some(), route == Primary, "{name}");
-                if let Some(scene) = scene {
+                if route == Primary {
+                    let scene = scene.expect("visible PRIME root");
                     assert_eq!(scene.output_size, pixels);
-                    assert!(scene.prime_root.is_some() && scene.layers.is_empty());
+                    assert_eq!(scene.layers.len(), 1);
+                    assert!(scene.layers[0].prime.is_some());
+                } else if let Some(scene) = scene {
+                    // A KMS overlay need not be one-to-one. If it is, the
+                    // sampled tree must include both attachments, never just the root.
+                    assert_eq!(scene.layers.len(), 2, "{name}");
+                    assert_eq!(scene.staged().count(), 0, "{name}");
                 }
             }
             if mapped == 1 && extent == 80 {

@@ -47,15 +47,29 @@ enum Transfer {
     Sampled(Box<super::sampled_present::Sampled>),
 }
 
-struct PrimeDraw<'a> {
-    source: &'a super::texture::Source,
-    sample: super::quad::Sample,
-    acquire: std::os::fd::OwnedFd,
-}
-
 struct ClientDraw<'a> {
     scene: &'a SampledScene,
-    prime: Option<PrimeDraw<'a>>,
+    sources: &'a [super::texture::Source],
+    acquires: Vec<std::os::fd::OwnedFd>,
+}
+
+impl<'a> ClientDraw<'a> {
+    fn layers(&self, staged: &'a [LayerTexture]) -> Result<Vec<Client<'a>>, Error> {
+        let mut imported = self.sources.iter();
+        let mut staged = staged.iter();
+        let mut layers = Vec::with_capacity(self.scene.layers.len());
+        for layer in &self.scene.layers {
+            layers.push(if layer.prime.is_some() {
+                Client::Prime(
+                    imported.next().ok_or("missing PRIME texture")?,
+                    super::sampled_present::layer_sample(layer),
+                )
+            } else {
+                Client::Shm(staged.next().ok_or(InvalidShm)?)
+            });
+        }
+        Ok(layers)
+    }
 }
 
 struct ShmUpload {
@@ -65,11 +79,11 @@ struct ShmUpload {
 
 impl ShmUpload {
     fn matches(&self, scene: &SampledScene) -> bool {
-        self.textures.len() == scene.layers.len()
+        self.textures.len() == scene.staged().count()
             && self
                 .textures
                 .iter()
-                .zip(&scene.layers)
+                .zip(scene.staged())
                 .all(|(texture, layer)| {
                     let extent = texture.source.extent;
                     (extent.width as i32, extent.height as i32) == layer.raster.into()
@@ -92,7 +106,7 @@ struct Output {
     chain: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     presented: Vec<vk::Semaphore>,
-    producer: vk::Semaphore,
+    producers: Vec<vk::Semaphore>,
     frames: Frames,
     source: Transfer,
     shm: Option<ShmUpload>,
@@ -118,7 +132,9 @@ impl Drop for Output {
             for view in self.views.drain(..) {
                 self.device.destroy_image_view(view, None);
             }
-            self.device.destroy_semaphore(self.producer, None);
+            for sem in self.producers.drain(..) {
+                self.device.destroy_semaphore(sem, None);
+            }
             self.api.destroy_swapchain(self.chain, None);
         }
     }
@@ -347,7 +363,7 @@ impl Presentation {
         };
         let capacity = if self.sampled {
             capacity
-                .checked_add(super::quad::TEXTURE_STRIDE)
+                .checked_add(super::quad::TEXTURE_STRIDE * SampledScene::LAYER_LIMIT)
                 .ok_or("sample instance overflow")?
         } else {
             capacity.max(4)
@@ -374,7 +390,7 @@ impl Presentation {
             images: vec![],
             views: vec![],
             presented: vec![],
-            producer: vk::Semaphore::null(),
+            producers: Vec::new(),
             recreate: false,
             ages: Vec::new(),
             history: DamageHistory::default(),
@@ -384,7 +400,6 @@ impl Presentation {
         unsafe {
             output.images = output.api.get_swapchain_images(output.chain)?;
             let semaphore = || device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
-            output.producer = semaphore()?;
             for &image in &output.images {
                 if self.sampled {
                     output.views.push(
@@ -537,26 +552,45 @@ impl Presentation {
         {
             self.resize(size)?;
         }
-        let source;
-        let prime = if let Some((root, layout)) = &scene.prime_root {
-            let Some((imported, fd)) = self.import_prime(&root.buffer, layout)? else {
+        let mut sources = Vec::new();
+        let mut acquires = Vec::new();
+        let mut allocations = Vec::new();
+        let prime_count = scene.layers.len() - scene.staged().count();
+        for layer in &scene.layers {
+            let Some(layout) = &layer.prime else { continue };
+            if prime_count > 1 {
+                // Two views of one allocation would acquire ownership twice.
+                // Keep aliases on the existing synchronized fallback instead.
+                use std::os::unix::fs::MetadataExt;
+                let Some(meta) = layout
+                    .handles()
+                    .next()
+                    .and_then(|fd| File::from(fd.try_clone_to_owned().ok()?).metadata().ok())
+                else {
+                    return Ok(false);
+                };
+                let key = (meta.dev(), meta.ino());
+                if allocations.contains(&key) {
+                    return Ok(false);
+                }
+                allocations.push(key);
+            }
+            let Some((source, fd)) = self.import_prime(&layer.buffer, layout)? else {
                 return Ok(false);
             };
-            source = imported;
-            Some(PrimeDraw {
-                source: &source,
-                sample: super::sampled_present::layer_sample(root),
-                acquire: fd,
-            })
-        } else {
-            None
+            sources.push(source);
+            acquires.push(fd);
+        }
+        let draw = ClientDraw {
+            scene,
+            sources: &sources,
+            acquires,
         };
-        let draw = ClientDraw { scene, prime };
-        if scene.layers.is_empty() && draw.prime.is_some() {
+        if prime_count == scene.layers.len() {
             return self.finish_client(draw);
         }
         let limit = self.gpu.limits().max_image_dimension2_d;
-        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.raster.into()), limit) else {
+        let Some(bytes) = upload_budget(scene.staged().map(|l| l.raster.into()), limit) else {
             return Ok(false);
         };
         let output = self.output.as_mut().unwrap();
@@ -568,15 +602,12 @@ impl Presentation {
             // The previous submissions have retired. Preserve only textures
             // which still have an exact match in the new visible stack. Drop
             // the old ring and all other images before replacing them.
-            let mut saved: Vec<_> = scene.layers.iter().map(|_| None).collect();
+            let mut saved: Vec<_> = scene.staged().map(|_| None).collect();
             if let Some(old) = output.shm.take() {
                 for texture in old.textures {
                     if let Some(previous) = texture.previous
                         && let Some(stamp) = output.layer_stamps.get(previous)
-                        && let Some(i) = scene
-                            .layers
-                            .iter()
-                            .position(|layer| stamp.same_pixels(layer))
+                        && let Some(i) = scene.staged().position(|layer| stamp.same_pixels(layer))
                     {
                         saved[i] = Some((previous, texture.source));
                     }
@@ -584,8 +615,8 @@ impl Presentation {
             }
             let mut allocate = || -> Result<ShmUpload, Error> {
                 let mut offset = 0;
-                let mut textures = Vec::with_capacity(scene.layers.len());
-                for (layer, saved) in scene.layers.iter().zip(&mut saved) {
+                let mut textures = Vec::with_capacity(saved.len());
+                for (layer, saved) in scene.staged().zip(&mut saved) {
                     let size = layer.raster;
                     let extent = vk::Extent2D {
                         width: size.w as u32,
@@ -613,8 +644,8 @@ impl Presentation {
                         &self.gpu,
                         &self.device.0,
                         self.family,
-                        // A mixed frame has an independently imported root.
-                        bytes + super::quad::TEXTURE_STRIDE * (textures.len() + 1),
+                        // PRIME siblings can enter without reallocating SHM images.
+                        bytes + super::quad::TEXTURE_STRIDE * SampledScene::LAYER_LIMIT,
                     )?,
                     textures,
                 })
@@ -651,13 +682,16 @@ impl Presentation {
             return Err(error);
         }
         let output = self.output.as_mut().unwrap();
-        if scene.layers.is_empty() {
+        if scene.staged().next().is_none() {
             output.shm = None;
         } else if let Some(upload) = output.shm.as_mut() {
-            // A PRIME root has a damage stamp, but no staged texture.
-            let offset = usize::from(scene.prime_root.is_some());
-            for (i, texture) in upload.textures.iter_mut().enumerate() {
-                texture.previous = Some(i + offset);
+            let indices = scene
+                .layers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, layer)| layer.prime.is_none().then_some(i));
+            for (texture, index) in upload.textures.iter_mut().zip(indices) {
+                texture.previous = Some(index);
             }
         }
         output.layer_stamps = next;
@@ -676,20 +710,18 @@ impl Presentation {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
         output.client_upload = Default::default();
-        let (client, acquire, slot) = match client {
-            Some(ClientDraw {
-                scene,
-                prime: Some(root),
-            }) if scene.layers.is_empty() => (
-                Some(Client::Prime(root.source, root.sample, &[])),
-                Some(root.acquire),
+        let (client, acquires, slot) = match client {
+            Some(draw) if draw.scene.staged().next().is_none() => (
+                Some(draw.layers(&[])?),
+                draw.acquires,
                 output.frames.begin()?,
             ),
-            Some(ClientDraw { scene, prime }) => {
+            Some(draw) => {
+                let scene = draw.scene;
                 let upload = output.shm.as_mut().ok_or(InvalidShm)?;
                 // Swapping two equal-sized children does not change the
                 // allocation layout. Keep each texture with its own texels.
-                for (i, layer) in scene.layers.iter().enumerate() {
+                for (i, layer) in scene.staged().enumerate() {
                     if let Some(j) = upload.textures.iter().position(|texture| {
                         texture
                             .previous
@@ -705,9 +737,7 @@ impl Presentation {
                 // Copy all changed layers before acquiring WSI. A bad pool,
                 // stale attachment or unsupported format rejects the entire
                 // client draw without sampling any previous layer contents.
-                for (i, (layer, texture)) in
-                    scene.layers.iter().zip(&mut upload.textures).enumerate()
-                {
+                for (i, (layer, texture)) in scene.staged().zip(&mut upload.textures).enumerate() {
                     texture.sample = super::sampled_present::layer_sample(layer);
                     texture.upload = if let Some(stamp) =
                         texture.previous.and_then(|i| output.layer_stamps.get(i))
@@ -724,7 +754,8 @@ impl Presentation {
                         |pool, len, info| {
                             use smithay::reexports::wayland_server::protocol::wl_shm::Format;
                             if !(info.format == Format::Xrgb8888
-                                || ((prime.is_some() || i != 0) && info.format == Format::Argb8888))
+                                || ((scene.layers[0].prime.is_some() || i != 0)
+                                    && info.format == Format::Argb8888))
                                 || (info.width, info.height) != layer.raster.into()
                             {
                                 return None;
@@ -740,14 +771,7 @@ impl Presentation {
                     output.client_upload.calls += 1;
                     output.client_upload.bytes += bytes;
                 }
-                match prime {
-                    Some(root) => (
-                        Some(Client::Prime(root.source, root.sample, &upload.textures)),
-                        Some(root.acquire),
-                        slot,
-                    ),
-                    None => (Some(Client::Shm(&upload.textures)), None, slot),
-                }
+                (Some(draw.layers(&upload.textures)?), draw.acquires, slot)
             }
             None => {
                 let mut target = self.renderer.bind(&mut output.stage)?;
@@ -759,7 +783,7 @@ impl Presentation {
                 if fd.is_none() {
                     sync.wait()?;
                 }
-                (None, fd, output.frames.begin()?)
+                (None, fd.into_iter().collect(), output.frames.begin()?)
             }
         };
         let cmd = slot.cmd;
@@ -771,12 +795,19 @@ impl Presentation {
         // The imported fence protects the stage or the client. WSI separately
         // protects the acquired destination image.
         unsafe {
-            if let Some(fd) = acquire {
+            // Each attachment must wait on its own committed acquire point.
+            // All waits retire at slot.wait before these semaphores are reused.
+            for (i, fd) in acquires.into_iter().enumerate() {
+                if i == output.producers.len() {
+                    output
+                        .producers
+                        .push(device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
+                }
                 let api =
                     khr::external_semaphore_fd::Device::new(self.gpu.instance().handle(), device);
                 api.import_semaphore_fd(
                     &vk::ImportSemaphoreFdInfoKHR::default()
-                        .semaphore(output.producer)
+                        .semaphore(output.producers[i])
                         .flags(vk::SemaphoreImportFlags::TEMPORARY)
                         .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
                         .fd(fd.as_raw_fd()),
@@ -784,7 +815,7 @@ impl Presentation {
                 let _ = fd.into_raw_fd();
                 waits.push(
                     vk::SemaphoreSubmitInfo::default()
-                        .semaphore(output.producer)
+                        .semaphore(output.producers[i])
                         .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
                 );
             }
@@ -817,7 +848,7 @@ impl Presentation {
                     slot,
                     super::sampled_present::Destination::Swapchain(image),
                     output.views[index as usize],
-                    client,
+                    client.as_deref(),
                     age.is_some(),
                     repair.as_slice(),
                 )?,

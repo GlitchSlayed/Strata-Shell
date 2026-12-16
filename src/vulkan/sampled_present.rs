@@ -106,8 +106,38 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
 }
 
 pub(super) enum Client<'a> {
-    Prime(&'a Source, Sample, &'a [LayerTexture]),
-    Shm(&'a [LayerTexture]),
+    Prime(&'a Source, Sample),
+    Shm(&'a LayerTexture),
+}
+
+impl Client<'_> {
+    fn source(&self) -> &Source {
+        match self {
+            Self::Prime(source, _) => source,
+            Self::Shm(layer) => &layer.source,
+        }
+    }
+
+    fn sample(&self) -> Sample {
+        match self {
+            Self::Prime(_, sample) => *sample,
+            Self::Shm(layer) => layer.sample,
+        }
+    }
+
+    fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
+        match self {
+            Self::Prime(source, _) => source.prepare(cmd, staging),
+            Self::Shm(layer) => {
+                // An unchanged staged texture stays in shader-read layout.
+                if let Some(rect) = layer.upload {
+                    layer
+                        .source
+                        .prepare_at(cmd, staging, layer.range.start as u64, Some(rect));
+                }
+            }
+        }
+    }
 }
 
 pub(super) struct Sampled {
@@ -145,7 +175,7 @@ impl Sampled {
         slot: &mut Slot,
         target: Destination<'_>,
         view: vk::ImageView,
-        client: Option<Client<'_>>,
+        client: Option<&[Client<'_>]>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
@@ -160,18 +190,12 @@ impl Sampled {
             dy: [0., -1.],
             opacity: 1.,
         };
-        let external = !matches!(&client, Some(Client::Shm(_)));
-        let (source, uploads, overlays) = match client {
-            Some(Client::Prime(source, sample, children)) => {
-                root_sample = sample;
-                (source, children, children)
-            }
-            Some(Client::Shm(layers)) => {
-                let (root, children) = layers.split_first().ok_or("empty SHM scene")?;
-                root_sample = root.sample;
-                (&root.source, layers, children)
-            }
-            None => (&self.source, &[][..], &[][..]),
+        let (source, overlays) = if let Some(layers) = client {
+            let (root, children) = layers.split_first().ok_or("empty sampled scene")?;
+            root_sample = root.sample();
+            (root.source(), children)
+        } else {
+            (&self.source, &[][..])
         };
         // A rotated source may be narrower than the output; only its mapped
         // destination must cover it. Round-up overhang is clipped, not stretched.
@@ -193,7 +217,7 @@ impl Sampled {
             .chunks_exact_mut(TEXTURE_STRIDE)
             .zip(overlays)
         {
-            layer.sample.pack(record, extent);
+            layer.sample().pack(record, extent);
         }
         let cmd = slot.cmd;
         let [begin, end] = target.barriers(preserved);
@@ -209,22 +233,12 @@ impl Sampled {
                 color: vk::ClearColorValue { float32: [0.; 4] },
             })
             .store_op(vk::AttachmentStoreOp::STORE);
-        if external {
-            // External PRIME and GLES stage images always need ownership.
-            source.prepare(cmd, slot.staging);
-        }
-        if !uploads.is_empty() {
-            // Unchanged staged textures remain in SHADER_READ_ONLY_OPTIMAL.
-            for layer in uploads {
-                if let Some(rect) = layer.upload {
-                    layer.source.prepare_at(
-                        cmd,
-                        slot.staging,
-                        layer.range.start as u64,
-                        Some(rect),
-                    );
-                }
+        if let Some(layers) = client {
+            for layer in layers {
+                layer.prepare(cmd, slot.staging);
             }
+        } else {
+            source.prepare(cmd, slot.staging);
         }
         unsafe {
             device.cmd_pipeline_barrier2(
@@ -252,7 +266,7 @@ impl Sampled {
                 self.pipeline
                     .draw(cmd, extent, clip, slot.staging, offset as u64, 1);
                 for (i, layer) in overlays.iter().enumerate() {
-                    self.over.bind_source(cmd, layer.source.set);
+                    self.over.bind_source(cmd, layer.source().set);
                     let record = offset + (1 + i) * TEXTURE_STRIDE;
                     self.over
                         .draw(cmd, extent, clip, slot.staging, record as u64, 1);
@@ -261,6 +275,9 @@ impl Sampled {
             device.cmd_end_rendering(cmd);
         }
         source.release(cmd);
+        for layer in overlays {
+            layer.source().release(cmd);
+        }
         Ok(end)
     }
 }

@@ -57,11 +57,11 @@ def expected_pixels(point, partial=False, view=None):
     return pattern(point % 7)
 
 
-def mixed_pixels(point, units, partial=False, view=None):
+def mixed_pixels(point, units, partial=False, view=None, alias=False):
     expected = expected_pixels(point, partial, view)
     size = (64 * units // 120, 48 * units // 120)
     blue = Image.new("RGB", size, (16, 64, 128))
-    red = Image.new("RGBA", size, (255, 0, 0, 128))
+    red = Image.new("RGBA", size, (16, 64, 128, 255) if alias else (255, 0, 0, 128))
     pos = ((-8 if point % 2 == 0 else 12) * units // 120, 40 * units // 120)
     if point % 4:
         expected.paste(blue, pos)
@@ -141,8 +141,15 @@ def run(args, disconnect):
     repairs = 0
     counts = []
     sampled = 0
-    mixed = os.environ.get("STRATA_TEST_MIXED") == "1"
+    child_mode = os.environ.get("STRATA_TEST_PRIME_CHILDREN", "0")
+    alias = child_mode == "alias"
+    prime_children = 2 if alias else int(child_mode)
+    if prime_children not in (0, 1, 2):
+        raise ValueError("Expected zero, one or two PRIME children")
+    mixed = prime_children > 0 or os.environ.get("STRATA_TEST_MIXED") == "1"
     route = "vulkan-fullscreen-mixed" if mixed else "vulkan-fullscreen-client"
+    if prime_children == 2:
+        route = "vulkan-fullscreen-prime-tree"
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
@@ -154,6 +161,8 @@ def run(args, disconnect):
             expected = "geometry " + " ".join(map(str, (*logical, *raster, args.units)))
             if os.environ.get("STRATA_TEST_XBGR") == "1":
                 expected += " XBGR"
+            if prime_children:
+                expected += f" children={child_mode}"
             actual = p.stdout.readline().strip()
             if actual != expected:
                 raise ValueError(f"Expected {expected}, got {actual}")
@@ -167,7 +176,7 @@ def run(args, disconnect):
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                expected = (mixed_pixels(point, args.units, partial, view)
+                expected = (mixed_pixels(point, args.units, partial, view, alias)
                             if mixed else expected_pixels(point, partial, view))
                 pixels(args.capture, point, expected)
                 submissions = read_submitted(args.trace)
@@ -180,11 +189,12 @@ def run(args, disconnect):
                     volume = int(submissions[-1]["client_shm_upload_bytes"])
                     if point == 1:
                         width, height = (v * args.units // 120 for v in (64, 48))
-                        if (calls, volume) != (2, 2 * width * height * 4):
-                            raise ValueError("Expected only the two initial child uploads")
+                        staged = 2 - prime_children
+                        if (calls, volume) != (staged, staged * width * height * 4):
+                            raise ValueError(f"Expected exactly {staged} initial child uploads")
                     if point % 3 == 2 and (calls or volume):
                         raise ValueError(f"Frame {point}: unnecessary SHM upload after movement")
-                expect_direct = args.presenter == "sampled" and not scaled
+                expect_direct = args.presenter == "sampled" and not scaled and not alias
                 if (len(routes) <= before or direct != expect_direct
                         or (not direct and routes[-1].startswith("vulkan-fullscreen-"))):
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")

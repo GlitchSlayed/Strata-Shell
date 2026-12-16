@@ -21,6 +21,13 @@ class FullscreenChurn(unittest.TestCase):
         self.assertEqual(clipped.getpixel((112, 88)), (149, 112, 88))
         self.assertEqual(mixed_pixels(3, 150).getpixel((0, 0)), (238, 127, 3))
 
+    def test_shared_storage_is_visible_at_both_child_positions(self):
+        image = mixed_pixels(2, 120, alias=True)
+        self.assertEqual(image.getpixel((0, 40)), (16, 64, 128))
+        self.assertEqual(image.getpixel((86, 98)), (16, 64, 128))
+        self.assertEqual(image.getpixel((30, 60)), (16, 64, 128))
+        self.assertNotEqual(image.getpixel((88, 99)), (16, 64, 128))
+
     def test_prime_crop_is_in_oriented_coordinates(self):
         normal = expected_pixels(1, view=(1280, 800))
         quarter = expected_pixels(4, view=(1280, 800))

@@ -15,7 +15,7 @@ use wayland_protocols::wp::{
     viewporter::client::wp_viewporter,
 };
 
-/// Two synchronized SHM children over an explicitly synchronized PRIME root.
+/// Two synchronized SHM or PRIME children over an explicitly synchronized PRIME root.
 /// Whole logical multiples of four keep all fixture scales texel-aligned.
 struct Overlay {
     surface: wl_surface::WlSurface,
@@ -25,7 +25,14 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new(s: &Session, vp: &wp_viewporter::WpViewporter, units: u32, alpha: bool) -> Result<Self> {
+    fn new(
+        s: &Session,
+        vp: &wp_viewporter::WpViewporter,
+        units: u32,
+        alpha: bool,
+        prime: Option<(&GbmDevice<std::fs::File>, &dma::ZwpLinuxDmabufV1)>,
+        alias: Option<&mut Option<smithay::backend::allocator::dmabuf::Dmabuf>>,
+    ) -> Result<Self> {
         use wayland_client::protocol::wl_subcompositor;
         let q = s.queue.handle();
         let comp: wl_compositor::WlCompositor = s.globals.bind(&q, 1..=5, ())?;
@@ -40,13 +47,71 @@ impl Overlay {
         } else {
             (wl_shm::Format::Xrgb8888, 0xff104080u32)
         };
-        let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
-        let mut file = tempfile::tempfile()?;
-        file.write_all(&color.to_ne_bytes().repeat((w * h) as usize))?;
-        let pool = shm.create_pool(file.as_fd(), (w * h * 4) as i32, &q, ());
-        let buffer = pool.create_buffer(0, w as i32, h as i32, 4 * w as i32, format, &q, ());
-        pool.destroy();
-        tree::show(&surface, &buffer, 64, 48);
+        let buffer = if let Some((gbm, dma)) = prime {
+            let fourcc = if alpha {
+                DrmFourcc::Argb8888
+            } else {
+                DrmFourcc::Xrgb8888
+            };
+            let layout = if let Some(existing) = alias.as_deref().and_then(Option::as_ref) {
+                // A second wl_buffer view, not a second allocation.
+                existing.clone()
+            } else {
+                let bo = gbm.create_buffer_object_with_modifiers::<()>(
+                    w,
+                    h,
+                    fourcc,
+                    [Modifier::Linear].into_iter(),
+                )?;
+                let mut image = GbmBuffer::from_bo(bo, false);
+                image.map_mut(0, 0, w, h, |map| {
+                    let pitch = map.stride() as usize;
+                    let row = color.to_ne_bytes().repeat(w as usize);
+                    for dst in map.buffer_mut().chunks_exact_mut(pitch).take(h as usize) {
+                        dst[..row.len()].copy_from_slice(&row);
+                    }
+                })?;
+                let layout = image.export()?;
+                if let Some(shared) = alias {
+                    *shared = Some(layout.clone());
+                }
+                layout
+            };
+            if layout.format().code != fourcc
+                || layout.format().modifier != Modifier::Linear
+                || layout.num_planes() != 1
+                || layout.offsets().next() != Some(0)
+            {
+                return Err("Unexpected PRIME child layout".into());
+            }
+            let params = dma.create_params(&q, ());
+            params.add(
+                layout.handles().next().unwrap(),
+                0,
+                0,
+                layout.strides().next().unwrap(),
+                0,
+                0,
+            );
+            let buffer = params.create_immed(
+                w as i32,
+                h as i32,
+                fourcc as u32,
+                params::Flags::empty(),
+                &q,
+                (),
+            );
+            params.destroy();
+            buffer
+        } else {
+            let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
+            let mut file = tempfile::tempfile()?;
+            file.write_all(&color.to_ne_bytes().repeat((w * h) as usize))?;
+            let pool = shm.create_pool(file.as_fd(), (w * h * 4) as i32, &q, ());
+            let buffer = pool.create_buffer(0, w as i32, h as i32, 4 * w as i32, format, &q, ());
+            pool.destroy();
+            buffer
+        };
         Ok(Self {
             surface,
             role,
@@ -132,8 +197,29 @@ pub(super) fn run(
     let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ())?;
     let view = vp.get_viewport(&s.surface, &q, ());
     view.set_destination(logical.0 as i32, logical.1 as i32);
+    let children_mode = std::env::var("STRATA_TEST_PRIME_CHILDREN");
+    let alias = children_mode.as_deref() == Ok("alias");
+    if alias && partial {
+        return Err("Aliased children require fallback, not a partial-repair run".into());
+    }
+    let child_count = match children_mode.as_deref() {
+        Err(_) | Ok("0") => 0,
+        Ok("1") => 1,
+        Ok("2" | "alias") => 2,
+        _ => return Err("Expected 0, 1, 2 or alias for PRIME children".into()),
+    };
+    let child_tag = if alias {
+        " children=alias".to_string()
+    } else if child_count > 0 {
+        format!(" children={child_count}")
+    } else {
+        String::new()
+    };
     let tag = if xbgr { " XBGR" } else { "" };
-    println!("geometry {} {} {w} {h} {units}{tag}", logical.0, logical.1);
+    println!(
+        "geometry {} {} {w} {h} {units}{tag}{child_tag}",
+        logical.0, logical.1
+    );
     let timeline = || -> Result<_> {
         let handle = card.create_syncobj(false)?;
         let fd = card.syncobj_to_fd(handle, false)?;
@@ -142,10 +228,32 @@ pub(super) fn run(
     let (producer, acquire) = timeline()?;
     let (reader, release) = timeline()?;
     let binding = manager.get_surface(&s.surface, &q, ());
-    let children = if std::env::var("STRATA_TEST_MIXED").as_deref() == Ok("1") {
+    let mut child_points = Vec::new();
+    let mut shared = None;
+    let mut make_child = |alpha, prime: bool| -> Result<Overlay> {
+        let layer = Overlay::new(
+            s,
+            &vp,
+            units,
+            alpha,
+            prime.then_some((&gbm, &dma)),
+            alias.then_some(&mut shared),
+        )?;
+        if prime {
+            let (write, ready) = timeline()?;
+            let (read, done) = timeline()?;
+            let binding = manager.get_surface(&layer.surface, &q, ());
+            binding.set_acquire_point(&ready, 0, 1);
+            binding.set_release_point(&done, 0, 1);
+            child_points.push((write, ready, read, done, binding));
+        }
+        tree::show(&layer.surface, &layer.buffer, 64, 48);
+        Ok(layer)
+    };
+    let children = if child_count > 0 || std::env::var("STRATA_TEST_MIXED").as_deref() == Ok("1") {
         Some((
-            Overlay::new(s, &vp, units, false)?,
-            Overlay::new(s, &vp, units, true)?,
+            make_child(false, child_count == 2)?,
+            make_child(!alias, child_count >= 1)?,
         ))
     } else {
         None
@@ -312,6 +420,16 @@ pub(super) fn run(
             return Err("Unsignaled attachment advanced".into());
         }
         card.syncobj_timeline_signal(&[producer], &[u64::from(point)])?;
+        if point == 1 {
+            // A signaled root must not bypass an unready synchronized child.
+            for (write, _, read, _, _) in &child_points {
+                s.queue.roundtrip(&mut s.state)?;
+                if s.state.frames != 0 || card.point(*read)? != 0 {
+                    return Err("Unsignaled PRIME child advanced the tree".into());
+                }
+                card.syncobj_timeline_signal(&[*write], &[1])?;
+            }
+        }
         s.until("frame and prior attachment release", |state| {
             Ok(state.frames == point as usize && card.point(reader)? == u64::from(point - 1))
         })?;
@@ -327,6 +445,11 @@ pub(super) fn run(
         }
     }
     binding.destroy();
+    for (_, _, read, _, _) in &child_points {
+        if card.point(*read)? != 0 {
+            return Err("Mapped PRIME child released too early".into());
+        }
+    }
     if let Some((blue, red)) = children {
         blue.destroy();
         red.destroy();
@@ -335,6 +458,16 @@ pub(super) fn run(
     s.surface.attach(None, 0, 0);
     s.surface.commit();
     s.until("final release", |_| Ok(card.point(reader)? == 36))?;
+    for (write, ready, read, done, binding) in child_points {
+        s.until("retired PRIME child attachment", |_| {
+            Ok(card.point(read)? == 1)
+        })?;
+        binding.destroy();
+        ready.destroy();
+        done.destroy();
+        card.destroy_syncobj(write)?;
+        card.destroy_syncobj(read)?;
+    }
     last.unwrap().destroy();
     view.destroy();
     hint.destroy();

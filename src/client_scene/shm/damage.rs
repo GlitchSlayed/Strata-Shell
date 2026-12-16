@@ -85,11 +85,7 @@ impl SampledScene {
     ) -> (DamageSet, Vec<LayerStamp>) {
         // PRIME and SHM share the same surface damage contract. Only the
         // upload cache below the compositor needs to distinguish their storage.
-        let layers = self
-            .prime_root
-            .iter()
-            .map(|(root, _)| root)
-            .chain(&self.layers);
+        let layers = self.layers.iter();
         let next: Vec<_> = layers.clone().map(LayerStamp::from).collect();
         if previous.is_empty() {
             return (output.into(), next);

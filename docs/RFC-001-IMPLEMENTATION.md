@@ -307,3 +307,15 @@ On RADV NAVI10 the [XBGR fixture](RUNNING.md#vulkan-composition-check) zeroed th
 ### Native virtual-display checkpoint — disconnect and reconnect
 
 A diskless, networkless two-controller VKMS guest used 1024×768 modes at 60 and 75 Hz. In both mirrored and extended layouts the opt-in Vulkan KMS request correctly selected software GLES fallback. The test toggled the secondary virtual connector’s configfs status through four disconnect/reconnect cycles per layout, waited for each status change, checked the status returned to its starting value at every reconnect, and required SHM client frame callbacks before, during and after the outage. In extended mode the primary status file stayed untouched. Both sessions removed their status files on exit. This exercised 16 virtual transitions and six callbacks, not a physical connector or hardware Vulkan scanout. It covered the connector-status portion of [the hotplug fixture](../tools/profiling/vkms-hotplug.py), not its separate GTK controls test.
+
+### ADR 031 — Preserve each producer’s synchronization in mixed surface trees
+
+A separately synchronized ARGB child initially forced the whole tree through GLES. Capture one ordered list of visible layers, retaining full mapping and committed damage for each. Import each eligible PRIME attachment with its own explicit acquire point and wait on all those points in the graphics submission, separately from WSI acquisition. Return ownership of every imported source after sampling. The waits, source textures and attachment references survive through command completion. The per-output semaphore pool grows only to the bounded layer count, and only SHM layers consume the upload budget. If two attachments refer to the same backing allocation, do not attempt to acquire that allocation twice: compose the original tree on GLES.
+
+On RADV NAVI10 the [synchronized child fixture](RUNNING.md#vulkan-composition-check) verified all of the following at five scales, including a mapped disconnect and replacement:
+
+- An opaque PRIME root, moving SHM child and translucent PRIME child sampled 135 times and correctly composed 65 rescaled controls.
+- A fresh XBGR root and two PRIME children sampled 200 times with no child staging. Of 175 post-initial updates in completed runs, 160 used partial repairs.
+- Distinct child buffers aliasing a single allocation composed all 200 frames on GLES and matched the RGB oracle. The non-aliased transformed fixture also matched the GLES and blit references at 100%.
+
+The child fixture delayed each child’s first acquire, required its release point to stay pending while mapped, and checked retirement after removal. It does not establish hardware overlay support or represent a frame-rate benchmark.

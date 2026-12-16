@@ -688,11 +688,12 @@ impl Render {
             && let Some(client) = &desktop.sampled_client
             && vulkan.present_client(client, size)?
         {
-            let route = match (client.prime_root.is_some(), client.layers.len()) {
-                (true, 0) => "vulkan-fullscreen-client",
-                (true, _) => "vulkan-fullscreen-mixed",
-                (false, 1) => "vulkan-fullscreen-shm",
-                (false, _) => "vulkan-fullscreen-shm-tree",
+            let route = match (client.staged().count(), client.layers.len()) {
+                (0, 1) => "vulkan-fullscreen-client",
+                (0, _) => "vulkan-fullscreen-prime-tree",
+                (1, 1) => "vulkan-fullscreen-shm",
+                (n, total) if n == total => "vulkan-fullscreen-shm-tree",
+                _ => "vulkan-fullscreen-mixed",
             };
             let client_pixels = vulkan.client_pixels();
             let uploads = crate::profiling::FrameUploads {

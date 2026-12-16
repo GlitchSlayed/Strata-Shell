@@ -14,6 +14,7 @@ use smithay::{
 
 pub(crate) struct SampledLayer {
     pub buffer: Buffer,
+    pub prime: Option<Dmabuf>,
     pub surface: Id,
     pub damage: DamageSnapshot<i32, BufferCoords>,
     pub opaque: bool,
@@ -87,19 +88,19 @@ impl LayerStamp {
 
 mod damage;
 
-/// An optional PRIME root followed by the SHM stack in paint order.
-/// Without PRIME, the first SHM layer is the opaque root.
+/// Opaque root followed by the visible children in paint order. Storage
+/// may vary by layer; the retained damage never owns an attachment.
 /// The original scene remains intact in case the worker must fall back.
 pub(crate) struct SampledScene {
     pub output_size: Size<i32, Physical>,
-    pub prime_root: Option<(SampledLayer, Dmabuf)>,
     pub layers: Vec<SampledLayer>,
 }
 
 /// Full device- and plane-specific checks remain on the rendering worker.
-fn sampleable_layout(layout: &Dmabuf) -> bool {
+fn sampleable_layout(layout: &Dmabuf, primary: bool) -> bool {
     layout.flags().is_empty()
-        && matches!(layout.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
+        && (matches!(layout.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
+            || (!primary && layout.format().code == Fourcc::Argb8888))
         && layout.format().modifier != Modifier::Invalid
         && (1..=4).contains(&layout.num_planes())
         && layout.offsets().next() == Some(0)
@@ -129,6 +130,12 @@ impl ClientScene {
 }
 
 impl SampledScene {
+    pub(crate) const LAYER_LIMIT: usize = 16;
+
+    pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
+        self.layers.iter().filter(|layer| layer.prime.is_none())
+    }
+
     pub(crate) fn capture(
         root: &WlSurface,
         tree: &SurfaceTreeSnapshot,
@@ -160,7 +167,7 @@ impl SampledScene {
                 continue;
             }
             // Bound descriptors independently of the total upload byte budget.
-            if layers.len() >= 16 {
+            if layers.len() >= Self::LAYER_LIMIT {
                 return None;
             }
             // NEAREST is exact only for a texel-aligned 1:1 mapping. A
@@ -176,18 +183,14 @@ impl SampledScene {
             {
                 return None;
             }
-            let prime = if primary {
-                smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok()
-            } else {
-                None
-            };
+            let prime = smithay::wayland::dmabuf::get_dmabuf(view.buffer).ok();
             let opaque = if let Some(layout) = prime {
                 // PRIME uses the same validated, integer-aligned source and
                 // destination mapping as SHM. Check the full import extent.
-                if !sampleable_layout(layout) || layout.size() != view.dimensions {
+                if !sampleable_layout(layout, primary) || layout.size() != view.dimensions {
                     return None;
                 }
-                true
+                layout.format().code != Fourcc::Argb8888
             } else {
                 with_buffer_contents(view.buffer, |_, _, info| {
                     let xrgb = info.format == Format::Xrgb8888;
@@ -197,7 +200,7 @@ impl SampledScene {
                 })
                 .ok()??
             };
-            // Only an unattenuated XRGB layer proves coverage. Unknown or
+            // Only an unattenuated opaque layer proves coverage. Unknown or
             // translucent regions, even a one-pixel gap, preserve the layer
             // below. Always retain the opaque root as the replacement pass.
             if !primary && opaque && view.opacity == 1.0 {
@@ -205,6 +208,7 @@ impl SampledScene {
             }
             let layer = SampledLayer {
                 buffer: view.buffer.clone(),
+                prime: prime.cloned(),
                 surface: Id::from_wayland_resource(surface),
                 damage: view.damage.clone(),
                 opaque,
@@ -214,21 +218,12 @@ impl SampledScene {
                 opacity: view.opacity,
                 bounds,
             };
-            if let Some(layout) = prime {
-                layers.reverse();
-                return Some(Self {
-                    output_size: pixels,
-                    prime_root: Some((layer, layout.clone())),
-                    layers,
-                });
-            }
             layers.push(layer);
             if primary {
                 // The opaque root completely occludes all lower siblings.
                 layers.reverse();
                 return Some(Self {
                     output_size: pixels,
-                    prime_root: None,
                     layers,
                 });
             }
