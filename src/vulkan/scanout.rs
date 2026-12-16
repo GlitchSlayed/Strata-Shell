@@ -234,6 +234,14 @@ impl NativeOutput {
         )
         .into())
     }
+    pub(crate) fn preferred_imports(
+        &self,
+        renderer: &mut GlesRenderer,
+        device: libc::dev_t,
+    ) -> smithay::backend::allocator::format::FormatSet {
+        super::modifiers::client_formats(&self.gpu, &self.device.0, renderer, device)
+    }
+
     pub(crate) fn layouts(&self) -> Result<[Dmabuf; 2], Error> {
         Ok([self.slots[0].export()?, self.slots[1].export()?])
     }

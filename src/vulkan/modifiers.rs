@@ -2,8 +2,9 @@
 use super::{Error, PhysicalDevice, external_image, vk};
 use smithay::backend::{
     allocator::{
-        Buffer, Fourcc, Modifier,
+        Buffer, Format, Fourcc, Modifier,
         dmabuf::{AsDmabuf, Dmabuf},
+        format::FormatSet,
         gbm::{GbmBuffer, GbmDevice},
     },
     renderer::{Bind, gles::GlesRenderer},
@@ -103,9 +104,135 @@ fn imports(
     Ok(vulkan)
 }
 
+/// Ask for concrete client allocations on the same render node as EGL.
+/// A sampleability bit alone does not check GBM plane layout, external memory
+/// binding or fallback import. These small probes never access client pixels.
+pub(super) fn client_formats(
+    gpu: &PhysicalDevice,
+    device: &smithay::reexports::ash::Device,
+    renderer: &mut GlesRenderer,
+    main_device: libc::dev_t,
+) -> FormatSet {
+    use smithay::backend::renderer::{ImportDma, Renderer};
+    let probe = || -> Result<_, Error> {
+        let node = gpu.render_node()?.ok_or("no Vulkan render node")?;
+        if node.dev_id() != main_device {
+            return Err("Vulkan and EGL render nodes differ".into());
+        }
+        let path = node.dev_path().ok_or("no Vulkan render path")?;
+        Ok(GbmDevice::new(
+            std::fs::File::options().read(true).write(true).open(path)?,
+        )?)
+    };
+    let gbm = match probe() {
+        Ok(device) => device,
+        Err(error) => {
+            eprintln!("No preferred client layouts; preserving EGL feedback: {error}");
+            return FormatSet::default();
+        }
+    };
+    let formats = renderer.dmabuf_formats();
+    let preferred = probe_layouts(&formats, |candidate| {
+        let mut check = || -> Result<(), Error> {
+            let object = gbm.create_buffer_object_with_modifiers::<()>(
+                256,
+                256,
+                candidate.code,
+                [candidate.modifier].into_iter(),
+            )?;
+            let allocation = GbmBuffer::from_bo(object, false);
+            let buffer = allocation.export()?;
+            if buffer.format() != candidate || buffer.offsets().next() != Some(0) {
+                return Err("unexpected layout".into());
+            }
+            let image = super::dmabuf::Imported::new(
+                gpu,
+                device,
+                buffer.clone(),
+                vk::ImageUsageFlags::SAMPLED,
+            )?;
+            if !image
+                .tiling_features
+                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+            {
+                return Err("missing linear filtering".into());
+            }
+            drop(renderer.import_dmabuf(&buffer, None)?);
+            Ok(())
+        };
+        if let Err(error) = check() {
+            eprintln!(
+                "Not preferring client layout {:?} {:#018x}: {error}",
+                candidate.code,
+                u64::from(candidate.modifier)
+            );
+            return false;
+        }
+        true
+    });
+    if let Err(error) = renderer.cleanup_texture_cache() {
+        eprintln!("Unable to retire client layout probes: {error}");
+        return FormatSet::default();
+    }
+    eprintln!(
+        "Vulkan client feedback: {} preferred sampling layouts, {} total EGL layouts",
+        preferred.iter().count(),
+        formats.iter().count()
+    );
+    preferred
+}
+
+fn probe_layouts(formats: &FormatSet, mut verify: impl FnMut(Format) -> bool) -> FormatSet {
+    // Bound startup work even on drivers with a long modifier list. Anything
+    // we did not test stays available in the regular fallback tranche.
+    [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888]
+        .into_iter()
+        .flat_map(|code| {
+            formats
+                .iter()
+                .copied()
+                .filter(move |f| f.code == code && f.modifier != Modifier::Invalid)
+                .take(8)
+        })
+        .filter(|format| verify(*format))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_preferences_require_probed_explicit_sampling_layouts() {
+        let candidates = [
+            Fourcc::Xrgb8888,
+            Fourcc::Argb8888,
+            Fourcc::Xbgr8888,
+            Fourcc::Nv12,
+        ];
+        let all: FormatSet = candidates
+            .into_iter()
+            .flat_map(|code| {
+                [Modifier::Invalid, Modifier::Linear]
+                    .into_iter()
+                    .map(move |modifier| Format { code, modifier })
+            })
+            .collect();
+        let mut tried = Vec::new();
+        let chosen = probe_layouts(&all, |f| {
+            tried.push(f);
+            f.code != Fourcc::Xbgr8888
+        });
+        assert_eq!(tried.len(), 3);
+        assert!(tried.iter().all(|f| f.modifier == Modifier::Linear));
+        assert_eq!(chosen.iter().count(), 2);
+        assert!(
+            chosen
+                .iter()
+                .all(|f| all.contains(f) && f.code != Fourcc::Xbgr8888)
+        );
+        assert_eq!(probe_layouts(&all, |_| false).iter().count(), 0);
+    }
 
     #[test]
     fn keeps_only_common_explicit_layouts_with_a_stable_linear_preference() {

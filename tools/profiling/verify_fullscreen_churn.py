@@ -265,7 +265,8 @@ def run(args, disconnect):
         route = "vulkan-fullscreen-prime-tree"
     before = len(read_route(args.trace))
     cmd = ["timeout", "90s", args.client, "--fullscreen-churn", args.node]
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+    env = dict(os.environ, STRATA_TEST_PRESENTER=args.presenter)
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as p:
         try:
             if p.stdout.readline().strip() != "linux-drm-syncobj-v1 advertised: true":
                 raise RuntimeError("Missing DRM timeline support")

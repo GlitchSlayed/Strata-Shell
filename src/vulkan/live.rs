@@ -345,6 +345,21 @@ impl Presentation {
         self.output.as_ref().map_or([0; 2], |o| o.client_pixels)
     }
 
+    pub(crate) fn preferred_imports(
+        &mut self,
+        device: libc::dev_t,
+    ) -> smithay::backend::allocator::format::FormatSet {
+        if self.sampled {
+            return super::modifiers::client_formats(
+                &self.gpu,
+                &self.device.0,
+                &mut self.renderer,
+                device,
+            );
+        }
+        Default::default()
+    }
+
     pub(crate) fn client_active(&self) -> bool {
         self.client_active
     }

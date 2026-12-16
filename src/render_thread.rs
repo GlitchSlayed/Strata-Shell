@@ -6,7 +6,7 @@ mod display_modes;
 use crate::{
     Smallvil,
     config::Config,
-    client_sync::{Import, ImportCapabilities},
+    client_sync::{Import, OutputImports},
     output_color::OutputColor,
     output_damage::DamageSet,
     transitions::Transitions,
@@ -379,7 +379,7 @@ impl Worker {
         output: Output,
         index: usize,
         done: Sender<Result<Done, String>>,
-    ) -> Result<(Self, ImportCapabilities), Error> {
+    ) -> Result<(Self, OutputImports), Error> {
         // Dispatch limits outstanding snapshots. Asset completions share the mailbox
         // so a sleeping renderer wakes even when the last snapshot was static.
         let (sender, receiver) = mpsc::channel();
@@ -402,7 +402,7 @@ impl Worker {
                         return;
                     }
                 };
-                let capabilities = ImportCapabilities::query(render.backend.renderer());
+                let capabilities = OutputImports::query(&mut render.backend, index == 0);
                 if ready.send(Ok((capabilities, render.trace.is_some(), software_renderer))).is_err() {
                     return;
                 }

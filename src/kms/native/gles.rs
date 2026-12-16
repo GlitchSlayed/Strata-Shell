@@ -194,6 +194,20 @@ impl Graphics {
         self.scanout.refresh_policy.apply(&output.adaptive_sync, value, &output.card);
     }
 
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn preferred_imports(
+        &mut self,
+        device: libc::dev_t,
+    ) -> smithay::backend::allocator::format::FormatSet {
+        if let Composition::Vulkan(output) = &self.composition
+            && std::env::var_os("STRATA_PROFILE_KMS_COMPOSE_ONLY").as_deref()
+                != Some(std::ffi::OsStr::new("1"))
+        {
+            return output.preferred_imports(&mut self.renderer, device);
+        }
+        Default::default()
+    }
+
     pub(crate) fn client_active(&self) -> bool {
         #[cfg(feature = "vulkan")]
         if let Composition::Vulkan(output) = &self.composition

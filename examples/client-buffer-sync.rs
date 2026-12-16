@@ -36,6 +36,8 @@ use wayland_protocols::{
 mod churn;
 #[path = "client-buffer-sync/cursor.rs"]
 mod cursor;
+#[path = "client-buffer-sync/feedback.rs"]
+mod feedback;
 #[path = "client-buffer-sync/filtered.rs"]
 mod filtered;
 #[path = "client-buffer-sync/fullscreen.rs"]
@@ -57,6 +59,7 @@ struct Client {
     xrgb_modifiers: Vec<u64>,
     xbgr_modifiers: Vec<u64>,
     argb_modifiers: Vec<u64>,
+    feedback: feedback::Report,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -140,6 +143,8 @@ impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
             modifier_lo,
         } = event
         {
+            let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
+            state.feedback.legacy.insert((format, value));
             let layouts = if format == DrmFourcc::Xrgb8888 as u32 {
                 &mut state.xrgb_modifiers
             } else if format == DrmFourcc::Xbgr8888 as u32 {
@@ -149,7 +154,6 @@ impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
             } else {
                 return;
             };
-            let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
             if !layouts.contains(&value) {
                 layouts.push(value);
             }

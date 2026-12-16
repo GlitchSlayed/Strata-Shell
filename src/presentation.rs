@@ -134,6 +134,17 @@ pub(crate) struct PresentedClient {
 
 impl Graphics {
     #[cfg(feature = "vulkan")]
+    pub(crate) fn preferred_imports(
+        &mut self,
+        device: libc::dev_t,
+    ) -> smithay::backend::allocator::format::FormatSet {
+        match self {
+            Self::Vulkan(presenter) => presenter.preferred_imports(device),
+            Self::Kms(native) => native.preferred_imports(device),
+            Self::Nested(_) => Default::default(),
+        }
+    }
+    #[cfg(feature = "vulkan")]
     pub(crate) fn present_client(
         &mut self,
         scene: &crate::client_scene::SampledScene,

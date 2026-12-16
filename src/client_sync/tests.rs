@@ -167,7 +167,7 @@ fn serve_configured(
     let mut state = Smallvil::new(&mut events, display, false, "test");
     state.enable_nested_cursors();
     state.kms_profile = profile;
-    capabilities.advertise(&mut state, validate);
+    capabilities.advertise(&mut state, validate, Default::default());
     let (server, client) = UnixStream::pair().unwrap();
     dh.insert_client(server, Arc::new(crate::state::ClientState::default()))
         .unwrap();

@@ -191,6 +191,9 @@ pub(super) fn run(
     }
     let gbm = GbmDevice::new(card.0.try_clone()?)?;
     let dma: dma::ZwpLinuxDmabufV1 = s.globals.bind(&q, 3..=3, ())?;
+    if let Ok(mode) = std::env::var("STRATA_TEST_PRESENTER") {
+        feedback::verify(s, node.dev_id(), mode == "sampled")?;
+    }
     let test_view = std::env::var("STRATA_TEST_PRIME_VIEW").as_deref() == Ok("1");
     let partial = std::env::var("STRATA_TEST_PRIME_DAMAGE").as_deref() == Ok("1");
     if test_view && (partial || s.surface.version() < 4) {
