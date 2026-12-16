@@ -941,7 +941,7 @@ impl Render {
             (!scene_damage.as_slice().is_empty() && scene_damage.as_slice() != [rect]).then_some(scene_damage)
         } else { None };
         let mut repair = DamageSet::from(rect);
-        let retained_output = matches!(self.backend, crate::presentation::Graphics::Kms(_));
+        let retained_output = self.backend.retains_composition(size);
         let (gpu, mut fb) = self.backend.bind(size)?;
         let speed = scene.config.animation_speed;
         self.stage

@@ -10,7 +10,7 @@ from PIL import Image, ImageChops
 from lock_pixels import lock_image_matches
 
 
-def verify_lock_trace(rows):
+def verify_lock_trace(rows, *, retained=False):
     if len(rows) < 8:
         raise ValueError("Incomplete trace of protected transitions")
     if any(row["view"] != "lock" for row in rows):
@@ -18,6 +18,15 @@ def verify_lock_trace(rows):
     for row in (rows[0], rows[-1]):
         if int(row["damage_pixels"]) != 1280 * 800 or int(row["repair_pixels"]) != 1280 * 800:
             raise ValueError("The blank lock frame did not fully replace the client")
+    if retained:
+        # A single DMA-BUF holds the previous GLES result. Swapchain history
+        # is separate; the trace here accounts for the composition target.
+        sizes = [(int(row["damage_pixels"]), int(row["repair_pixels"])) for row in rows]
+        if any(damage != repair or not 0 < damage <= 1280 * 800 for damage, repair in sizes):
+            raise ValueError(f"Unexpected retained lock-stage repair: {sizes}")
+        if not any(repair < 1280 * 800 for _, repair in sizes):
+            raise ValueError("Missing partial lock-stage repair")
+        return sum(p for _, p in sizes), len(sizes) * 1280 * 800
 
 
 def verify_full_resume(rows, expected):
@@ -153,7 +162,9 @@ def pause_client(process, args, read_submitted):
         frame("black after removal")
         next_client("still pending")
         rows = read_submitted(args.trace)
-        verify_lock_trace(rows[before:])
+        areas = verify_lock_trace(rows[before:], retained=args.presenter != "gles")
+        if areas:
+            print(f"Retained lock-stage repairs: {areas[0]} of {areas[1]} pixels")
         pipe.write(b"u")
     print(f"Verified protected black, translucent lock, restack and callback pause ({args.presenter} {args.units}/120)")
     return len(rows), saved

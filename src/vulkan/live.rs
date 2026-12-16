@@ -58,6 +58,7 @@ struct Output {
     client_pixels: [i64; 2],
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
+    stage_current: bool,
     size: Size<i32, Physical>,
     recreate: bool,
     ages: Vec<Option<usize>>,
@@ -291,6 +292,7 @@ impl Presentation {
             clients: ClientCache::default(),
             client_pixels: [0; 2],
             stage,
+            stage_current: false,
             size,
             frames,
             images: vec![],
@@ -326,6 +328,7 @@ impl Presentation {
         // Keep the imported image paired with its allocation across same-size rebuilds.
         if let Some(old) = self.output.as_mut().filter(|old| old.size == size) {
             std::mem::swap(&mut old.stage, &mut output.stage);
+            output.stage_current = old.stage_current;
             std::mem::swap(&mut old.source, &mut output.source);
         }
         self.output = Some(output);
@@ -373,6 +376,15 @@ impl Presentation {
             );
         }
         Default::default()
+    }
+
+    /// This single GLES DMA-BUF is retained between presents. It has no
+    /// EGL window age. Never carry its contents across a new allocation or
+    /// a client frame that bypassed the stage.
+    pub(crate) fn retains_composition(&self, size: Size<i32, Physical>) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.size == size && output.stage_current)
     }
 
     pub(crate) fn client_active(&self) -> bool {
@@ -691,6 +703,7 @@ impl Presentation {
             }
             output.ages[index as usize] = Some(1);
             output.history.presented(changed);
+            output.stage_current = client.is_none();
         }
         Ok(())
     }
@@ -737,6 +750,7 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
         let output = presenter.output.as_mut().unwrap();
         output.source = source;
         output.stage = stage;
+        output.stage_current = false;
         presenter.modifiers = vec![modifier];
         verify_frames(&mut presenter, 0)?;
     }
@@ -801,6 +815,9 @@ fn verify_frames(presenter: &mut Presentation, green: u8) -> Result<(), Error> {
         if i == 6 {
             presenter.output.as_mut().unwrap().recreate = true;
         }
+        if presenter.retains_composition(size) != (i != 0) {
+            return Err(format!("unexpected retained composition before bridge frame {i}").into());
+        }
         let rect = if i == 0 {
             Region::from_size(size)
         } else if i == 11 {
@@ -829,6 +846,11 @@ fn verify_frames(presenter: &mut Presentation, green: u8) -> Result<(), Error> {
             }
         }
         presenter.submit(&[rect])?;
+        if !presenter.retains_composition(size)
+            || presenter.retains_composition((size.w + 1, size.h).into())
+        {
+            return Err("bridge stage validity did not track the submitted extent".into());
+        }
     }
     if presenter.partial_checks == 0 {
         return Err("no partial swapchain repairs observed".into());

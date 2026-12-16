@@ -3,7 +3,6 @@ use super::{Done, Error, Render};
 use crate::{
     output_color::OutputColor,
     output_damage::{DamageHistory, DamageSet, MAX_DAMAGE_RECTS, Region},
-    presentation::Graphics,
     profiling::FrameOrigin,
     session_lock::LockUpdate,
 };
@@ -168,7 +167,7 @@ impl Render {
     ) -> Result<(), Error> {
         let start = self.trace.as_ref().map(|_| Instant::now());
         let output = Region::from_size(size);
-        let retained_output = matches!(self.backend, Graphics::Kms(_));
+        let retained_output = self.backend.retains_composition(size);
         if let Some(timer) = &mut self.gpu_trace {
             timer.begin(self.backend.renderer());
         }

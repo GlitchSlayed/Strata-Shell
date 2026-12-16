@@ -20,6 +20,18 @@ class ProtectedTrace(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "fully replace"):
                     verify_lock_trace(changed)
 
+    def test_retained_lock_stage_needs_a_real_partial_repair(self):
+        from verify_nested_lock import verify_lock_trace
+        rows = [self.full] * 8
+        with self.assertRaisesRegex(ValueError, "Missing partial"):
+            verify_lock_trace(rows, retained=True)
+        rows[3] = dict(self.full, damage_pixels=1024)
+        verify_lock_trace(rows)  # ordinary rotating EGL buffers can need a larger repair
+        with self.assertRaisesRegex(ValueError, "Unexpected retained"):
+            verify_lock_trace(rows, retained=True)
+        rows[3]["repair_pixels"] = "1024"
+        self.assertEqual(verify_lock_trace(rows, retained=True), (7169024, 8192000))
+
     def test_all_protected_submissions_must_be_present_and_locked(self):
         from verify_nested_lock import verify_lock_trace
         rows = [self.full] * 8

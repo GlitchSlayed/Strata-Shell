@@ -185,6 +185,16 @@ impl Graphics {
             Self::Kms(_) => CallbackClock::PageFlip,
         }
     }
+    /// True only for a composition target that still holds the preceding
+    /// output. The Vulkan swapchain has its own independent image ages.
+    pub(crate) fn retains_composition(&self, _size: Size<i32, Physical>) -> bool {
+        match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(presenter) => presenter.retains_composition(_size),
+            Self::Nested(_) => false,
+            Self::Kms(_) => true,
+        }
+    }
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
             #[cfg(feature = "vulkan")]
