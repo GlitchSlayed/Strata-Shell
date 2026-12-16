@@ -21,10 +21,7 @@ use smithay::{
     reexports::ash::Device,
     utils::{Physical, Size, Transform},
 };
-use std::{
-    fs::File,
-    os::fd::{AsRawFd, IntoRawFd},
-};
+use std::fs::File;
 
 // Field order keeps the physical device's instance alive through device and surface destruction.
 pub(crate) struct Presentation {
@@ -106,7 +103,6 @@ struct Output {
     chain: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     presented: Vec<vk::Semaphore>,
-    producers: Vec<vk::Semaphore>,
     frames: Frames,
     source: Transfer,
     shm: Option<ShmUpload>,
@@ -131,9 +127,6 @@ impl Drop for Output {
             }
             for view in self.views.drain(..) {
                 self.device.destroy_image_view(view, None);
-            }
-            for sem in self.producers.drain(..) {
-                self.device.destroy_semaphore(sem, None);
             }
             self.api.destroy_swapchain(self.chain, None);
         }
@@ -390,7 +383,6 @@ impl Presentation {
             images: vec![],
             views: vec![],
             presented: vec![],
-            producers: Vec::new(),
             recreate: false,
             ages: Vec::new(),
             history: DamageHistory::default(),
@@ -799,33 +791,8 @@ impl Presentation {
                 .semaphore(slot.acquired)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         ];
-        // The imported fence protects the stage or the client. WSI separately
-        // protects the acquired destination image.
+        waits.extend(slot.producer_waits(&self.gpu, device, acquires)?);
         unsafe {
-            // Each attachment must wait on its own committed acquire point.
-            // All waits retire at slot.wait before these semaphores are reused.
-            for (i, fd) in acquires.into_iter().enumerate() {
-                if i == output.producers.len() {
-                    output
-                        .producers
-                        .push(device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
-                }
-                let api =
-                    khr::external_semaphore_fd::Device::new(self.gpu.instance().handle(), device);
-                api.import_semaphore_fd(
-                    &vk::ImportSemaphoreFdInfoKHR::default()
-                        .semaphore(output.producers[i])
-                        .flags(vk::SemaphoreImportFlags::TEMPORARY)
-                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
-                        .fd(fd.as_raw_fd()),
-                )?;
-                let _ = fd.into_raw_fd();
-                waits.push(
-                    vk::SemaphoreSubmitInfo::default()
-                        .semaphore(output.producers[i])
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-                );
-            }
             let (index, suboptimal) = output.api.acquire_next_image(
                 output.chain,
                 3_000_000_000,

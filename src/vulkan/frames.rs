@@ -19,6 +19,7 @@ pub(super) struct Slot {
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     pub acquired: vk::Semaphore,
+    producers: Vec<vk::Semaphore>,
     release: Option<vk::Semaphore>,
     pub staging: vk::Buffer,
     memory: Allocation,
@@ -109,6 +110,9 @@ impl Drop for Frames {
                 }
                 self.device.destroy_command_pool(slot.pool, None);
                 self.device.destroy_semaphore(slot.acquired, None);
+                for semaphore in slot.producers.drain(..) {
+                    self.device.destroy_semaphore(semaphore, None);
+                }
                 if let Some(release) = slot.release {
                     self.device.destroy_semaphore(release, None);
                 }
@@ -185,6 +189,7 @@ impl Slot {
                 pool: ScopeGuard::into_inner(pool),
                 cmd,
                 acquired: ScopeGuard::into_inner(acquired),
+                producers: Vec::new(),
                 release: None,
                 fence: ScopeGuard::into_inner(fence),
                 staging: ScopeGuard::into_inner(staging),
@@ -223,15 +228,48 @@ impl Slot {
         Ok(&mut bytes[..self.capacity])
     }
 
-    /// Exchange sync_file ownership around a submission that reads or writes a
-    /// shared image. None represents an already-ready producer or a signaled -1
-    /// export. The slot's fence protects both binary semaphores on every path.
+    /// Import one temporary wait per committed attachment. The fence for this
+    /// slot retires them all before reuse. Keep WSI acquisition independent.
+    pub fn producer_waits(
+        &mut self,
+        gpu: &PhysicalDevice,
+        device: &Device,
+        acquires: impl IntoIterator<Item = OwnedFd>,
+    ) -> Result<Vec<vk::SemaphoreSubmitInfo<'static>>, Error> {
+        let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
+        let mut waits = Vec::new();
+        for (i, fd) in acquires.into_iter().enumerate() {
+            if i == self.producers.len() {
+                self.producers.push(unsafe {
+                    device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+                });
+            }
+            let semaphore = self.producers[i];
+            let import = vk::ImportSemaphoreFdInfoKHR::default()
+                .semaphore(semaphore)
+                .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+                .fd(fd.as_raw_fd());
+            unsafe { api.import_semaphore_fd(&import)? };
+            // Vulkan takes ownership only if the import succeeds.
+            let _ = fd.into_raw_fd();
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(semaphore)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            );
+        }
+        Ok(waits)
+    }
+
+    /// Exchange sync_file ownership around a submission that reads or writes
+    /// shared images. Empty waits mean ready producers; a -1 export is signaled.
     pub fn submit_external(
         &mut self,
         gpu: &PhysicalDevice,
         device: &Device,
         family: u32,
-        acquire: Option<OwnedFd>,
+        acquires: impl IntoIterator<Item = OwnedFd>,
     ) -> Result<Option<OwnedFd>, Error> {
         let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
         let handle = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
@@ -245,31 +283,15 @@ impl Slot {
                 semaphore
             }
         };
-        let submit_info = |semaphore| {
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        };
-        let wait = if let Some(fence) = acquire {
-            let import = vk::ImportSemaphoreFdInfoKHR::default()
-                .semaphore(self.acquired)
-                .flags(vk::SemaphoreImportFlags::TEMPORARY)
-                .handle_type(handle)
-                .fd(fence.as_raw_fd());
-            // Vulkan takes ownership only if the import succeeds.
-            unsafe {
-                api.import_semaphore_fd(&import)?;
-            }
-            let _ = fence.into_raw_fd();
-            Some(submit_info(self.acquired))
-        } else {
-            None
-        };
+        let waits = self.producer_waits(gpu, device, acquires)?;
+        let signal = vk::SemaphoreSubmitInfo::default()
+            .semaphore(release)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
         self.submit(
             device,
             unsafe { device.get_device_queue(family, 0) },
-            wait.as_slice(),
-            &[submit_info(release)],
+            &waits,
+            &[signal],
         )?;
         // SYNC_FD transfers the payload. The next use of this slot waits for
         // completion before signaling the now-unsignaled semaphore again.
