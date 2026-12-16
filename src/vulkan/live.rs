@@ -193,7 +193,11 @@ impl Presentation {
         } else {
             4
         };
-        let frames = Frames::new(&self.gpu, device, self.family, capacity)?;
+        let frames = if self.expected.is_some() {
+            Frames::for_readback(&self.gpu, device, self.family, capacity)?
+        } else {
+            Frames::new(&self.gpu, device, self.family, capacity)?
+        };
         let old = self
             .output
             .as_ref()
@@ -394,6 +398,15 @@ impl Presentation {
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     slot.staging,
                     &[copy],
+                );
+                let host = vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                    .dst_access_mask(vk::AccessFlags2::HOST_READ);
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().memory_barriers(&[host]),
                 );
                 end = end
                     .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)

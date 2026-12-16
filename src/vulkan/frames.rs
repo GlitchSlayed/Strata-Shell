@@ -32,6 +32,27 @@ impl Frames {
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::CpuToGpu)
+    }
+
+    /// A CPU pixel walk over write-combined upload memory can stall the
+    /// presentation loop. Readback slots prefer host-cached allocations.
+    pub fn for_readback(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::GpuToCpu)
+    }
+
+    fn with_staging(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        capacity: usize,
+        location: MemoryLocation,
+    ) -> Result<Self, Error> {
         let allocator = super::allocator(gpu, device)?;
         let mut frames = Self {
             device: device.clone(),
@@ -40,9 +61,13 @@ impl Frames {
             next: 0,
         };
         for _ in 0..2 {
-            frames
-                .slots
-                .push(Slot::new(device, &mut frames.allocator, family, capacity)?);
+            frames.slots.push(Slot::new(
+                device,
+                &mut frames.allocator,
+                family,
+                capacity,
+                location,
+            )?);
         }
         Ok(frames)
     }
@@ -91,6 +116,7 @@ impl Slot {
         allocator: &mut Allocator,
         family: u32,
         capacity: usize,
+        location: MemoryLocation,
     ) -> Result<Self, Error> {
         // Guards unwind partially constructed slots before the allocator or device is released.
         unsafe {
@@ -126,9 +152,13 @@ impl Slot {
                 |buffer| device.destroy_buffer(buffer, None),
             );
             let memory = allocator.allocate(&AllocationCreateDesc {
-                name: "frame upload",
+                name: if location == MemoryLocation::GpuToCpu {
+                    "frame readback"
+                } else {
+                    "frame upload"
+                },
                 requirements: device.get_buffer_memory_requirements(*staging),
-                location: MemoryLocation::CpuToGpu,
+                location,
                 linear: true,
                 allocation_scheme: AllocationScheme::DedicatedBuffer(*staging),
             })?;

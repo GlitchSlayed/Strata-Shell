@@ -151,6 +151,15 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json dbus-run-session -- ./tools
 
 The validation layers must be installed. The script checks that the loader inserted the Khronos device layer and fails on validation errors or synchronization hazards. Adjust the filename for your distribution.
 
+For **headless nested** tests install Weston with GL and kiosk-shell support, the Khronos validation layers, and `dbus-run-session`. The following commands use the debug build made above (or set `STRATA_SHELL_BIN` to another build). Each run starts a private GL Wayland host, a nested Strata compositor and the diagnostic client. It does not connect to the desktop's Wayland socket. The outer EGL host must support hardware rendering even when the Vulkan client uses software.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --bridge
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/check-vulkan-nested.sh
+```
+
+`--bridge` additionally checks GLES-to-Vulkan partial repairs and swapchain replacement on a compatible render node. The software-only Vulkan check skips the bridge and does not establish DMA-BUF support.
+
 ## Provenance
 
 Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.
