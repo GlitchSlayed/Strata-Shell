@@ -33,7 +33,7 @@ class FullscreenPresenter(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_route("sampled", "tree", [name], 0)
         with self.assertRaises(ValueError):
-            check_route("sampled", "transformed", route, 0)
+            check_route("sampled", "resized", route, 0)
 
     def test_tree_preserves_premultiplied_alpha_order_and_clipping(self):
         blue = (16, 64, 128)
@@ -46,6 +46,18 @@ class FullscreenPresenter(unittest.TestCase):
         self.assertEqual(clipped.getpixel((1248, 783)), pattern(6).getpixel((1248, 783)))
         self.assertEqual(clipped.getpixel((1279, 799)), (229, 42, 23))
         self.assertEqual(expected_frame(7).tobytes(), pattern(0).tobytes())
+
+    def test_non_square_sources_exercise_all_orientations_and_crop(self):
+        # Green and blue at the top left identify the source corner.
+        corners = [(0, 0), (0, 24), (84, 46), (82, 0),
+                   (84, 0), (0, 0), (0, 46), (82, 24)]
+        for stage, corner in enumerate(corners, 10):
+            frame = expected_frame(stage)
+            self.assertEqual(frame.size, (1280, 800))
+            self.assertEqual(frame.getpixel((0, 0))[1:], corner, f"stage {stage}")
+        self.assertEqual(expected_frame(18).getpixel((0, 0))[1:], (5, 9))
+        self.assertEqual(expected_frame(18).getpixel((1279, 799))[1:], (89, 55))
+        self.assertEqual(expected_frame(19).getcolors(), [(1280 * 800, (33, 164, 89))])
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

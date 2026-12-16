@@ -688,7 +688,7 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
 #[cfg(feature = "vulkan")]
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
-fn fullscreen_shm_captures_children_but_rejects_crop_rotation_and_translucent_root() {
+fn fullscreen_shm_captures_children_and_rotation_but_rejects_rescale_and_translucent_root() {
     use crate::client_scene::ShmScene;
     use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
     use smithay::wayland::compositor::get_parent;
@@ -710,7 +710,7 @@ fn fullscreen_shm_captures_children_but_rejects_crop_rotation_and_translucent_ro
             let tree = SurfaceTreeSnapshot::capture(root);
             let candidate = |pixels| ShmScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
             let layers = candidate((64, 64).into()).map_or(0, |scene| scene.layers.len());
-            assert_eq!(layers, [1, 2, 1, 0, 0, 1, 0][step], "step {step}");
+            assert_eq!(layers, [1, 2, 1, 1, 0, 1, 0, 1, 0][step], "step {step}");
             assert!(candidate((63, 64).into()).is_none());
             assert!(ShmScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25).is_none());
             step += 1;
@@ -744,7 +744,16 @@ fn fullscreen_shm_captures_children_but_rejects_crop_rotation_and_translucent_ro
             viewport.set_destination(64, 64);
             root.commit();
             s.check(0, 2);
+            let larger = s.shm_file_with_format(72, 80, wl_shm::Format::Xrgb8888).0;
+            root.attach(Some(&larger), 0, 0);
+            viewport.set_source(1., 2., 64., 64.);
+            root.commit();
+            s.check(0, 2);
+            viewport.set_source(1.5, 2., 64., 64.);
+            root.commit();
+            s.check(0, 2);
             viewport.destroy();
+            root.attach(Some(&rgb), 0, 0);
             root.commit();
             s.check(0, 2);
             root.attach(Some(&alpha), 0, 0);
@@ -756,9 +765,10 @@ fn fullscreen_shm_captures_children_but_rejects_crop_rotation_and_translucent_ro
             rgb.destroy();
             alpha.destroy();
             overlay.destroy();
+            larger.destroy();
         },
     );
-    assert_eq!(step, 7);
+    assert_eq!(step, 9);
 }
 
 #[test]

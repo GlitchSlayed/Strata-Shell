@@ -128,6 +128,21 @@ impl SurfaceContent {
 // A dispatch-thread hint on the root. It owns no surfaces or buffer references.
 struct LastMappedCount(Cell<usize>);
 
+/// Sampling metadata from a retained attachment before texture import.
+#[derive(Debug)]
+pub struct SurfaceBufferView<'a> {
+    /// Attachment at snapshot time.
+    pub buffer: &'a Buffer,
+    /// Full raster size before any crop or rotation.
+    pub dimensions: Size<i32, BufferCoords>,
+    /// Viewport source rectangle in the original raster's coordinates.
+    pub source: Rectangle<f64, BufferCoords>,
+    /// Transformation applied when mapping the raster to the destination.
+    pub transform: Transform,
+    /// Multiplier applied to the premultiplied color and alpha channels.
+    pub opacity: f32,
+}
+
 struct SurfaceNode {
     surface: wl_surface::WlSurface,
     offset: Point<i32, Logical>,
@@ -208,21 +223,24 @@ impl SurfaceTreeSnapshot {
         self.0.iter().map(|node| &node.content.buffer)
     }
 
-    /// Retained buffers whose entire raster is visible without a source crop,
-    /// transform or alpha modifier, in the same order as [Self::destinations].
-    /// An ineligible node yields `None` rather than shifting later entries.
-    /// Callers still need to check destination scaling and buffer formats.
-    pub fn unmodified_buffers(&self) -> impl ExactSizeIterator<Item = Option<&Buffer>> {
+    /// Geometry and sampling metadata for the captured buffers, in the same
+    /// order as [Self::surfaces]. No texture import or live state is required.
+    pub fn buffer_views(&self) -> impl ExactSizeIterator<Item = SurfaceBufferView<'_>> {
         self.0.iter().map(|node| {
             let content = &node.content;
-            let full = content.buffer_dimensions.to_f64().to_logical(
-                f64::from(content.buffer_scale),
-                content.buffer_transform,
-            );
-            (content.buffer_transform == Transform::Normal
-                && content.alpha_multiplier == 1.
-                && content.view.src == Rectangle::from_size(full))
-                .then_some(&content.buffer)
+            let logical = content.buffer_dimensions
+                .to_logical(content.buffer_scale, content.buffer_transform);
+            SurfaceBufferView {
+                buffer: &content.buffer,
+                dimensions: content.buffer_dimensions,
+                source: content.view.src.to_buffer(
+                    f64::from(content.buffer_scale),
+                    content.buffer_transform,
+                    &logical.to_f64(),
+                ),
+                transform: content.buffer_transform,
+                opacity: content.alpha_multiplier,
+            }
         })
     }
 

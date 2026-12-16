@@ -12,7 +12,7 @@ pub(super) fn solid(session: &Session, width: i32, height: i32, color: u32) -> R
     pixel_buffer(session, width, height, &pixels)
 }
 
-fn pixel_buffer(
+pub(super) fn pixel_buffer(
     session: &Session,
     width: i32,
     height: i32,

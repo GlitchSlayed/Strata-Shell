@@ -30,6 +30,10 @@ pub(crate) fn physical_bounds(
 #[cfg(feature = "vulkan")]
 pub(crate) struct ShmLayer {
     pub buffer: smithay::backend::renderer::utils::Buffer,
+    pub raster: Size<i32, smithay::utils::Buffer>,
+    pub source: Rectangle<i32, smithay::utils::Buffer>,
+    pub transform: smithay::utils::Transform,
+    pub opacity: f32,
     pub bounds: Rectangle<i32, Physical>,
 }
 
@@ -83,15 +87,16 @@ impl ShmScene {
         let mut layers = Vec::new();
         // These iterators share the very same applied attachment snapshot used
         // by the GLES fallback. No live surface state is queried on the worker.
-        for ((surface, rect), buffer) in tree
+        for ((surface, rect), view) in tree
             .surfaces()
             .zip(tree.destinations())
-            .zip(tree.unmodified_buffers())
+            .zip(tree.buffer_views())
         {
             let primary = surface == root;
             let bounds = physical_bounds(rect.loc, rect.size, scale);
             if primary {
-                if rect.size != logical || bounds != output {
+                if rect.size != logical || bounds.loc != output.loc || !bounds.contains_rect(output)
+                {
                     return None;
                 }
             } else if bounds.is_empty() || !bounds.overlaps(output) {
@@ -101,17 +106,33 @@ impl ShmScene {
             if layers.len() >= 16 {
                 return None;
             }
-            let buffer = buffer?;
-            let eligible = with_buffer_contents(buffer, |_, _, info| {
+            // NEAREST is exact only for a texel-aligned 1:1 mapping. A
+            // fractional source or actual resize stays with GLES filtering.
+            let source = view.source.to_i32_round::<i32>();
+            let oriented = view.transform.transform_size(source.size);
+            if source.to_f64() != view.source
+                || source.is_empty()
+                || !Rectangle::from_size(view.dimensions).contains_rect(source)
+                || (oriented.w, oriented.h) != (bounds.size.w, bounds.size.h)
+                || !(0.0..=1.0).contains(&view.opacity)
+                || (primary && view.opacity != 1.)
+            {
+                return None;
+            }
+            let eligible = with_buffer_contents(view.buffer, |_, _, info| {
                 (info.format == Format::Xrgb8888 || (!primary && info.format == Format::Argb8888))
-                    && (info.width, info.height) == (bounds.size.w, bounds.size.h)
+                    && (info.width, info.height) == view.dimensions.into()
             })
             .ok()?;
             if !eligible {
                 return None;
             }
             layers.push(ShmLayer {
-                buffer: buffer.clone(),
+                buffer: view.buffer.clone(),
+                raster: view.dimensions,
+                source,
+                transform: view.transform,
+                opacity: view.opacity,
                 bounds,
             });
             if primary {

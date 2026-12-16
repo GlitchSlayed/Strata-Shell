@@ -11,6 +11,20 @@ from verify_fullscreen_churn import pattern, read_route
 
 
 def expected_frame(stage):
+    if 10 <= stage <= 17:
+        orientation = (
+            None, Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_180,
+            Image.Transpose.ROTATE_90, Image.Transpose.FLIP_LEFT_RIGHT,
+            Image.Transpose.TRANSPOSE, Image.Transpose.FLIP_TOP_BOTTOM,
+            Image.Transpose.TRANSVERSE,
+        )[stage - 10]
+        size = (800, 1280) if stage % 2 else (1280, 800)
+        raster = pattern(stage % 7, size)
+        return raster if orientation is None else raster.transpose(orientation)
+    if stage == 18:
+        return pattern(stage % 7, (1293, 815)).crop((5, 9, 1285, 809))
+    if stage == 19:
+        return Image.new("RGB", (1280, 800), (33, 164, 89))
     expected = pattern(stage % 7)
     # Composite straight red at half opacity to independently predict the
     # client's premultiplied ARGB sample. Pillow also clips at image edges.
@@ -66,7 +80,7 @@ def main(args):
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         try:
             sources = ("prime", "shm", "shm", "shm", "tree", "tree", "tree", "shm",
-                       "transformed", "argb", "shm")
+                       "tree", "argb") + ("shm",) * 9 + ("resized", "shm")
             for stage, source in enumerate(sources):
                 expected = f"fullscreen {source} 1280 800"
                 for line in process.stdout:
@@ -86,7 +100,7 @@ def main(args):
         finally:
             if process.poll() is None:
                 process.terminate()
-    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, transform and ARGB fallback matched 11,264,000 pixels and all routes")
+    print(f"{args.mode}: fullscreen PRIME, XRGB, stacked SHM, all transforms, crop and fallbacks matched {len(sources) * 1280 * 800:,} pixels and all routes")
 
 
 if __name__ == "__main__":

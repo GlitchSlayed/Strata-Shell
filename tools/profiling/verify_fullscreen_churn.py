@@ -15,9 +15,9 @@ def read_route(trace):
                 if row["submitted"] == "1" and row["origin"] == "dispatch"]
 
 
-def pattern(stage):
+def pattern(stage, size=(1280, 800)):
     # Independent RGB oracle for client-buffer-sync/scanout.rs::paint.
-    width, height = 1280, 800
+    width, height = size
     red = Image.new("L", (width, height), 41 + 27 * stage)
     green = Image.frombytes("L", red.size, bytes(x % 239 for x in range(width)) * height)
     blue = Image.frombytes("L", red.size, b"".join(bytes([y % 251]) * width for y in range(height)))
@@ -30,8 +30,16 @@ def expected_pixels(point):
     return pattern(point % 7)
 
 
-def pixels(capture, point):
-    expected = expected_pixels(point)
+def rotated_pixels(index, raster):
+    orientation = (None, Image.Transpose.ROTATE_270,
+                   Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_90)[index]
+    expected = pattern(index, raster if index % 2 == 0 else raster[::-1])
+    if orientation is not None:
+        expected = expected.transpose(orientation)
+    return expected.crop((0, 0, 1280, 800))
+
+
+def pixels(capture, point, expected):
     deadline = time.monotonic() + 4
     while True:
         data = subprocess.check_output(["bash", capture], timeout=5)
@@ -95,10 +103,11 @@ def run(args, disconnect):
                 line = p.stdout.readline().strip()
                 if line != f"frame {point} {size}":
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
-                pixels(args.capture, point)
+                pixels(args.capture, point, expected_pixels(point))
                 routes = read_route(args.trace)
                 direct = routes[-1] == "vulkan-fullscreen-client" if routes else False
-                if len(routes) <= before or direct == scaled or routes[-1] == "vulkan-fullscreen-shm":
+                if (len(routes) <= before or direct == scaled
+                        or (scaled and routes[-1].startswith("vulkan-fullscreen-"))):
                     raise ValueError(f"Frame {point}: unexpected route {routes[-3:]}")
                 sampled += int(direct)
                 before = len(routes)
@@ -109,6 +118,18 @@ def run(args, disconnect):
                 p.stdin.write("\n")
                 p.stdin.flush()
             else:
+                for index in range(4):
+                    width, height = raster if index % 2 == 0 else raster[::-1]
+                    line = p.stdout.readline().strip()
+                    if line != f"rotated {index} {width} {height}":
+                        raise ValueError(f"Unexpected SHM rotation {index}: {line!r}")
+                    pixels(args.capture, 37 + index, rotated_pixels(index, raster))
+                    routes = read_route(args.trace)
+                    if len(routes) <= before or routes[-1] != "vulkan-fullscreen-shm":
+                        raise ValueError(f"Rotation {index}: unexpected route {routes[-3:]}")
+                    before = len(routes)
+                    p.stdin.write("\n")
+                    p.stdin.flush()
                 if p.stdout.readline().strip() != "36 releases verified":
                     raise RuntimeError("Final release missing")
             if p.wait(timeout=6) != 0:
@@ -131,4 +152,4 @@ if __name__ == "__main__":
     print(f"Fullscreen routes: {interrupted + complete} sampled, {40 - interrupted - complete} composed")
     low, high = check_descriptors(counts)
     print(f"Compositor descriptor range after warm-up: {low} to {high}")
-    print(f"Verified 40 fullscreen frames at {args.units / 1.2:.0f}%, 36 ordered releases and a fresh client after disconnect")
+    print(f"Verified 40 fullscreen frames plus 4 SHM rotations at {args.units / 1.2:.0f}%, 36 ordered releases and a fresh client after disconnect")

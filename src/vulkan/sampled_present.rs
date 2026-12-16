@@ -58,8 +58,48 @@ impl Destination<'_> {
 
 pub(super) struct LayerTexture {
     pub source: Source,
-    pub position: vk::Offset2D,
+    pub sample: Sample,
     pub range: std::ops::Range<usize>,
+}
+
+/// Map destination edges to the underlying raster, not to the cropped
+/// viewport. A rotation is inverted for texture lookup; a reflection is its
+/// own inverse. Keep negative origins intact so clipping preserves UV phase.
+pub(super) fn shm_sample(layer: &crate::client_scene::ShmLayer) -> Sample {
+    use smithay::utils::{Buffer, Point};
+    let mapping = if layer.transform.flipped() {
+        layer.transform
+    } else {
+        layer.transform.invert()
+    };
+    let dimensions = mapping.transform_size(layer.source.size);
+    let texel = |x, y| {
+        let point: Point<i32, Buffer> = (x, y).into();
+        let pos = layer.source.loc + mapping.transform_point_in(point, &dimensions);
+        [
+            pos.x as f32 / layer.raster.w as f32,
+            pos.y as f32 / layer.raster.h as f32,
+        ]
+    };
+    let origin = texel(0, 0);
+    let delta = |edge: [f32; 2]| [edge[0] - origin[0], edge[1] - origin[1]];
+    let bounds = layer.bounds;
+    Sample {
+        bounds: vk::Rect2D {
+            offset: vk::Offset2D {
+                x: bounds.loc.x,
+                y: bounds.loc.y,
+            },
+            extent: vk::Extent2D {
+                width: bounds.size.w as u32,
+                height: bounds.size.h as u32,
+            },
+        },
+        origin,
+        dx: delta(texel(dimensions.w, 0)),
+        dy: delta(texel(0, dimensions.h)),
+        opacity: layer.opacity,
+    }
 }
 
 pub(super) enum Client<'a> {
@@ -110,13 +150,31 @@ impl Sampled {
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
-        let (client, overlays) = match client {
-            Some(Client::Prime(source)) => (Some(source), &[][..]),
+        let mut root_sample = Sample {
+            bounds: area,
+            origin: [0., 1.],
+            dx: [1., 0.],
+            dy: [0., -1.],
+            opacity: 1.,
+        };
+        let (source, overlays) = match client {
+            Some(Client::Prime(source)) => {
+                // Client rasters start at the top. Trim rounding overhang at
+                // the right/bottom rather than stretching the extra texels.
+                if source.extent.width < extent.width || source.extent.height < extent.height {
+                    return Err("fullscreen image cannot cover the output".into());
+                }
+                root_sample.origin = [0., 0.];
+                root_sample.dx = [extent.width as f32 / source.extent.width as f32, 0.];
+                root_sample.dy = [0., extent.height as f32 / source.extent.height as f32];
+                (source, &[][..])
+            }
             Some(Client::Shm(layers)) => {
                 let (root, children) = layers.split_first().ok_or("empty SHM scene")?;
-                (Some(&root.source), children)
+                root_sample = root.sample;
+                (&root.source, children)
             }
-            None => (None, &[][..]),
+            None => (&self.source, &[][..]),
         };
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
@@ -124,44 +182,12 @@ impl Sampled {
             .len()
             .checked_sub(TEXTURE_STRIDE * (1 + overlays.len()))
             .ok_or("missing sample instance")?;
-        // Wayland buffers start at the top. With fractional output scale the
-        // configured logical width can imply an extra physical column or row.
-        // Preserve the 1:1 texel phase, cutting only the right/bottom overhang.
-        let (source, origin, dx, dy) = if let Some(client) = client {
-            if client.extent.width < extent.width || client.extent.height < extent.height {
-                return Err("fullscreen image cannot cover the output".into());
-            }
-            let u = extent.width as f32 / client.extent.width as f32;
-            let v = extent.height as f32 / client.extent.height as f32;
-            (client, [0., 0.], [u, 0.], [0., v])
-        } else {
-            (&self.source, [0., 1.], [1., 0.], [0., -1.])
-        };
-        Sample {
-            bounds: area,
-            origin,
-            dx,
-            dy,
-            opacity: 1.,
-        }
-        .pack(&mut data[offset..offset + TEXTURE_STRIDE], extent);
+        root_sample.pack(&mut data[offset..offset + TEXTURE_STRIDE], extent);
         for (record, layer) in data[offset + TEXTURE_STRIDE..]
             .chunks_exact_mut(TEXTURE_STRIDE)
             .zip(overlays)
         {
-            // Keep the full translated rectangle, including negative origins:
-            // the scissor clips it without stretching the surviving texels.
-            Sample {
-                bounds: vk::Rect2D {
-                    offset: layer.position,
-                    extent: layer.source.extent,
-                },
-                origin: [0., 0.],
-                dx: [1., 0.],
-                dy: [0., 1.],
-                opacity: 1.,
-            }
-            .pack(record, extent);
+            layer.sample.pack(record, extent);
         }
         let cmd = slot.cmd;
         let [begin, end] = target.barriers(preserved);

@@ -66,7 +66,7 @@ impl ShmUpload {
                 .zip(&scene.layers)
                 .all(|(texture, layer)| {
                     let extent = texture.source.extent;
-                    (extent.width as i32, extent.height as i32) == layer.bounds.size.into()
+                    (extent.width as i32, extent.height as i32) == layer.raster.into()
                 })
     }
 }
@@ -515,8 +515,7 @@ impl Presentation {
             return Ok(false);
         }
         let limit = self.gpu.limits().max_image_dimension2_d;
-        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.bounds.size.into()), limit)
-        else {
+        let Some(bytes) = upload_budget(scene.layers.iter().map(|l| l.raster.into()), limit) else {
             return Ok(false);
         };
         if self
@@ -539,7 +538,7 @@ impl Presentation {
                 let mut offset = 0;
                 let mut textures = Vec::with_capacity(scene.layers.len());
                 for layer in &scene.layers {
-                    let size = layer.bounds.size;
+                    let size = layer.raster;
                     let extent = vk::Extent2D {
                         width: size.w as u32,
                         height: size.h as u32,
@@ -548,7 +547,7 @@ impl Presentation {
                     textures.push(LayerTexture {
                         range: offset..end,
                         source: super::texture::Source::new(&self.gpu, &self.device.0, extent)?,
-                        position: vk::Offset2D::default(),
+                        sample: super::sampled_present::shm_sample(layer),
                     });
                     offset = end;
                 }
@@ -626,18 +625,14 @@ impl Presentation {
                 for (i, (layer, texture)) in
                     scene.layers.iter().zip(&mut upload.textures).enumerate()
                 {
-                    let bounds = layer.bounds;
-                    texture.position = vk::Offset2D {
-                        x: bounds.loc.x,
-                        y: bounds.loc.y,
-                    };
+                    texture.sample = super::sampled_present::shm_sample(layer);
                     let packed = smithay::wayland::shm::with_buffer_contents(
                         &layer.buffer,
                         |pool, len, info| {
                             use smithay::reexports::wayland_server::protocol::wl_shm::Format;
                             if !(info.format == Format::Xrgb8888
                                 || (i != 0 && info.format == Format::Argb8888))
-                                || (info.width, info.height) != (bounds.size.w, bounds.size.h)
+                                || (info.width, info.height) != layer.raster.into()
                             {
                                 return false;
                             }

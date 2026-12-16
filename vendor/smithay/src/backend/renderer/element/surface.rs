@@ -63,7 +63,7 @@
 //! ```
 
 mod snapshot;
-pub use snapshot::SurfaceTreeSnapshot;
+pub use snapshot::{SurfaceBufferView, SurfaceTreeSnapshot};
 use snapshot::SurfaceContent;
 
 use std::fmt;

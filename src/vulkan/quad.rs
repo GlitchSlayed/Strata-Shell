@@ -28,6 +28,7 @@ pub(super) struct Solid {
 
 /// Normalized UV edges: the origin is the top-left of the destination, and
 /// each delta spans the *entire* unclipped width or height of that rectangle.
+#[derive(Clone, Copy)]
 pub(super) struct Sample {
     pub bounds: vk::Rect2D,
     pub origin: [f32; 2],

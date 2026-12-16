@@ -136,11 +136,12 @@ pub(super) fn run(
             return Ok(());
         }
     }
+    binding.destroy();
+    fullscreen::rotated(s, (w, h), &card, reader)?;
     s.surface.attach(None, 0, 0);
     s.surface.commit();
     s.until("final release", |_| Ok(card.point(reader)? == 36))?;
     last.unwrap().destroy();
-    binding.destroy();
     view.destroy();
     hint.destroy();
     acquire.destroy();

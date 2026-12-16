@@ -34,6 +34,8 @@ use wayland_protocols::{
 
 #[path = "client-buffer-sync/churn.rs"]
 mod churn;
+#[path = "client-buffer-sync/fullscreen.rs"]
+mod fullscreen;
 #[path = "client-buffer-sync/overlay.rs"]
 mod overlay;
 #[path = "client-buffer-sync/scanout.rs"]
@@ -304,101 +306,7 @@ impl Session {
         })?;
         binding.destroy();
         if fullscreen {
-            // Replace the DMA-BUF with padded XRGB rows. Reuse the staging
-            // slots, then switch to ARGB, which still requires composition.
-            let shm: wl_shm::WlShm = self.globals.bind(&q, 1..=1, ())?;
-            use wayland_client::protocol::{wl_output, wl_subcompositor};
-            let comp: wl_compositor::WlCompositor = self.globals.bind(&q, 1..=5, ())?;
-            let subs: wl_subcompositor::WlSubcompositor = self.globals.bind(&q, 1..=1, ())?;
-            let blue = comp.create_surface(&q, ());
-            let red = comp.create_surface(&q, ());
-            let blue_role = subs.get_subsurface(&blue, &self.surface, &q, ());
-            let red_role = subs.get_subsurface(&red, &self.surface, &q, ());
-            let opaque = tree::solid(self, 96, 96, 0xff104080)?;
-            let mut alpha = tempfile::tempfile()?;
-            alpha.write_all(&0x80800000u32.to_ne_bytes().repeat(64 * 80))?;
-            let pool = shm.create_pool(alpha.as_fd(), 64 * 80 * 4, &q, ());
-            let half = pool.create_buffer(0, 64, 80, 256, wl_shm::Format::Argb8888, &q, ());
-            pool.destroy();
-            for stage in 1u8..=10 {
-                match stage {
-                    4 => {
-                        blue_role.set_position(-13, 17);
-                        red_role.set_position(24, 48);
-                        blue.attach(Some(&opaque), 0, 0);
-                        blue.damage(0, 0, 96, 96);
-                        blue.commit();
-                        red.attach(Some(&half), 0, 0);
-                        red.damage(0, 0, 64, 80);
-                        red.commit();
-                    }
-                    5 => {
-                        blue_role.set_position(47, 42);
-                        blue_role.place_above(&red);
-                    }
-                    6 => {
-                        blue_role.place_below(&self.surface);
-                        red_role.set_position(w as i32 - 31, h as i32 - 17);
-                    }
-                    7 => red_role.place_below(&self.surface),
-                    8 => {
-                        blue_role.place_above(&self.surface);
-                        blue.set_buffer_transform(wl_output::Transform::_90);
-                        blue.commit();
-                    }
-                    9 => {
-                        blue_role.destroy();
-                        red_role.destroy();
-                        blue.destroy();
-                        red.destroy();
-                        opaque.destroy();
-                        half.destroy();
-                    }
-                    _ => {}
-                }
-                let offset = 32usize;
-                let pitch = w as usize * 4 + 64;
-                let mut pixels = tempfile::tempfile()?;
-                let mut data = vec![0xA5; offset + pitch * h as usize];
-                scanout::paint(&mut data[offset..], pitch, (w, h), stage % 7);
-                let (format, source) = if stage == 9 {
-                    (wl_shm::Format::Argb8888, "argb")
-                } else {
-                    // Padding is not alpha, even when the X byte is zero.
-                    for row in data[offset..].chunks_exact_mut(pitch) {
-                        for pixel in row[..w as usize * 4].chunks_exact_mut(4) {
-                            pixel[3] = 0;
-                        }
-                    }
-                    let source = match stage {
-                        4..=6 => "tree",
-                        8 => "transformed",
-                        _ => "shm",
-                    };
-                    (wl_shm::Format::Xrgb8888, source)
-                };
-                pixels.write_all(&data)?;
-                let pool = shm.create_pool(pixels.as_fd(), data.len().try_into()?, &q, ());
-                let next = pool.create_buffer(
-                    offset.try_into()?,
-                    w as i32,
-                    h as i32,
-                    pitch.try_into()?,
-                    format,
-                    &q,
-                    (),
-                );
-                pool.destroy();
-                self.surface.damage(0, 0, w as i32, h as i32);
-                self.attach(&next);
-                self.until("SHM replacement and second release", |s| {
-                    Ok(s.frames == 2 + usize::from(stage) && card.point(reader)? == 2)
-                })?;
-                println!("fullscreen {source} {w} {h}");
-                std::io::stdout().flush()?;
-                std::io::stdin().read_line(&mut String::new())?;
-                next.destroy();
-            }
+            fullscreen::run(self, &card, reader, (w, h))?;
         }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
