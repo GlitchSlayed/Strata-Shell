@@ -256,7 +256,7 @@ impl Presentation {
         };
         let capacity = if self.sampled {
             capacity
-                .checked_add(super::quad::TEXTURE_STRIDE * SampledScene::LAYER_LIMIT)
+                .checked_add(super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT)
                 .ok_or("sample instance overflow")?
         } else {
             capacity.max(4)

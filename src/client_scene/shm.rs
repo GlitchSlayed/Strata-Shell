@@ -117,11 +117,13 @@ impl LayerStamp {
 
 mod damage;
 
-/// Opaque root followed by the visible children in paint order. Storage
+/// Visible attachments in paint order. A proven opaque root or an
+/// explicit black backing must initialize each repaired pixel. Storage
 /// may vary by layer; the retained damage never owns an attachment.
 /// The original scene remains intact in case the worker must fall back.
 pub(crate) struct SampledScene {
     pub output_size: Size<i32, Physical>,
+    pub black_backdrop: bool,
     pub layers: Vec<SampledLayer>,
 }
 
@@ -178,6 +180,7 @@ impl ClientScene {
         logical: Size<i32, Logical>,
         pixels: Size<i32, Physical>,
         scale: f64,
+        allow_black: bool,
     ) -> Option<SampledScene> {
         let content = self.0.get(window)?;
         if location != content.geometry_origin {
@@ -189,12 +192,15 @@ impl ClientScene {
             logical,
             pixels,
             scale,
+            allow_black,
         )
     }
 }
 
 impl SampledScene {
-    pub(crate) const LAYER_LIMIT: usize = 16;
+    const LAYER_LIMIT: usize = 16;
+    // An implicit solid backing uses one vertex record, never a texture.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 1;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())
@@ -214,6 +220,7 @@ impl SampledScene {
             logical,
             pixels,
             scale,
+            false,
         )
     }
 
@@ -223,6 +230,7 @@ impl SampledScene {
         logical: Size<i32, Logical>,
         pixels: Size<i32, Physical>,
         scale: f64,
+        allow_black: bool,
     ) -> Option<Self> {
         if logical != pixels.to_f64().to_logical(scale).to_i32_ceil() {
             return None;
@@ -230,6 +238,7 @@ impl SampledScene {
         let output = Rectangle::from_size(pixels);
         let mut coverage = Coverage::new(pixels);
         let mut layers = Vec::new();
+        let mut black_backdrop = None;
         // WindowContent::trees supplies popup-first stacking and the physical
         // window-geometry offsets used by the GLES fallback. Round each local
         // rectangle before adding that separately rounded tree origin.
@@ -261,7 +270,6 @@ impl SampledScene {
             if source.is_empty()
                 || !Rectangle::from_size(view.dimensions.to_f64()).contains_rect(source)
                 || !(0.0..=1.0).contains(&view.opacity)
-                || (primary && view.opacity != 1.)
             {
                 return None;
             }
@@ -298,12 +306,15 @@ impl SampledScene {
                     && (source == Rectangle::from_size(view.dimensions.to_f64())
                         || aligned_source(source, view.transform, bounds).is_some())
                     && fully_covered(rect.size, view.opaque_regions));
-            if primary && !opaque {
-                return None;
+            if primary {
+                let translucent = !opaque || view.opacity != 1.;
+                if translucent && !allow_black {
+                    return None;
+                }
+                black_backdrop = Some(translucent);
             }
             // Only an unattenuated opaque layer proves coverage. Unknown or
-            // translucent regions, even a one-pixel gap, preserve the layer
-            // below. Always retain the opaque root as the replacement pass.
+            // translucent regions, even a one-pixel gap, preserve layers below.
             if !primary && opaque && view.opacity == 1.0 {
                 coverage.add(bounds);
             }
@@ -320,15 +331,16 @@ impl SampledScene {
                 bounds,
             };
             layers.push(layer);
-            if primary {
-                // The opaque root completely occludes all lower siblings.
-                layers.reverse();
-                return Some(Self {
-                    output_size: pixels,
-                    layers,
-                });
+            if primary && black_backdrop == Some(false) {
+                break;
             }
+            // A translucent root can have visible subsurfaces below it.
         }
-        None
+        layers.reverse();
+        Some(Self {
+            output_size: pixels,
+            black_backdrop: black_backdrop?,
+            layers,
+        })
     }
 }

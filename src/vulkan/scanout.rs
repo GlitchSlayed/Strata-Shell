@@ -128,7 +128,7 @@ impl OutputPair {
             gpu,
             device,
             family,
-            TEXTURE_STRIDE * crate::client_scene::SampledScene::LAYER_LIMIT,
+            TEXTURE_STRIDE * crate::client_scene::SampledScene::INSTANCE_LIMIT,
         )?;
         Ok(Self {
             frames,

@@ -569,7 +569,11 @@ pub fn init_output(
             });
             #[cfg(feature = "vulkan")]
             let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
-                scene.clients.as_ref()?.fullscreen_sampled(win, *loc, logical, size, scale)
+                // Match the normal desktop scene: a sole fullscreen stack
+                // omits wallpaper and clears to black beneath its surfaces.
+                let black = scene.fullscreen_backdrop && scene.windows.len() == 1
+                    && !scene.overview && scene.folder_backdrop.is_none();
+                scene.clients.as_ref()?.fullscreen_sampled(win, *loc, logical, size, scale, black)
             });
             Content::Desktop(Box::new(Desktop {
                 direct,

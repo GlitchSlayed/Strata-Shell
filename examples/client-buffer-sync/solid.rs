@@ -76,10 +76,65 @@ pub(super) fn run(s: &mut Session) -> Result<()> {
     fullscreen::frame(s, &root, "argb", Some((&almost, w as i32, h as i32)))?;
     fullscreen::frame(s, &root, "solid", Some((&bg, w as i32, h as i32)))?;
     fullscreen::frame(s, &root, "solid", Some((&precise, w as i32, h as i32)))?;
+    // A translucent root reveals the area we normally clear to black and
+    // any subsurface placed between that backing and the root itself.
+    fullscreen::frame(s, &root, "blended", Some((&half, w as i32, h as i32)))?;
+    let lower = comp.create_surface(&q, ());
+    let under = subs.get_subsurface(&lower, &root, &q, ());
+    under.set_position(222, 95);
+    under.place_below(&root);
+    tree::show(&lower, &yellow, 32, 18);
+    fullscreen::frame(s, &root, "blended", None)?;
+    under.set_position(270, 120);
+    fullscreen::frame(s, &root, "blended", None)?;
+    let attenuation = opacity.get_surface(&root, &q, ());
+    attenuation.set_multiplier(0);
+    fullscreen::frame(s, &root, "blended", None)?;
+    attenuation.set_multiplier(0x8000_0000);
+    fullscreen::frame(s, &root, "blended", Some((&bg, w as i32, h as i32)))?;
+    attenuation.destroy();
+    fullscreen::frame(s, &root, "solid", None)?;
+
+    let shm: wl_shm::WlShm = s.globals.bind(&q, 1..=1, ())?;
+    let mut file = tempfile::tempfile()?;
+    file.write_all(&0x8080_0000u32.to_ne_bytes().repeat(16 * 16))?;
+    let pool = shm.create_pool(file.as_fd(), 16 * 16 * 4, &q, ());
+    let red = pool.create_buffer(0, 16, 16, 64, wl_shm::Format::Argb8888, &q, ());
+    pool.destroy();
+    fullscreen::frame(s, &root, "blended", Some((&red, w as i32, h as i32)))?;
+    under.set_position(w as i32 - 10, h as i32 - 11);
+    fullscreen::frame(s, &root, "blended", None)?;
+    under.place_above(&root);
+    fullscreen::frame(s, &root, "blended", None)?;
+    under.destroy();
+    fullscreen::frame(s, &root, "blended", None)?;
+    lower.destroy();
+
+    // Sixteen visible children plus the root exceed the scene budget. Removing
+    // one must recover the sampled path with space left for the black pass.
+    let mut dots = Vec::new();
+    for i in 0..16 {
+        let dot = comp.create_surface(&q, ());
+        let role = subs.get_subsurface(&dot, &root, &q, ());
+        role.set_position(12 + 4 * i, 40);
+        tree::show(&dot, &blue, 1, 1);
+        dots.push((role, dot));
+    }
+    fullscreen::frame(s, &root, "overflow", None)?;
+    let (last, dot) = dots.pop().unwrap();
+    last.destroy();
+    dot.destroy();
+    fullscreen::frame(s, &root, "blended", None)?;
+    for (role, dot) in dots {
+        role.destroy();
+        dot.destroy();
+    }
+    fullscreen::frame(s, &root, "blended", None)?;
+    fullscreen::frame(s, &root, "solid", Some((&bg, w as i32, h as i32)))?;
     base.destroy();
     opacity.destroy();
     vp.destroy();
-    for buffer in [&yellow, &bg, &half, &almost, &blue] {
+    for buffer in [&yellow, &bg, &half, &almost, &blue, &precise, &red] {
         buffer.destroy();
     }
     Ok(())

@@ -732,7 +732,9 @@ impl Render {
             && let Some(client) = &desktop.sampled_client
             && let Some(presented) = self.backend.present_client(client, size)?
         {
-            let route = if client.layers.iter().any(|layer| layer.is_solid()) {
+            let route = if client.black_backdrop {
+                "vulkan-fullscreen-blended"
+            } else if client.layers.iter().any(|layer| layer.is_solid()) {
                 if client.layers.len() == 1 { "vulkan-fullscreen-solid" } else { "vulkan-fullscreen-solid-tree" }
             } else {
                 match (client.staged().count(), client.layers.len()) {

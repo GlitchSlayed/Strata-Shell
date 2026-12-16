@@ -2,7 +2,9 @@
 from PIL import Image
 
 SOURCES = ("solid",) + ("solid-tree",) * 8 + ("solid", "argb", "solid", "solid")
-ROUTES = {"solid": "vulkan-fullscreen-solid", "solid-tree": "vulkan-fullscreen-solid-tree"}
+SOURCES += ("blended",) * 5 + ("solid",) + ("blended",) * 4 + ("overflow", "blended", "blended", "solid")
+ROUTES = {"solid": "vulkan-fullscreen-solid", "solid-tree": "vulkan-fullscreen-solid-tree",
+          "argb": "vulkan-fullscreen-blended", "blended": "vulkan-fullscreen-blended"}
 
 
 def bounds(units):
@@ -20,7 +22,34 @@ def bounds(units):
     )
 
 
+def blended_frame(stage, units):
+    def edge(value):
+        return (value * units + 60) // 120
+
+    if stage in (77, 85):
+        return Image.new("RGB", (1280, 800), (16, 64, 128))
+    image = Image.new("RGB", (1280, 800), (0, 0, 0))
+    _, _, tile, corner = bounds(units)
+    moved = tuple(edge(value) for value in (270, 120, 302, 138))
+    if stage in (73, 74, 75, 76, 78, 79):
+        box = tile if stage == 73 else corner if stage == 79 else moved
+        image.paste((224, 144, 32), box)
+    if stage != 75:
+        color = (16, 64, 128, 128) if stage == 76 else (255, 0, 0, 128)
+        veil = Image.new("RGBA", image.size, color)
+        image.paste(veil, (0, 0), veil)
+    if stage == 80:
+        image.paste((224, 144, 32), corner)
+    if stage in (82, 83):
+        for i in range(16 if stage == 82 else 15):
+            x = 12 + 4 * i
+            image.paste((0, 0, 255), (edge(x), edge(40), edge(x + 1), edge(41)))
+    return image
+
+
 def solid_frame(stage, units=120):
+    if stage >= 72:
+        return blended_frame(stage, units)
     first, second, tile, corner = bounds(units)
     if stage == 69:
         return Image.new("RGB", (1280, 800), (34, 68, 136))
@@ -46,13 +75,27 @@ def check_solid(stage, row, units=120):
         x, y, right, bottom = box
         return (right - x) * (bottom - y)
 
+    def edge(value):
+        return (value * units + 60) // 120
+
     first, second, tile, corner = map(area, bounds(units))
+    moved = area(tuple(edge(v) for v in (270, 120, 302, 138)))
     damage = {
         60: first, 61: first + second, 62: second, 63: second,
         64: tile, 65: tile, 66: tile, 67: second + corner, 68: corner,
+        73: tile, 74: tile + moved, 79: moved + corner, 80: corner, 81: corner,
     }.get(stage, 1280 * 800)
-    # Only the real SHM sibling should ever enter staging.
-    size = 32 * 18 * 4 if stage == 64 else 0
+    # The renderer coalesces some of the fifteen tiny dot repairs because
+    # its damage list is bounded. It must still stay within their envelope.
+    if stage == 84:
+        damage = int(row["damage_pixels"])
+        height = edge(41) - edge(40)
+        if not 15 * (edge(13) - edge(12)) * height <= damage <= (edge(69) - edge(12)) * height:
+            raise ValueError(f"Unexpected dot repair: {damage}")
+    # Only the actual SHM sibling and ARGB root ever enter staging.
+    sibling, root = 32 * 18 * 4, 16 * 16 * 4
+    uploads = {64: (1, sibling), 73: (1, sibling), 78: (2, sibling + root), 83: (1, root)}
+    calls, size = uploads.get(stage, (0, 0))
     got = tuple(int(row[key]) for key in ("client_shm_uploads", "client_shm_upload_bytes", "damage_pixels"))
-    if got != (int(bool(size)), size, damage):
+    if got != (calls, size, damage):
         raise ValueError(f"Solid {stage}: got {got}, expected upload={size}, damage={damage}")

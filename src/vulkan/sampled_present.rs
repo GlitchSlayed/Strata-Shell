@@ -112,6 +112,22 @@ pub(super) enum Client<'a> {
 }
 
 impl Client<'_> {
+    pub(super) fn black(size: smithay::utils::Size<i32, smithay::utils::Physical>) -> Self {
+        Self::Solid(
+            [0., 0., 0., 1.],
+            Sample {
+                bounds: vk::Rect2D::default().extent(vk::Extent2D {
+                    width: size.w as u32,
+                    height: size.h as u32,
+                }),
+                origin: [0.; 2],
+                dx: [0.; 2],
+                dy: [0.; 2],
+                opacity: 1.,
+            },
+        )
+    }
+
     fn source(&self) -> Option<&Source> {
         match self {
             Self::Prime(source, _) => Some(source),

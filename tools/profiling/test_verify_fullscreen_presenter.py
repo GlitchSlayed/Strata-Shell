@@ -21,7 +21,7 @@ class FullscreenPresenter(unittest.TestCase):
         route = ["vulkan-fullscreen-client", "vulkan-fullscreen-shm", "desktop"]
         self.assertEqual(check_route("sampled", "prime", route[:1], 0), 1)
         self.assertEqual(check_route("sampled", "shm", route[:2], 1), 2)
-        self.assertEqual(check_route("sampled", "argb", route, 2), 3)
+        self.assertEqual(check_route("sampled", "overflow", route, 2), 3)
         for mode, source, frames, before in [
             ("sampled", "shm", route, 2), ("sampled", "argb", route[:2], 1),
             ("sampled", "prime", route[:1], 1), ("blit", "shm", route[:2], 1),
@@ -29,11 +29,12 @@ class FullscreenPresenter(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_route(mode, source, frames, before)
 
-    def test_opaque_argb_needs_a_proven_region_to_use_the_client_path(self):
+    def test_opaque_argb_needs_a_proven_region_to_skip_the_black_backdrop(self):
         direct = "vulkan-fullscreen-shm"
         self.assertEqual(check_route("sampled", "argb-opaque", [direct], 0), 1)
-        self.assertEqual(check_route("sampled", "argb", ["desktop"], 0), 1)
-        unexpected = [("argb", direct), ("argb-opaque", "desktop")]
+        self.assertEqual(check_route("sampled", "argb", ["vulkan-fullscreen-blended"], 0), 1)
+        unexpected = [("argb", direct), ("argb", "desktop"), ("argb-opaque", "desktop"),
+                      ("argb-opaque", "vulkan-fullscreen-blended"), ("overflow", direct)]
         for source, route in unexpected:
             with self.assertRaises(ValueError):
                 check_route("sampled", source, [route], 0)
@@ -178,6 +179,30 @@ class FullscreenPresenter(unittest.TestCase):
                                (68, row(0, 0, 1024000))]:
             with self.assertRaises(ValueError):
                 check_solid(stage, metrics)
+
+    def test_translucent_root_preserves_lower_siblings_and_explicit_black(self):
+        self.assertEqual(solid_frame(72).getpixel((0, 0)), (128, 0, 0))
+        self.assertEqual(solid_frame(73).getpixel((222, 95)), (240, 72, 16))
+        self.assertEqual(solid_frame(74).getpixel((222, 95)), (128, 0, 0))
+        self.assertEqual(solid_frame(75).getpixel((0, 0)), (0, 0, 0))
+        self.assertEqual(solid_frame(75).getpixel((270, 120)), (224, 144, 32))
+        self.assertEqual(solid_frame(76).getpixel((270, 120)), (120, 104, 80))
+        self.assertEqual(solid_frame(77).getpixel((270, 120)), (16, 64, 128))
+        self.assertEqual(solid_frame(78).getpixel((270, 120)), (240, 72, 16))
+        self.assertEqual(solid_frame(79, 210).getpixel((1279, 799)), (240, 72, 16))
+        self.assertEqual(solid_frame(80, 210).getpixel((1279, 799)), (224, 144, 32))
+        self.assertEqual(solid_frame(81, 210).getpixel((1279, 799)), (128, 0, 0))
+
+    def test_capacity_fallback_loses_neither_the_root_nor_the_final_dot(self):
+        self.assertEqual(solid_frame(82).getpixel((72, 40)), (0, 0, 255))
+        self.assertEqual(solid_frame(83).getpixel((72, 40)), (128, 0, 0))
+        self.assertEqual(solid_frame(83).getpixel((68, 40)), (0, 0, 255))
+        self.assertEqual(solid_frame(84).tobytes(), solid_frame(72).tobytes())
+        base = "vulkan-fullscreen-blended"
+        self.assertEqual(check_route("sampled", "overflow", ["desktop"], 0), 1)
+        self.assertEqual(check_route("sampled", "blended", ["desktop", base], 1), 2)
+        with self.assertRaises(ValueError):
+            check_route("sampled", "blended", ["desktop"], 0)
 
     def test_gradient_distinguishes_position_orientation_and_source(self):
         prime = pattern(0)

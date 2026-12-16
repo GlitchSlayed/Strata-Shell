@@ -28,7 +28,11 @@ impl ClientDraw<'_> {
     fn layers<'a>(&'a self, staged: &'a [LayerTexture]) -> Result<Vec<Client<'a>>, Error> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
-        let mut layers = Vec::with_capacity(self.scene.layers.len());
+        let mut layers =
+            Vec::with_capacity(self.scene.layers.len() + usize::from(self.scene.black_backdrop));
+        if self.scene.black_backdrop {
+            layers.push(Client::black(self.scene.output_size));
+        }
         for layer in &self.scene.layers {
             layers.push(match &layer.storage {
                 LayerStorage::Prime(_) => Client::Prime(
@@ -282,7 +286,7 @@ impl ClientCache {
                         device,
                         family,
                         // PRIME siblings can enter without reallocating SHM images.
-                        bytes + super::quad::TEXTURE_STRIDE * SampledScene::LAYER_LIMIT,
+                        bytes + super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT,
                     )?,
                     textures,
                 })
