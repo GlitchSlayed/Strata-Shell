@@ -176,7 +176,7 @@ impl Surface {
                         .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
                 )?;
                 let present =
-                    offscreen::render(device, cmd, images[index as usize], **view, extent)
+                    offscreen::render(device, cmd, images[index as usize], **view, extent, false)
                         .new_layout(vk::ImageLayout::PRESENT_SRC_KHR);
                 device.cmd_pipeline_barrier2(
                     cmd,

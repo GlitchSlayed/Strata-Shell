@@ -202,6 +202,12 @@ impl SurfaceTreeSnapshot {
         self.0.iter().map(|node| &node.surface)
     }
 
+    /// Retained buffers in the same stacking order as [Self::surfaces].
+    /// Imports must use these attachments even if the client has since committed another buffer.
+    pub fn buffers(&self) -> impl ExactSizeIterator<Item = &Buffer> {
+        self.0.iter().map(|node| &node.content.buffer)
+    }
+
     /// Identities used by render elements produced from the captured attachments.
     pub fn element_ids(&self) -> impl ExactSizeIterator<Item = Id> + '_ {
         self.surfaces().map(Id::from_wayland_resource)

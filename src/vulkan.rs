@@ -10,6 +10,7 @@ use std::{ffi::OsString, path::Path};
 
 mod nested;
 mod offscreen;
+mod upload;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -67,6 +68,21 @@ pub fn check(mut args: impl Iterator<Item = OsString>) -> Result<(), Error> {
 }
 
 fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>) -> Result<(), Error> {
+    with_device(gpu, surface, |device, family| {
+        offscreen::verify(gpu, device, family, None)?;
+        println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
+        if let Some(surface) = surface {
+            surface.present(gpu, device, family)?;
+        }
+        Ok(())
+    })
+}
+
+fn with_device(
+    gpu: &PhysicalDevice,
+    surface: Option<&nested::Surface>,
+    run: impl FnOnce(&smithay::reexports::ash::Device, u32) -> Result<(), Error>,
+) -> Result<(), Error> {
     if gpu.api_version() < Version::VERSION_1_3 {
         return Err("Vulkan 1.3 required".into());
     }
@@ -166,12 +182,7 @@ fn probe(gpu: &PhysicalDevice, surface: Option<&nested::Surface>) -> Result<(), 
     // The guard outlives all resources and the fence wait in the offscreen pass.
     let device = unsafe { instance.create_device(physical, &info, None)? };
     let device = scopeguard::guard(device, |device| unsafe { device.destroy_device(None) });
-    offscreen::verify(gpu, &device, family)?;
-    println!("  verified 96x64 BGRA8 dynamic rendering and synchronized readback");
-    if let Some(surface) = surface {
-        surface.present(gpu, &device, family)?;
-    }
-    Ok(())
+    run(&device, family)
 }
 
 fn external_image(
@@ -204,4 +215,22 @@ fn external_image(
         Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => Ok(vk::ExternalMemoryFeatureFlags::empty()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_client_uploads(
+    previous: &smithay::backend::renderer::element::surface::SurfaceTreeSnapshot,
+    current: &smithay::backend::renderer::element::surface::SurfaceTreeSnapshot,
+) -> Result<(), Error> {
+    let instance = Instance::new(Version::VERSION_1_3, None)?;
+    let gpu = PhysicalDevice::enumerate(&instance)?
+        .next()
+        .ok_or("missing Vulkan device")?;
+    with_device(&gpu, None, |device, family| {
+        for (tree, expected) in [(previous, [20, 40, 80, 128]), (current, [16, 32, 64, 255])] {
+            let buffer = tree.buffers().next().ok_or("missing captured attachment")?;
+            offscreen::verify(&gpu, device, family, Some((buffer, expected)))?;
+        }
+        Ok(())
+    })
 }

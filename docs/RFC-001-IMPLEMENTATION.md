@@ -63,3 +63,11 @@ Both RADV and llvmpipe passed the pixel comparison. Loader traces confirmed the 
 Run `WAYLAND_DEBUG=client target/release/strata-shell --check-vulkan --nested` under a Wayland host with the validation environment above. An optional DRM node follows `--nested`. The diagnostic opens a winit window, requires a graphics family with presentation support, verifies the offscreen scene and draws it into a FIFO swapchain. The command pool resets after the submission fence signals. Presentation semaphores belong to individual images and are reused after reacquisition. Device idle is confined to diagnostic teardown.
 
 Both RADV and llvmpipe submitted four presents using three 480×320 images. Wayland traces showed the Mesa Vulkan display queue attaching and committing buffers, including reuse. Khronos validation reported no errors. This checks WSI submission. Physical presentation timing, window resize recovery, desktop scene rendering and client interop remain open.
+
+### SHM upload and retained attachments
+
+The offscreen probe now stages a padded XRGB background into transfer memory before drawing the red rectangle. The worker flushes noncoherent writes and transitions the image from transfer destination to a loaded color attachment. The nested swapchain check still paints its own background.
+
+Run `dbus-run-session -- cargo test --release --locked --features vulkan --bin strata-shell vulkan -- --include-ignored --nocapture` with temporary XDG directories, the validation settings above and one selected ICD per run. The xdg-shell fixture commits a 96×64 ARGB buffer followed by an XRGB replacement with a different pool offset. After the second commit a worker imports both retained snapshots and compares the rendered pixels, including alpha. The packing test exercises padding, invalid stride and pool truncation. Both tests passed on RADV and llvmpipe with no reported validation errors or synchronization hazards.
+
+The diagnostic uses a dedicated staging allocation per image. Persistent upload storage and desktop integration remain open.

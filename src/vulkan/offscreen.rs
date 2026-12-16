@@ -1,11 +1,15 @@
 //! Deterministic dynamic-rendering and host-readback check for the selected graphics queue.
-use super::{Error, PhysicalDevice, vk};
+use super::{Error, PhysicalDevice, upload, vk};
 use gpu_allocator::{
     MemoryLocation,
     vulkan::{AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
 };
 use scopeguard::guard;
 use smithay::reexports::ash::Device;
+use smithay::{
+    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format},
+    wayland::shm::{BufferData, with_buffer_contents},
+};
 
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const SIZE: vk::Extent3D = vk::Extent3D {
@@ -22,7 +26,12 @@ const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
+pub(super) fn verify(
+    gpu: &PhysicalDevice,
+    device: &Device,
+    family: u32,
+    client: Option<(&WlBuffer, [u8; 4])>,
+) -> Result<(), Error> {
     let allocator = Allocator::new(&AllocatorCreateDesc {
         instance: gpu.instance().handle().clone(),
         device: device.clone(),
@@ -38,7 +47,11 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         .mip_levels(1)
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
-        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC);
+        .usage(
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST,
+        );
     let buffer_info = vk::BufferCreateInfo::default()
         .size(BYTES)
         .usage(vk::BufferUsageFlags::TRANSFER_DST);
@@ -60,6 +73,13 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         unsafe { device.create_buffer(&buffer_info, None)? },
         |buffer| unsafe { device.destroy_buffer(buffer, None) },
     );
+    let upload_info = vk::BufferCreateInfo::default()
+        .size(BYTES)
+        .usage(vk::BufferUsageFlags::TRANSFER_SRC);
+    let staging = guard(
+        unsafe { device.create_buffer(&upload_info, None)? },
+        |buffer| unsafe { device.destroy_buffer(buffer, None) },
+    );
     let image_memory = resources.0.allocate(&AllocationCreateDesc {
         name: "offscreen color",
         requirements: unsafe { device.get_image_memory_requirements(*image) },
@@ -76,6 +96,53 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         allocation_scheme: AllocationScheme::DedicatedBuffer(*buffer),
     })?;
     resources.1.push(buffer_memory);
+    let staging_memory = resources.0.allocate(&AllocationCreateDesc {
+        name: "SHM upload",
+        requirements: unsafe { device.get_buffer_memory_requirements(*staging) },
+        location: MemoryLocation::CpuToGpu,
+        linear: true,
+        allocation_scheme: AllocationScheme::DedicatedBuffer(*staging),
+    })?;
+    resources.1.push(staging_memory);
+    let upload_memory = &mut resources.1[2];
+    unsafe { device.bind_buffer_memory(*staging, upload_memory.memory(), upload_memory.offset())? };
+    let mapped = upload_memory
+        .mapped_slice_mut()
+        .ok_or("upload memory is unmapped")?;
+    let dst = &mut mapped[..BYTES as usize];
+    if let Some((buffer, _)) = client {
+        with_buffer_contents(buffer, |ptr, len, data| {
+            if data.width != SIZE.width as i32 || data.height != SIZE.height as i32 {
+                return Err("unexpected client verification extent".into());
+            }
+            unsafe { upload::pack(ptr, len, data, dst) }
+        })??;
+    } else {
+        let data = BufferData {
+            width: SIZE.width as i32,
+            height: SIZE.height as i32,
+            offset: 4,
+            stride: SIZE.width as i32 * 4 + 8,
+            format: Format::Xrgb8888,
+        };
+        let mut pool = vec![0; (data.offset + data.height * data.stride) as usize];
+        for row in pool[4..].chunks_exact_mut(data.stride as usize) {
+            for pixel in row[..SIZE.width as usize * 4].chunks_exact_mut(4) {
+                pixel[0] = 255;
+            }
+        }
+        unsafe { upload::pack(pool.as_ptr(), pool.len(), data, dst) }?;
+    }
+    if !upload_memory
+        .memory_properties()
+        .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+    {
+        unsafe {
+            device.flush_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
+                .memory(upload_memory.memory())
+                .size(vk::WHOLE_SIZE)])?
+        };
+    }
     let allocations = &resources.1;
     let readback = &allocations[1];
     unsafe {
@@ -112,7 +179,7 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
             &vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
-        record(device, cmd, *image, *view, *buffer);
+        record(device, cmd, *image, *view, *buffer, *staging);
         device.end_command_buffer(cmd)?;
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
         let submit = vk::SubmitInfo2::default().command_buffer_infos(&commands);
@@ -141,7 +208,7 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
         let expected = if (13..70).contains(&x) && (9..40).contains(&y) {
             [0, 0, 255, 255]
         } else {
-            [255, 0, 0, 255]
+            client.map_or([255, 0, 0, 255], |(_, color)| color)
         };
         if pixel != expected {
             return Err(format!("pixel ({x},{y}) expected {expected:?}, got {pixel:?}").into());
@@ -156,8 +223,39 @@ fn record(
     image: vk::Image,
     view: vk::ImageView,
     buffer: vk::Buffer,
+    staging: vk::Buffer,
 ) {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
+    let region = vk::BufferImageCopy::default()
+        .image_extent(SIZE)
+        .image_subresource(
+            vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1),
+        );
+    let upload = vk::ImageMemoryBarrier2::default()
+        .image(image)
+        .subresource_range(COLOR)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .new_layout(Layout::TRANSFER_DST_OPTIMAL)
+        .dst_stage_mask(Stage::COPY)
+        .dst_access_mask(Access::TRANSFER_WRITE);
+    // Host writes are flushed before queue submission. The staging buffer stays
+    // bound until the submission fence protects both the transfer and readback.
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&[upload]),
+        );
+        device.cmd_copy_buffer_to_image(
+            cmd,
+            staging,
+            image,
+            Layout::TRANSFER_DST_OPTIMAL,
+            &[region],
+        );
+    }
     let transition = render(
         device,
         cmd,
@@ -167,6 +265,7 @@ fn record(
             width: SIZE.width,
             height: SIZE.height,
         },
+        true,
     );
     let copy = transition
         .new_layout(Layout::TRANSFER_SRC_OPTIMAL)
@@ -177,13 +276,6 @@ fn record(
         .src_access_mask(Access::TRANSFER_WRITE)
         .dst_stage_mask(Stage::HOST)
         .dst_access_mask(Access::HOST_READ);
-    let region = vk::BufferImageCopy::default()
-        .image_extent(SIZE)
-        .image_subresource(
-            vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1),
-        );
     unsafe {
         device.cmd_pipeline_barrier2(
             cmd,
@@ -206,6 +298,7 @@ pub(super) fn render(
     image: vk::Image,
     view: vk::ImageView,
     extent: vk::Extent2D,
+    uploaded: bool,
 ) -> vk::ImageMemoryBarrier2<'static> {
     use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
     let transition = vk::ImageMemoryBarrier2::default()
@@ -213,19 +306,33 @@ pub(super) fn render(
         .subresource_range(COLOR)
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
-    let begin = transition
-        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-        .old_layout(Layout::UNDEFINED)
+    let (source, load) = if uploaded {
+        (
+            transition
+                .old_layout(Layout::TRANSFER_DST_OPTIMAL)
+                .src_stage_mask(Stage::COPY)
+                .src_access_mask(Access::TRANSFER_WRITE),
+            vk::AttachmentLoadOp::LOAD,
+        )
+    } else {
+        (
+            transition
+                .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
+                .old_layout(Layout::UNDEFINED),
+            vk::AttachmentLoadOp::CLEAR,
+        )
+    };
+    let begin = source
         .new_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
         .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE);
+        .dst_access_mask(Access::COLOR_ATTACHMENT_WRITE | Access::COLOR_ATTACHMENT_READ);
     let color = |float32| vk::ClearValue {
         color: vk::ClearColorValue { float32 },
     };
     let attachment = vk::RenderingAttachmentInfo::default()
         .image_view(view)
         .image_layout(Layout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .load_op(load)
         .store_op(vk::AttachmentStoreOp::STORE)
         .clear_value(color([0., 0., 1., 1.]));
     let area = vk::Rect2D::default().extent(extent);

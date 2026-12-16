@@ -254,6 +254,8 @@ enum Request {
     MapPopup,
     SecondWindow,
     WatchOutputs,
+    #[cfg(feature = "vulkan")]
+    UploadBuffer(bool),
     WideBuffer,
     MapLeftPopup,
     MapSubsurface,
@@ -331,6 +333,22 @@ fn client(socket: UnixStream, commands: mpsc::Receiver<Request>, samples: mpsc::
                 child.damage(0, 0, 160, 100);
                 child.commit();
                 subsurface = Some((sub, child, role, fractional));
+            }
+            #[cfg(feature = "vulkan")]
+            Request::UploadBuffer(alpha) => {
+                let stride = 96 * 4 + 12;
+                let offset = if alpha { 32 } else { 32 + stride * 64 };
+                let (format, pixel) = if alpha {
+                    (wl_shm::Format::Argb8888, [20, 40, 80, 128])
+                } else {
+                    (wl_shm::Format::Xrgb8888, [16, 32, 64, 0])
+                };
+                for y in 0..64 {
+                    file.write_all_at(&pixel.repeat(96), (offset + y * stride) as u64).unwrap();
+                }
+                let attachment = pool.create_buffer(offset, 96, 64, stride, format, &q, ());
+                surface.attach(Some(&attachment), 0, 0);
+                surface.damage(0, 0, 96, 64);
             }
             Request::WideBuffer => {
                 let width = 1024;
@@ -787,5 +805,25 @@ fn recovered_maximized_and_fullscreen_tiled_windows_keep_their_restore_geometry(
         state.size_window(w.clone(), "unmaximize");
         assert_eq!(state.window_location(&w), Some((40, 60).into()));
         assert!(!state.tiled.contains_key(&w));
+    });
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires an isolated desktop test session and a Vulkan 1.3 ICD"]
+fn vulkan_uploads_retained_shm_after_replacement() {
+    use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
+
+    with_desktop(|state, _, sample| {
+        sample(state, None);
+        let window = state.space.elements().next().unwrap().clone();
+        let surface = window.toplevel().unwrap().wl_surface();
+        sample(state, Some(Request::UploadBuffer(true)));
+        let previous = SurfaceTreeSnapshot::capture(surface);
+        sample(state, Some(Request::UploadBuffer(false)));
+        let current = SurfaceTreeSnapshot::capture(surface);
+        std::thread::spawn(move || {
+            crate::vulkan::verify_client_uploads(&previous, &current).unwrap();
+        }).join().unwrap();
     });
 }
