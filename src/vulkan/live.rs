@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     client_scene::SampledScene,
+    output_color::OutputColor,
     output_damage::{DamageHistory, DamageSet, Region},
 };
 use smithay::{
@@ -85,7 +86,13 @@ impl Drop for Output {
     }
 }
 
+const COLOR_BYTES: usize = 2 * super::quad::SOLID_STRIDE;
+
 impl Presentation {
+    pub(crate) fn sampled(&self) -> bool {
+        self.sampled
+    }
+
     pub fn new(host: WinitHost, sampled: bool) -> Result<Self, Error> {
         let instance = nested::instance()?;
         let surface = nested::Surface::from_host(&instance, host)?;
@@ -279,7 +286,9 @@ impl Presentation {
         };
         let capacity = if self.sampled {
             capacity
-                .checked_add(super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT)
+                .checked_add(
+                    super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT + COLOR_BYTES,
+                )
                 .ok_or("sample instance overflow")?
         } else {
             capacity.max(4)
@@ -398,26 +407,39 @@ impl Presentation {
         self.client_active
     }
 
-    pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub fn submit(&mut self, dirty: &[Region], color: Option<OutputColor>) -> Result<(), Error> {
         self.foreground = None;
-        self.submit_stage(dirty, false)
+        self.submit_stage(dirty, false, color)
     }
 
-    pub(crate) fn submit_sprites(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub(crate) fn submit_sprites(
+        &mut self,
+        dirty: &[Region],
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         if self.foreground.as_ref().is_none_or(|f| f.submitted) {
             return Err("no fresh foreground batch".into());
         }
-        self.submit_stage(dirty, false)?;
+        self.submit_stage(dirty, false, color)?;
         self.foreground.as_mut().unwrap().submitted = true;
         Ok(())
     }
 
-    pub(crate) fn submit_lock(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub(crate) fn submit_lock(
+        &mut self,
+        dirty: &[Region],
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         self.foreground = None;
-        self.submit_stage(dirty, true)
+        self.submit_stage(dirty, true, color)
     }
 
-    fn submit_stage(&mut self, dirty: &[Region], confirm: bool) -> Result<(), Error> {
+    fn submit_stage(
+        &mut self,
+        dirty: &[Region],
+        confirm: bool,
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         // A client frame replaced the whole swapchain image. Never trust
         // desktop damage from before it, even when returning to a lock layer.
         let full = [Region::from_size(self.output.as_ref().unwrap().size)];
@@ -430,14 +452,14 @@ impl Presentation {
         } else {
             dirty
         };
-        match self.present_once(dirty, None, confirm) {
+        match self.present_once(dirty, None, confirm, color) {
             Err(error)
                 if error.downcast_ref::<vk::Result>()
                     == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) =>
             {
                 // Retry only once. The new image has no history and receives a full repair.
                 self.resize(self.output.as_ref().unwrap().size)?;
-                self.present_once(dirty, None, confirm)
+                self.present_once(dirty, None, confirm, color)
             }
             result => result,
         }
@@ -471,7 +493,7 @@ impl Presentation {
         };
         let (changed, next) = output.clients.changes(scene);
         self.foreground = None;
-        let result = self.present_once(changed.as_slice(), Some(client), false);
+        let result = self.present_once(changed.as_slice(), Some(client), false, None);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
                 return Ok(false);
@@ -496,6 +518,7 @@ impl Presentation {
         dirty: &[Region],
         client: Option<ClientDraw<'_>>,
         confirm: bool,
+        color: Option<OutputColor>,
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
@@ -569,6 +592,7 @@ impl Presentation {
                     output.views[index as usize],
                     client.as_deref(),
                     atlas,
+                    color,
                     age.is_some(),
                     repair.as_slice(),
                 )?,
@@ -879,7 +903,7 @@ fn verify_frames(presenter: &mut Presentation, green: u8) -> Result<(), Error> {
                 expected[offset..offset + 4].copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
             }
         }
-        presenter.submit(&[rect])?;
+        presenter.submit(&[rect], None)?;
         if !presenter.retains_composition(size)
             || presenter.retains_composition((size.w + 1, size.h).into())
         {

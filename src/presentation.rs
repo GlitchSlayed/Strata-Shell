@@ -2,7 +2,7 @@
 mod program_cache;
 mod selection;
 pub(crate) use selection::Selection;
-use crate::kms::native;
+use crate::{kms::native, output_color::OutputColor};
 use smithay::{
     backend::{
         egl::{EGLError, Error as EglError, context::GlAttributes},
@@ -241,28 +241,36 @@ impl Graphics {
         Ok(false)
     }
 
-    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>]) -> Result<(), Error> {
+    pub(crate) fn display_adjustment(&self, _color: OutputColor) -> Option<OutputColor> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
-            return presenter.submit_sprites(_dirty);
+            return (presenter.sampled() && _color.active()).then_some(_color);
+        }
+        None
+    }
+
+    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>], _color: Option<OutputColor>) -> Result<(), Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            return presenter.submit_sprites(_dirty, _color);
         }
         Err("foreground requires a sampled Vulkan presenter".into())
     }
 
-    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>]) -> Result<std::time::Duration, Error> {
+    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>], _color: Option<OutputColor>) -> Result<std::time::Duration, Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
             let start = std::time::Instant::now();
-            presenter.submit_lock(dirty)?;
+            presenter.submit_lock(dirty, _color)?;
             return Ok(start.elapsed());
         }
-        self.submit(dirty, false)
+        self.submit(dirty, false, _color)
     }
-    pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
+    pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool, _color: Option<OutputColor>) -> Result<std::time::Duration, Error> {
         match self {
             #[cfg(feature = "vulkan")]
             Self::Vulkan(b) => {
-                b.submit(dirty)?;
+                b.submit(dirty, _color)?;
                 Ok(std::time::Duration::ZERO)
             }
             Self::Nested(b) => {

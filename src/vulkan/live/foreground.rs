@@ -45,7 +45,7 @@ impl Presentation {
         let prefix = self.expected.as_ref().map_or(0, Vec::len);
         let limit = prefix
             .checked_add(cap)
-            .and_then(|total| total.checked_add(TEXTURE_STRIDE))
+            .and_then(|total| total.checked_add(TEXTURE_STRIDE + super::COLOR_BYTES))
             .ok_or("foreground upload overflow")?;
         let mut state = match self
             .foreground
@@ -182,9 +182,15 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
         // Both ordinary and protected submissions must discard queued pages.
         if remove {
             if i == 11 {
-                presenter.submit_lock(&[Region::from_size(size)])?;
+                let color = super::OutputColor::new(100, Some(4000));
+                let [_, green, blue, _] = strata_shell::night_light::gains(4000);
+                for pixel in presenter.expected.as_mut().unwrap().chunks_exact_mut(4) {
+                    pixel[0] = (f32::from(pixel[0]) * blue).round() as u8;
+                    pixel[1] = (f32::from(pixel[1]) * green).round() as u8;
+                }
+                presenter.submit_lock(&[Region::from_size(size)], Some(color))?;
             } else {
-                presenter.submit(&[damage])?;
+                presenter.submit(&[damage], None)?;
             }
             if presenter.foreground.is_some() {
                 return Err("foreground survived a non-sprite submission".into());
@@ -208,14 +214,50 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
                 }
             }
         }
-        presenter.submit_sprites(&[damage])?;
+        // Apply brightness after blending the foreground. The readback
+        // includes pixels outside the dirty rectangle on every reuse.
+        let color = (i < 6).then(|| super::OutputColor::new(80, None));
+        if color.is_some() {
+            dim_reference(expected);
+        }
+        let dirty = if i == 0 || i == 6 {
+            Region::from_size(size)
+        } else {
+            damage
+        };
+        presenter.submit_sprites(&[dirty], color)?;
     }
-    let partial = presenter.partial_checks - before;
+    // The final lock readback already contains the white-point pass.
+    // Apply the second operation to that reference, then exercise aged
+    // swapchain images with both operations enabled on the original stage.
+    let combined = super::OutputColor::new(80, Some(4000));
+    dim_reference(presenter.expected.as_mut().unwrap());
+    presenter.submit(&[Region::from_size(size)], Some(combined))?;
+    let aged = presenter.partial_checks;
+    for _ in 0..8 {
+        presenter.submit(&[damage], Some(combined))?;
+    }
+    if presenter.partial_checks == aged {
+        return Err("missing partial display adjustment".into());
+    }
+    presenter.expected.as_mut().unwrap().copy_from_slice(&base);
+    presenter.submit(&[Region::from_size(size)], None)?;
+    eprintln!("Verified combined Night Light and brightness on aged images and neutral reset");
+    let partial = aged - before;
     if partial == 0 || reused != 6 {
         return Err("missing partial repair or retained foreground".into());
     }
     eprintln!(
-        "Verified 12 foreground frames ({reused} placement-only moves, {partial} partial repairs, {glyph_bytes} glyph bytes, plain and confirmed lock removals)"
+        "Verified 12 foreground frames ({reused} placement-only moves, {partial} partial repairs, {glyph_bytes} glyph bytes, brightness, plain removal and confirmed Night Light lock)"
     );
     Ok(())
+}
+
+fn dim_reference(expected: &mut [u8]) {
+    for pixel in expected.chunks_exact_mut(4) {
+        for channel in pixel.iter_mut() {
+            *channel = ((u16::from(*channel) * 4 + 2) / 5) as u8;
+        }
+        pixel[3] += 51;
+    }
 }

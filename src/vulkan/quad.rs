@@ -1,4 +1,4 @@
-//! Instanced solid and sampled rectangles with premultiplied source-over blending.
+//! Instanced solid and sampled rectangles with replacement, source-over and multiplicative blending.
 use super::{Error, vk};
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::{Device, util::read_spv};
@@ -116,17 +116,22 @@ impl Sample {
 pub(super) enum Blend {
     Over,
     Replace,
+    Multiply,
 }
 
 impl Pipeline {
     pub fn solid(device: &Device, format: vk::Format) -> Result<Self, Error> {
+        Self::solid_blend(device, format, Blend::Over)
+    }
+
+    pub fn solid_blend(device: &Device, format: vk::Format, blend: Blend) -> Result<Self, Error> {
         Self::new(
             device,
             format,
             include_bytes!(concat!(env!("OUT_DIR"), "/solid.spv")),
             &[],
             [0, 1],
-            Blend::Over,
+            blend,
         )
     }
 
@@ -210,12 +215,16 @@ impl Pipeline {
             let raster = vk::PipelineRasterizationStateCreateInfo::default().line_width(1.);
             let samples = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            let (src, dst) = match blend {
+                Blend::Multiply => (vk::BlendFactor::ZERO, vk::BlendFactor::SRC_COLOR),
+                _ => (vk::BlendFactor::ONE, vk::BlendFactor::ONE_MINUS_SRC_ALPHA),
+            };
             let attachments = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(blend == Blend::Over)
-                .src_color_blend_factor(vk::BlendFactor::ONE)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .src_alpha_blend_factor(vk::BlendFactor::ONE)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .blend_enable(blend != Blend::Replace)
+                .src_color_blend_factor(src)
+                .dst_color_blend_factor(dst)
+                .src_alpha_blend_factor(src)
+                .dst_alpha_blend_factor(dst)
                 .color_write_mask(vk::ColorComponentFlags::RGBA)];
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
             let formats = [format];

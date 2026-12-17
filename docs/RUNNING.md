@@ -243,6 +243,9 @@ Use the same private Weston lock fixture with Python GTK 4 bindings to compare t
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --switcher-lock
 ```
 
+Set `STRATA_TEST_NIGHT_LIGHT=1` on the same command to exercise the display-only 1700 K transform. The host must show zero blue while the saved screenshot retains blue. The test checks green against the unadjusted capture multiplied by the expected white-point gain, with one code of rounding tolerance across the output. The red channel follows the neutral comparison rules.
+
+
 
 The test verifies blanking, translucent widgets, movement, stacking, removal, background callback and release deferral, and the first resumed sampled frame. The private test keyboard also attempts a screenshot while locked and triggers another after unlock. Only the latter may save a PNG. The verifier checks it against the resumed client and confirms that sampled composition restarts after capture. To exercise partial updates and mixed-buffer cache recovery, prefix that command with `STRATA_TEST_MODIFIERS=1 STRATA_TEST_PRIME_DAMAGE=1 STRATA_TEST_PRIME_CHILDREN=1 STRATA_TEST_ARGB=blend STRATA_TEST_XBGR=1`. Do not combine this test with the independent opacity-edit sequence.
 

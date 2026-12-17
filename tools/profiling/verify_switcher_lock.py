@@ -1,6 +1,7 @@
 """Exercise the live switcher and lock transition on the private Weston host."""
 import csv
 import io
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -40,9 +41,15 @@ def compare(root, mode, units, label, visible):
         # inside the switcher. Require exact RGB elsewhere.
         bounds = diff.getbbox()
         peak = max(high for _, high in diff.getextrema())
-        if peak > (0 if label == "dismissed" else 1):
+        warm = os.environ.get("STRATA_TEST_NIGHT_LIGHT") == "1" and label != "capture"
+        if peak > 1:
             raise RuntimeError(f"Switcher RGB delta {peak} at {bounds}")
-        diff.paste(0, (320, 240, 960, 560))
+        if label != "dismissed":
+            diff.paste(0, (320, 240, 960, 560))
+        # With Night Light, green is multiplied across the entire image.
+        # Check that channel against the original capture below.
+        if warm:
+            diff = ImageChops.lighter(diff.getchannel("R"), diff.getchannel("B"))
         if diff.getbbox():
             raise RuntimeError(f"Unexpected desktop difference at {diff.getbbox()}")
         print(f"Switcher {label} {units}/120, peak RGB delta {peak}, bounds {bounds}")
@@ -111,7 +118,24 @@ def main(profile, mode, units):
         if saved.size != moved.size:
             raise RuntimeError(f"Wrong switcher screenshot dimensions {saved.size}")
         compare(root, mode, units, "capture", saved)
-        delta = ImageChops.difference(saved, moved)
+        if os.environ.get("STRATA_TEST_NIGHT_LIGHT") == "1":
+            # At 1700 K the blue gain is zero and red is unchanged. Check
+            # the unadjusted capture independently of presenter parity.
+            if moved.getchannel("B").getbbox() or saved.getchannel("B").getextrema()[1] < 128:
+                raise RuntimeError("Night Light missing on display or baked into screenshot")
+            def green(kelvin):
+                return 99.4708 * math.log(kelvin / 100) - 161.1196
+
+            gain = green(1700) / green(6500)
+            expected = saved.getchannel("G").point([round(i * gain) for i in range(256)])
+            error = ImageChops.difference(expected, moved.getchannel("G"))
+            mask_clock(error, units)
+            if error.getextrema()[1] > 1:
+                raise RuntimeError(f"Unexpected green gain at {error.getbbox()}")
+            delta = ImageChops.difference(saved.getchannel("R"), moved.getchannel("R"))
+            delta = delta.convert("RGB")
+        else:
+            delta = ImageChops.difference(saved, moved)
         mask_clock(delta, units)
         if max(high for _, high in delta.getextrema()) > int(mode == "sampled"):
             raise RuntimeError(f"Screenshot differs from host at {delta.getbbox()}")

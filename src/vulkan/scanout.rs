@@ -82,6 +82,7 @@ impl Target {
             self.view,
             layers,
             None,
+            None,
             preserved,
             repair,
         )?;
