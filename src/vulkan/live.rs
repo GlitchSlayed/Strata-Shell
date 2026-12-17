@@ -1,5 +1,6 @@
 //! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
 use super::client::{ClientCache, ClientDraw, InvalidShm};
+use super::sampled_present::COLOR_BYTES;
 use super::{
     Error, LogicalDevice, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested,
     open_device, vk,
@@ -61,6 +62,7 @@ struct Output {
     source: Transfer,
     clients: ClientCache,
     client_pixels: [i64; 2],
+    presented_color: Option<OutputColor>,
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     stage_current: bool,
@@ -85,8 +87,6 @@ impl Drop for Output {
         }
     }
 }
-
-const COLOR_BYTES: usize = 2 * super::quad::SOLID_STRIDE;
 
 impl Presentation {
     pub(crate) fn sampled(&self) -> bool {
@@ -307,6 +307,7 @@ impl Presentation {
             source,
             clients: ClientCache::default(),
             client_pixels: [0; 2],
+            presented_color: None,
             stage,
             stage_current: false,
             size,
@@ -469,6 +470,7 @@ impl Presentation {
         &mut self,
         scene: &SampledScene,
         size: Size<i32, Physical>,
+        color: Option<OutputColor>,
     ) -> Result<bool, Error> {
         if !self.sampled
             || self.expected.is_some()
@@ -493,7 +495,7 @@ impl Presentation {
         };
         let (changed, next) = output.clients.changes(scene);
         self.foreground = None;
-        let result = self.present_once(changed.as_slice(), Some(client), false, None);
+        let result = self.present_once(changed.as_slice(), Some(client), false, color);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
                 return Ok(false);
@@ -569,8 +571,14 @@ impl Presentation {
             )?;
             let age = output.ages[index as usize];
             let mut changed = DamageSet::default();
-            for &rect in dirty {
-                changed.add(rect);
+            // A display adjustment changes even untouched client texels.
+            // Include the full output in history until every aged image has caught up.
+            if output.presented_color != color {
+                changed.add(Region::from_size(output.size));
+            } else {
+                for &rect in dirty {
+                    changed.add(rect);
+                }
             }
             let repair = output
                 .history
@@ -758,6 +766,7 @@ impl Presentation {
             }
             output.ages[index as usize] = Some(1);
             output.history.presented(changed);
+            output.presented_color = color;
             output.stage_current = client.is_none();
         }
         Ok(())

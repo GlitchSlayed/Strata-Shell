@@ -560,15 +560,17 @@ pub fn init_output(
             let eligible = if (allow_scanout || allow_sample) && fullscreen
                 && scene.shell_layer_empty && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
-                && !view.color.active() && scene.cycle_border.is_none() && scene.focus_border.is_none()
+                && scene.cycle_border.is_none() && scene.focus_border.is_none()
             {
                 scene.windows.first()
             } else { None };
-            let direct = eligible.filter(|_| allow_scanout).and_then(|(win, loc)| {
+            let direct = eligible.filter(|_| allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
-            let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
+            let sampled_client = eligible.filter(|_| {
+                allow_sample && (matches!(&host, Host::Nested(..)) || !view.color.active())
+            }).and_then(|(win, loc)| {
                 // Match the normal desktop scene: a sole fullscreen stack
                 // omits wallpaper and clears to black beneath its surfaces.
                 let black = scene.fullscreen_backdrop && scene.windows.len() == 1

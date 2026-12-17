@@ -286,7 +286,9 @@ impl ClientCache {
                         device,
                         family,
                         // PRIME siblings can enter without reallocating SHM images.
-                        bytes + super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT,
+                        bytes
+                            + super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT
+                            + super::sampled_present::COLOR_BYTES,
                     )?,
                     textures,
                 })

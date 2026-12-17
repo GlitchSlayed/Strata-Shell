@@ -192,6 +192,11 @@ CAPTURE
         args=()
         churn_args=()
         launcher=(env)
+        if [[ $pixels == scales && ${STRATA_TEST_NIGHT_LIGHT:-0} == 1 ]]; then
+            printf '{"output_scale":%s,"import_clocks":false,"night_light":{"enabled":true,"kelvin":4000}}\n' \
+                "$scale" >"$config/strata-shell/settings.json"
+            churn_args+=(--night-light)
+        fi
         if [[ $pixels == lock ]]; then
             printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8","<Alt>F8"],"switch-windows":["<Alt>F7"],"screenshot":["F9","<Alt>F9"]}}\n' \
                 "$scale" >"$config/strata-shell/settings.json"

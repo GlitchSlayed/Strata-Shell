@@ -11,6 +11,8 @@ use super::{
 use crate::output_damage::Region;
 use smithay::{backend::allocator::dmabuf::Dmabuf, reexports::ash::Device};
 
+pub(super) const COLOR_BYTES: usize = 2 * SOLID_STRIDE;
+
 pub(super) const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::COLOR,
     base_mip_level: 0,
@@ -256,8 +258,7 @@ impl Sampled {
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
-        // Leave client upload layouts untouched. Only the desktop and lock
-        // stage reserve two solid instances after the texture records.
+        // The reserved tail keeps adjustment instances clear of SHM uploads.
         let mut adjustments = arrayvec::ArrayVec::<_, 2>::new();
         let mut tail = data.len();
         if let Some(color) = color {

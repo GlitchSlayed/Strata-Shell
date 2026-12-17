@@ -149,13 +149,14 @@ impl Graphics {
         &mut self,
         scene: &crate::client_scene::SampledScene,
         size: Size<i32, Physical>,
+        color: OutputColor,
     ) -> Result<Option<PresentedClient>, Error> {
         if scene.output_size != size {
             return Ok(None);
         }
         match self {
             Self::Vulkan(presenter) => {
-                if !presenter.present_client(scene, size)? {
+                if !presenter.present_client(scene, size, color.active().then_some(color))? {
                     return Ok(None);
                 }
                 Ok(Some(PresentedClient {
@@ -164,8 +165,8 @@ impl Graphics {
                     flip_wait: std::time::Duration::ZERO,
                 }))
             }
-            Self::Kms(native) => native.present_client(scene),
-            Self::Nested(_) => Ok(None),
+            Self::Kms(native) if !color.active() => native.present_client(scene),
+            Self::Kms(_) | Self::Nested(_) => Ok(None),
         }
     }
     pub(crate) fn client_active(&self) -> bool {

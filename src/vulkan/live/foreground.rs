@@ -220,19 +220,16 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
         if color.is_some() {
             dim_reference(expected);
         }
-        let dirty = if i == 0 || i == 6 {
-            Region::from_size(size)
-        } else {
-            damage
-        };
-        presenter.submit_sprites(&[dirty], color)?;
+        // Only report sprite movement. A change in output adjustment must
+        // invalidate the rest of the image independently of scene damage.
+        presenter.submit_sprites(&[damage], color)?;
     }
     // The final lock readback already contains the white-point pass.
     // Apply the second operation to that reference, then exercise aged
     // swapchain images with both operations enabled on the original stage.
     let combined = super::OutputColor::new(80, Some(4000));
     dim_reference(presenter.expected.as_mut().unwrap());
-    presenter.submit(&[Region::from_size(size)], Some(combined))?;
+    presenter.submit(&[damage], Some(combined))?;
     let aged = presenter.partial_checks;
     for _ in 0..8 {
         presenter.submit(&[damage], Some(combined))?;
@@ -241,7 +238,9 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
         return Err("missing partial display adjustment".into());
     }
     presenter.expected.as_mut().unwrap().copy_from_slice(&base);
-    presenter.submit(&[Region::from_size(size)], None)?;
+    for _ in 0..4 {
+        presenter.submit(&[damage], None)?;
+    }
     eprintln!("Verified combined Night Light and brightness on aged images and neutral reset");
     let partial = aged - before;
     if partial == 0 || reused != 6 {

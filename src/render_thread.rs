@@ -730,7 +730,7 @@ impl Render {
         if scene.osd.is_none() && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
-            && let Some(presented) = self.backend.present_client(client, size)?
+            && let Some(presented) = self.backend.present_client(client, size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
             let route = if client.backdrop == SampledBackdrop::Letterboxed {

@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -109,7 +110,18 @@ def rotated_pixels(index, raster):
     return expected.crop((0, 0, 1280, 800))
 
 
-def pixels(capture, point, expected):
+def night_light_reference(image):
+    # Same calibrated endpoints as the shell, evaluated independently on the
+    # final composite. Adjusting each translucent layer first changes rounding.
+    green = lambda t: 99.4708 * math.log(t) - 161.1196
+    blue = lambda t: 138.5177 * math.log(t - 10) - 305.0448
+    gains = (1, green(40) / green(65), blue(40) / blue(65))
+    return image.point([round(value * gain) for gain in gains for value in range(256)])
+
+
+def pixels(capture, point, expected, night_light=False):
+    if night_light:
+        expected = night_light_reference(expected)
     deadline = time.monotonic() + 4
     while True:
         data = subprocess.check_output(["bash", capture], timeout=5)
@@ -117,14 +129,18 @@ def pixels(capture, point, expected):
             if image.size != expected.size:
                 raise ValueError(f"Unexpected host size {image.size}")
             actual = image.convert("RGB")
-            bounds = ImageChops.difference(expected, actual).getbbox()
+            difference = ImageChops.difference(expected, actual)
+            if night_light:
+                # The hardware blend may round either way on UNORM targets.
+                difference = difference.point(list(range(256)) + [max(0, v - 1) for v in range(256)] * 2)
+            bounds = difference.getbbox()
         if not bounds:
             return
         if time.monotonic() >= deadline:
             start = next((x, y)
                          for y in range(bounds[1], bounds[3])
                          for x in range(bounds[0], bounds[2])
-                         if actual.getpixel((x, y)) != expected.getpixel((x, y)))
+                         if any(difference.getpixel((x, y))))
             raise ValueError(f"Frame {point}: wrong RGB at {bounds}: "
                              f"got {actual.getpixel(start)}, expected {expected.getpixel(start)} at {start}")
         time.sleep(0.05)
@@ -204,7 +220,7 @@ def verify_filtered(p, args, before, raster):
         line = p.stdout.readline().strip()
         if line != f"filtered {step}":
             raise ValueError(f"Unexpected filtered damage response: {line!r}")
-        pixels(args.capture, f"filtered {step}", expected)
+        pixels(args.capture, f"filtered {step}", expected, args.night_light)
         rows = read_submitted(args.trace)
         if len(rows) <= before:
             raise ValueError(f"Filtered {step}: no redraw")
@@ -230,7 +246,7 @@ def verify_opacity(p, args, before, direct, route, partial, view, alias, blended
         if line != f"opacity {name}":
             raise ValueError(f"Unexpected opacity response: {line!r}")
         expected = mixed_pixels(1, args.units, partial, view, alias, name, blended)
-        pixels(args.capture, name, expected)
+        pixels(args.capture, name, expected, args.night_light)
         submissions = read_submitted(args.trace)
         if len(submissions) <= before:
             raise ValueError(f"Opacity {name}: no new frame")
@@ -252,7 +268,7 @@ def verify_solids(p, args, before, logical):
         line = p.stdout.readline().strip()
         if line != f"fullscreen {source} {logical[0]} {logical[1]}":
             raise ValueError(f"Unexpected solid frame {stage}: {line!r}")
-        pixels(args.capture, f"solid {stage}", solid_frame(stage, args.units))
+        pixels(args.capture, f"solid {stage}", solid_frame(stage, args.units), args.night_light)
         rows = read_submitted(args.trace)
         if len(rows) <= before:
             raise ValueError(f"Solid {stage}: no redraw")
@@ -330,7 +346,7 @@ def run(args, disconnect):
                     raise ValueError(f"Unexpected frame {point} response: {line!r}")
                 expected = (mixed_pixels(point, args.units, partial, view, alias, blended=blended)
                             if mixed else expected_pixels(point, partial, view))
-                pixels(args.capture, point, expected)
+                pixels(args.capture, point, expected, args.night_light)
                 submissions = read_submitted(args.trace)
                 routes = [row["view"] for row in submissions]
                 direct = routes[-1] == route if routes else False
@@ -385,7 +401,7 @@ def run(args, disconnect):
                     line = p.stdout.readline().strip()
                     if line != f"rotated {index} {width} {height}":
                         raise ValueError(f"Unexpected SHM rotation {index}: {line!r}")
-                    pixels(args.capture, 37 + index, rotated_pixels(index, raster))
+                    pixels(args.capture, 37 + index, rotated_pixels(index, raster), args.night_light)
                     routes = read_route(args.trace)
                     active = routes[-1] if routes and routes[-1].startswith("vulkan-fullscreen-") else None
                     expected = "vulkan-fullscreen-shm" if args.presenter == "sampled" else None
@@ -416,6 +432,7 @@ if __name__ == "__main__":
     parser.add_argument("--presenter", choices=("gles", "blit", "sampled"), default="sampled")
     parser.add_argument("--units", type=int, choices=(120, 150, 180, 210, 240), default=120)
     parser.add_argument("--session-lock", action="store_true")
+    parser.add_argument("--night-light", action="store_true")
     args = parser.parse_args()
     _, interrupted = run(args, disconnect=True)
     counts, complete = run(args, disconnect=False)
