@@ -1884,7 +1884,11 @@ impl Smallvil {
                             crate::shortcuts::lookup(bindings, mask, "Above_Tab",state.shell.config.tiling.keys)
                         } else { None }.or_else(|| crate::shortcuts::lookup(bindings, mask, &name,state.shell.config.tiling.keys));
                         if state.shell.switcher.is_some() {
-                            state.switcher_key(key,action);
+                            if action == Some("screensaver") {
+                                state.start_locker();
+                            } else {
+                                state.switcher_key(key, action);
+                            }
                             return FilterResult::Intercept(());
                         }
                         if !state.shell.overview && !state.shell.calendar_open && !state.shell.quick_open {

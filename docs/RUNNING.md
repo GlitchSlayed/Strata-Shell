@@ -237,6 +237,13 @@ To check a lock transition while an explicitly synchronized fullscreen app has a
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-lock --render-node /dev/dri/renderD128
 ```
 
+Use the same private Weston lock fixture with Python GTK 4 bindings to compare two live windows at 100%, 125%, 150%, 175% and 200%. The test holds Alt while switching and locking. It checks sampled Vulkan foreground routing, compares host RGB with GLES, checks for black immediately after lock confirmation and waits for desktop resume. The comparison excludes the panel clock and allows a one-code RGB difference inside the central switcher region.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --switcher-lock
+```
+
+
 The test verifies blanking, translucent widgets, movement, stacking, removal, background callback and release deferral, and the first resumed sampled frame. The private test keyboard also attempts a screenshot while locked and triggers another after unlock. Only the latter may save a PNG. The verifier checks it against the resumed client and confirms that sampled composition restarts after capture. To exercise partial updates and mixed-buffer cache recovery, prefix that command with `STRATA_TEST_MODIFIERS=1 STRATA_TEST_PRIME_DAMAGE=1 STRATA_TEST_PRIME_CHILDREN=1 STRATA_TEST_ARGB=blend STRATA_TEST_XBGR=1`. Do not combine this test with the independent opacity-edit sequence.
 
 The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.

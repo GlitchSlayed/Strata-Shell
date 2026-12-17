@@ -16,6 +16,11 @@ if [[ ${1:-} == --bridge ]]; then
 fi
 client=
 node=
+switcher=no
+if [[ ${1:-} == --switcher-lock && $# == 1 ]]; then
+    switcher=yes
+    set -- --client-lock
+fi
 pixels=no
 if [[ ${1:-} == --client-cursors && $bridge == no && $# == 1 ]]; then
     pixels=cursors
@@ -34,16 +39,16 @@ elif [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales || ${1:-} == --
 fi
 if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors | --client-lock] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors | --client-lock | --switcher-lock] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
 fi
-if [[ ( $pixels == scales || $pixels == lock ) && -z $node ]]; then
+if [[ ( $pixels == scales || $pixels == lock ) && $switcher == no && -z $node ]]; then
     echo '--client-scales and --client-lock require --render-node /dev/dri/renderD…' >&2
     exit 2
 fi
-if [[ -n $node || $pixels != no ]]; then
+if [[ $switcher == no && ( -n $node || $pixels != no ) ]]; then
     client=${STRATA_SYNC_CLIENT_BIN:-${CARGO_TARGET_DIR:-target}/debug/examples/client-buffer-sync}
     [[ -x $client ]] || { echo 'Build the client-buffer-sync example first.' >&2; exit 2; }
 fi
@@ -65,13 +70,14 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DI
 export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 mkdir -p "$HOME" "$XDG_CONFIG_DIRS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 
-dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" "$pixels" <<'SESSION'
+dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" "$pixels" "$switcher" <<'SESSION'
 set -eu
 bin=$1
 bridge=$2
 client=$3
 node=$4
 pixels=$5
+switcher=$6
 tmp=$XDG_RUNTIME_DIR
 strata=
 weston=
@@ -175,6 +181,9 @@ CAPTURE
     elif [[ $pixels == lock ]]; then
         modes+=(sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
     fi
+    if [[ $switcher == yes ]]; then
+        modes=({gles,sampled}:{120:1.0,150:1.25,180:1.5,210:1.75,240:2.0})
+    fi
     for spec in "${modes[@]}"; do
         IFS=: read -r mode units scale <<< "$spec"
         config="$tmp/profile-$mode-$units"
@@ -184,7 +193,7 @@ CAPTURE
         churn_args=()
         launcher=(env)
         if [[ $pixels == lock ]]; then
-            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8"],"screenshot":["F9"]}}\n' \
+            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8","<Alt>F8"],"switch-windows":["<Alt>F7"],"screenshot":["F9"]}}\n' \
                 "$scale" >"$config/strata-shell/settings.json"
             mkdir -m 700 "$config/Pictures"
             printf 'XDG_PICTURES_DIR="%s/Pictures"\n' "$config" >"$config/user-dirs.dirs"
@@ -206,6 +215,10 @@ CAPTURE
         child=$!
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
+        if [[ $switcher == yes ]]; then
+            GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo timeout 15s python3 -B \
+                tools/profiling/verify_switcher_lock.py "$config" "$mode" "$units"
+        fi
         if [[ -n $node && $pixels == yes ]]; then
             if ! python3 -B tools/profiling/verify_fullscreen_presenter.py "$client" "$node" "$tmp/capture.sh" "$mode" "$config/frames.csv"; then
                 tail -n 30 "$log" >&2
