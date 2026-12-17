@@ -193,7 +193,7 @@ CAPTURE
         churn_args=()
         launcher=(env)
         if [[ $pixels == lock ]]; then
-            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8","<Alt>F8"],"switch-windows":["<Alt>F7"],"screenshot":["F9"]}}\n' \
+            printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8","<Alt>F8"],"switch-windows":["<Alt>F7"],"screenshot":["F9","<Alt>F9"]}}\n' \
                 "$scale" >"$config/strata-shell/settings.json"
             mkdir -m 700 "$config/Pictures"
             printf 'XDG_PICTURES_DIR="%s/Pictures"\n' "$config" >"$config/user-dirs.dirs"

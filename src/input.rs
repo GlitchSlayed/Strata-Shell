@@ -1884,8 +1884,8 @@ impl Smallvil {
                             crate::shortcuts::lookup(bindings, mask, "Above_Tab",state.shell.config.tiling.keys)
                         } else { None }.or_else(|| crate::shortcuts::lookup(bindings, mask, &name,state.shell.config.tiling.keys));
                         if state.shell.switcher.is_some() {
-                            if action == Some("screensaver") {
-                                state.start_locker();
+                            if let Some(binding @ ("screensaver" | "screenshot")) = action {
+                                state.shortcut_action(binding, mask);
                             } else {
                                 state.switcher_key(key, action);
                             }

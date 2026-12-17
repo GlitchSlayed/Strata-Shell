@@ -237,7 +237,7 @@ To check a lock transition while an explicitly synchronized fullscreen app has a
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-lock --render-node /dev/dri/renderD128
 ```
 
-Use the same private Weston lock fixture with Python GTK 4 bindings to compare two live windows at 100%, 125%, 150%, 175% and 200%. The test holds Alt while switching and locking. It checks sampled Vulkan foreground routing, compares host RGB with GLES, checks for black immediately after lock confirmation and waits for desktop resume. The comparison excludes the panel clock and allows a one-code RGB difference inside the central switcher region.
+Use the same private Weston lock fixture with Python GTK 4 bindings to compare two live windows at 100%, 125%, 150%, 175% and 200%. The test moves the selection, checks partial damage and retained Vulkan repair, captures the visible switcher with Alt+F9, dismisses it with Escape, then reopens it and locks with Alt+F8. It checks sampled Vulkan foreground routing, compares host RGB with GLES, checks for black immediately after lock confirmation and waits for desktop resume. The comparison excludes the panel clock and allows a one-code RGB difference inside the central switcher region while visible. After dismissal it requires exact RGB outside the clock.
 
 ```sh
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --switcher-lock

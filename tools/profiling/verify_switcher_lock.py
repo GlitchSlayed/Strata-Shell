@@ -1,4 +1,5 @@
 """Exercise the live switcher and lock transition on the private Weston host."""
+import csv
 import io
 import os
 from pathlib import Path
@@ -19,6 +20,32 @@ def capture(root):
     if image.size != (1280, 800):
         raise RuntimeError(f"Unexpected host dimensions {image.size}")
     return image
+
+
+def mask_clock(diff, units):
+    # The panel clock can tick between captures.
+    scale = int(units) / 120
+    radius = round(96 * scale)
+    diff.paste(0, (640 - radius, 0, 640 + radius, round(32 * scale)))
+
+
+def compare(root, mode, units, label, visible):
+    reference = root / f"switcher-{label}-{units}.png"
+    if mode == "gles":
+        visible.save(reference)
+    else:
+        diff = ImageChops.difference(visible, Image.open(reference))
+        mask_clock(diff, units)
+        # The two UNORM blend implementations can differ by one code
+        # inside the switcher. Require exact RGB elsewhere.
+        bounds = diff.getbbox()
+        peak = max(high for _, high in diff.getextrema())
+        if peak > (0 if label == "dismissed" else 1):
+            raise RuntimeError(f"Switcher RGB delta {peak} at {bounds}")
+        diff.paste(0, (320, 240, 960, 560))
+        if diff.getbbox():
+            raise RuntimeError(f"Unexpected desktop difference at {diff.getbbox()}")
+        print(f"Switcher {label} {units}/120, peak RGB delta {peak}, bounds {bounds}")
 
 
 def main(profile, mode, units):
@@ -43,25 +70,65 @@ def main(profile, mode, units):
         if mode == "sampled" and "Vulkan switcher foreground presented" not in (profile / "desktop.log").read_text():
             raise RuntimeError("Missing Vulkan switcher foreground")
         visible = capture(root)
-        reference = root / f"switcher-{units}.png"
-        if mode == "gles":
-            visible.save(reference)
-        else:
-            diff = ImageChops.difference(visible, Image.open(reference))
-            # Separate sessions can cross a minute boundary.
-            scale = int(units) / 120
-            radius = round(96 * scale)
-            diff.paste(0, (640 - radius, 0, 640 + radius, round(32 * scale)))
-            # The two UNORM blend implementations can differ by one code
-            # inside the switcher. Require exact RGB elsewhere.
-            bounds = diff.getbbox()
-            peak = max(high for _, high in diff.getextrema())
-            if peak > 1:
-                raise RuntimeError(f"Switcher RGB delta {peak} at {bounds}")
-            diff.paste(0, (320, 240, 960, 560))
-            if diff.getbbox():
-                raise RuntimeError(f"Unexpected desktop difference at {diff.getbbox()}")
-            print(f"Switcher {units}/120, peak RGB delta {peak}, bounds {bounds}")
+        compare(root, mode, units, "initial", visible)
+
+        def settle():
+            GLib.timeout_add(500, loop.quit)
+            loop.run()
+            return capture(root)
+
+        def frames():
+            with (profile / "frames.csv").open() as stream:
+                return [row for row in csv.DictReader(stream) if row["submitted"] == "1"]
+
+        before = len(frames())
+        keys.write(bytes([65, 1, 65, 0]))
+        moved = settle()
+        if not ImageChops.difference(visible, moved).crop((320, 240, 960, 560)).getbbox():
+            raise RuntimeError("Selection did not change")
+        compare(root, mode, units, "moved", moved)
+        repairs = [(int(r["damage_pixels"]), int(r["repair_pixels"]))
+                   for r in frames()[before:]]
+        if not repairs or any(not 0 < damage < 1280 * 800 for damage, _ in repairs):
+            raise RuntimeError(f"Expected partial switcher damage, got {repairs}")
+        if mode == "sampled" and any(damage != repair for damage, repair in repairs):
+            raise RuntimeError(f"Unexpected retained stage repair {repairs}")
+        print("Selection damage and repair", repairs)
+
+        keys.write(bytes([67, 1, 67, 0]))  # Alt+F9
+        deadline = time.monotonic() + 4
+        while True:
+            files = list((profile / "Pictures/Screenshots").glob("*.png"))
+            if files:
+                try:
+                    saved = Image.open(files[0]).convert("RGB")
+                    break
+                except OSError:
+                    pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("No switcher screenshot")
+            time.sleep(0.05)
+        if saved.size != moved.size:
+            raise RuntimeError(f"Wrong switcher screenshot dimensions {saved.size}")
+        compare(root, mode, units, "capture", saved)
+        delta = ImageChops.difference(saved, moved)
+        mask_clock(delta, units)
+        if max(high for _, high in delta.getextrema()) > int(mode == "sampled"):
+            raise RuntimeError(f"Screenshot differs from host at {delta.getbbox()}")
+        delta.paste(0, (320, 240, 960, 560))
+        if delta.getbbox():
+            raise RuntimeError("Screenshot changed outside switcher")
+        keys.write(bytes([1, 1, 1, 0, 56, 0]))  # Escape, release Alt
+        dismissed = settle()
+        if not ImageChops.difference(moved, dismissed).crop((320, 240, 960, 560)).getbbox():
+            raise RuntimeError("Switcher remained visible after Escape")
+        compare(root, mode, units, "dismissed", dismissed)
+        show()
+        visible = settle()
+        compare(root, mode, units, "reopened", visible)
+        if mode == "sampled" and (profile / "desktop.log").read_text().count(
+                "Vulkan switcher foreground presented") < 2:
+            raise RuntimeError("Vulkan foreground did not resume after capture")
         with (profile / "commands").open("r+b", buffering=0) as commands:
             keys.write(bytes([66, 1, 66, 0]))  # Alt+F8 while switcher is visible
             deadline = time.monotonic() + 4
