@@ -81,6 +81,7 @@ impl Target {
             Destination::Shared(&self.image, family),
             self.view,
             layers,
+            None,
             preserved,
             repair,
         )?;

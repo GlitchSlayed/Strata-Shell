@@ -30,6 +30,7 @@ struct Draw {
 pub(super) struct Batch {
     draws: Vec<Draw>,
     pub uploaded: usize,
+    pub end: usize,
 }
 
 fn reserve<'a>(
@@ -45,7 +46,7 @@ fn reserve<'a>(
     Ok(slice)
 }
 
-pub(super) fn capacity(pages: &[Page]) -> Result<usize, Error> {
+pub(super) fn capacity<'a>(pages: impl IntoIterator<Item = &'a Page>) -> Result<usize, Error> {
     let mut total = 0usize;
     for page in pages {
         total = page
@@ -63,12 +64,12 @@ impl Batch {
     /// Previous must describe images already submitted on this same graphics
     /// queue. Keeping their CPU allocation alive makes identity comparison
     /// safe even as the shell replaces an old page with another of equal size.
-    pub fn stage(
+    pub fn stage<'a>(
         &self,
         gpu: &PhysicalDevice,
         device: &Device,
         extent: vk::Extent2D,
-        pages: &[Page],
+        pages: impl IntoIterator<Item = &'a Page>,
         storage: &mut [u8],
         mut cursor: usize,
     ) -> Result<Self, Error> {
@@ -140,6 +141,7 @@ impl Batch {
                 count,
             });
         }
+        next.end = cursor;
         Ok(next)
     }
 

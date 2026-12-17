@@ -940,6 +940,24 @@ impl Render {
             }
             (!scene_damage.as_slice().is_empty() && scene_damage.as_slice() != [rect]).then_some(scene_damage)
         } else { None };
+        // Names and icons may be submitted last only when no later shell
+        // effect, color transform, capture or magnifier needs their pixels.
+        let had_foreground = self.stage.foreground.is_some();
+        let foreground = (compose || had_foreground)
+            && scene.switcher_art.iter().any(|pages| !pages.is_empty())
+            && !scene.overview && !scene.dialog && !self.animate
+            && scene.banner_underlay.is_none() && scene.regions.banner.is_none()
+            && transition.layers.is_empty() && transition.clear.is_empty()
+            && position.is_none() && capture.is_none() && osd.is_none()
+            && view.magnification == 1. && !view.color.active()
+            && self.stage.allows_direct_scanout(scene.mode)
+            && self.backend.stage_sprites(size, &scene.switcher_art)?;
+        if had_foreground && !foreground {
+            self.stage.restore_foreground(self.backend.renderer(), size)?;
+        }
+        // On a route change the two retained targets disagree about which
+        // layers are baked in. Establish a new full baseline exactly once.
+        let partial = partial.filter(|_| had_foreground == foreground);
         let mut repair = DamageSet::from(rect);
         let retained_output = self.backend.retains_composition(size);
         let (gpu, mut fb) = self.backend.bind(size)?;
@@ -968,6 +986,7 @@ impl Render {
                 underlay.as_ref(),
                 &sources,
                 &transition,
+                foreground,
                 stage_clips.as_slice(),
                 scene,
                 papers,
@@ -1021,7 +1040,15 @@ impl Render {
         let output_done = trace_start.map(|_| Instant::now());
         let pixels = damage.pixels();
         self.finish_waiting()?;
-        done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip)?;
+        if foreground {
+            self.backend.submit_sprites(damage.as_slice())?;
+            self.stage.foreground = Some(scene.switcher_art.clone());
+            if !had_foreground && self.trace.is_some() {
+                eprintln!("Vulkan switcher foreground presented");
+            }
+        } else {
+            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip)?;
+        }
         done.callback_clock = self.backend.submitted_clock();
         self.output_damage.presented(damage);
         if let (Some(timer), Some(trace)) = (&mut self.gpu_trace, &self.trace) {

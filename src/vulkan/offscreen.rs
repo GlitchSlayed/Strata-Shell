@@ -445,7 +445,14 @@ fn verify_frames(
             let job = &items[frame];
             // This verifier waits on the previous submission before replacing
             // the batch, so no in-flight command can lose its descriptor set.
-            *batch = batch.stage(gpu, device, EXTENT, &job.pages, slot.mapped()?, base_bytes)?;
+            *batch = batch.stage(
+                gpu,
+                device,
+                EXTENT,
+                job.pages.iter(),
+                slot.mapped()?,
+                base_bytes,
+            )?;
             if (batch.uploaded == 0) != job.moved {
                 return Err(format!(
                     "unexpected {} uploaded atlas bytes at frame {frame}",

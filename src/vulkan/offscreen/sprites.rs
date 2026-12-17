@@ -128,7 +128,7 @@ pub(super) fn frames(glyphs: bool) -> Result<Vec<Frame>, Error> {
 pub(super) fn capacity(frames: &[Frame]) -> Result<usize, Error> {
     frames
         .iter()
-        .try_fold(0, |max, f| Ok(max.max(atlas::capacity(&f.pages)?)))
+        .try_fold(0, |max, f| Ok(max.max(atlas::capacity(f.pages.iter())?)))
 }
 
 #[cfg(test)]

@@ -1209,6 +1209,7 @@ impl Blur {
         banner_underlay: Option<&PreparedRaster>,
         sources: &crate::transitions::PreparedSources<GlesTexture>,
         transition: &crate::transitions::Frame,
+        late_badges: bool,
         clips: &[crate::output_damage::Region],
         shell: &Scene,
         wallpapers: &crate::wallpaper::Wallpapers,
@@ -1219,7 +1220,7 @@ impl Blur {
             ..Default::default()
         };
         let rect = Rectangle::from_size(self.size);
-        let badges = if self.banner_backdrop.is_none() {
+        let badges = if !late_badges && self.banner_backdrop.is_none() {
             crate::shell_ui::sprites::prepare_pages(renderer, shell.switcher_art.iter().flat_map(|pages| pages.iter()), clips)?
         } else { Vec::new() };
         let mut frame = renderer.render(framebuffer, self.size, Transform::Flipped180)?;

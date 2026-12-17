@@ -363,12 +363,34 @@ pub struct Stage {
     current: Option<GlesTexture>,
     old: Option<GlesTexture>,
     folder_background: Option<(GlesTexture, [u8; 4])>,
+    pub foreground: Option<[std::sync::Arc<[crate::shell_ui::sprites::Page]>; 2]>,
     panel_fade: Option<PanelFade>,
     motion: Option<(Motion, Instant)>,
     sampled: smithay::backend::renderer::sync::SyncPoint,
     spare: Vec<(GlesTexture, smithay::backend::renderer::sync::SyncPoint)>,
 }
 impl Stage {
+    /// Reconstitute the previous scene before a transition captures it, or
+    /// before a later operation needs every layer in the GLES target.
+    pub fn restore_foreground(&mut self, gpu: &mut GlesRenderer, size: Size<i32, Physical>) -> Result<(), GlesError> {
+        let Some(pages) = self.foreground.take() else { return Ok(()); };
+        let Some(target) = &mut self.current else { return Ok(()); };
+        if target.width() != size.w as u32 || target.height() != size.h as u32 {
+            return Ok(());
+        }
+        let clip = Rect::from_size(size);
+        let badges = crate::shell_ui::sprites::prepare_pages(
+            gpu, pages.iter().flat_map(|p| p.iter()), &[clip],
+        )?;
+        let mut fb = gpu.bind(target)?;
+        let mut frame = gpu.render(&mut fb, size, Transform::Flipped180)?;
+        for badge in badges {
+            badge.draw(&mut frame, clip)?;
+        }
+        self.sampled = frame.finish()?;
+        Ok(())
+    }
+
     pub fn update_folder_background(&mut self, background: Option<(GlesTexture, [u8; 4])>) {
         if self.view.is_some_and(|view| view.folder.is_some())
             || !matches!(self.motion, Some((Motion::Folder(_), _)))

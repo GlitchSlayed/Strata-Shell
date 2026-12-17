@@ -23,9 +23,13 @@ use smithay::{
 };
 use std::fs::File;
 
+mod foreground;
+use foreground::Foreground;
+
 // Field order keeps the physical device's instance alive through device and surface destruction.
 pub(crate) struct Presentation {
     output: Option<Output>,
+    foreground: Option<Foreground>,
     expected: Option<Vec<u8>>,
     partial_checks: usize,
     sampled: bool,
@@ -132,6 +136,7 @@ impl Presentation {
                     let mut result = Self {
                         output: None,
                         expected: verify.then(Vec::new),
+                        foreground: None,
                         partial_checks: 0,
                         sampled,
                         modifiers,
@@ -392,10 +397,21 @@ impl Presentation {
     }
 
     pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        self.foreground = None;
         self.submit_stage(dirty, false)
     }
 
+    pub(crate) fn submit_sprites(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        if self.foreground.as_ref().is_none_or(|f| f.submitted) {
+            return Err("no fresh foreground batch".into());
+        }
+        self.submit_stage(dirty, false)?;
+        self.foreground.as_mut().unwrap().submitted = true;
+        Ok(())
+    }
+
     pub(crate) fn submit_lock(&mut self, dirty: &[Region]) -> Result<(), Error> {
+        self.foreground = None;
         self.submit_stage(dirty, true)
     }
 
@@ -452,6 +468,7 @@ impl Presentation {
             return Ok(false);
         };
         let (changed, next) = output.clients.changes(scene);
+        self.foreground = None;
         let result = self.present_once(changed.as_slice(), Some(client), false);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
@@ -481,6 +498,7 @@ impl Presentation {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
         let mut client = client;
+        let mut atlas = None;
         let (client, acquires, slot) = match client.as_mut() {
             Some(draw) => {
                 let acquires = std::mem::take(&mut draw.acquires);
@@ -497,7 +515,17 @@ impl Presentation {
                 if fd.is_none() {
                     sync.wait()?;
                 }
-                (None, fd.into_iter().collect(), output.frames.begin()?)
+                let slot = if let Some(state) = &mut self.foreground {
+                    if confirm || state.submitted {
+                        return Err("unexpected foreground at presentation".into());
+                    }
+                    let (slot, batch) = state.begin()?;
+                    atlas = Some(batch);
+                    slot
+                } else {
+                    output.frames.begin()?
+                };
+                (None, fd.into_iter().collect(), slot)
             }
         };
         let cmd = slot.cmd;
@@ -538,6 +566,7 @@ impl Presentation {
                     super::sampled_present::Destination::Swapchain(image),
                     output.views[index as usize],
                     client.as_deref(),
+                    atlas,
                     age.is_some(),
                     repair.as_slice(),
                 )?,
@@ -716,6 +745,9 @@ pub(super) fn verify(sampled: bool) -> Result<(), Error> {
     let size = presenter.size();
     let selected = presenter.output.as_ref().unwrap().stage.format().modifier;
     verify_frames(&mut presenter, 0)?;
+    if sampled {
+        foreground::verify(&mut presenter)?;
+    }
     if std::env::var("STRATA_TEST_BRIDGE_RESIZE").as_deref() == Ok("1") {
         verify_resizes(&mut presenter, size)?;
     }

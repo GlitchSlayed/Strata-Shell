@@ -219,6 +219,36 @@ impl Graphics {
             Self::Kms(b) => b.bind(),
         }
     }
+    /// Allocate and validate the complete batch before suppressing any GLES
+    /// pixels. A deliberately unsupported layout follows the existing route.
+    pub(crate) fn stage_sprites(
+        &mut self,
+        _size: Size<i32, Physical>,
+        _pages: &[std::sync::Arc<[crate::shell_ui::sprites::Page]>; 2],
+    ) -> Result<bool, Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            return match presenter.stage_sprites(_size, _pages) {
+                Ok(ready) => Ok(ready),
+                Err(error) if error.downcast_ref::<smithay::reexports::ash::vk::Result>()
+                    == Some(&smithay::reexports::ash::vk::Result::ERROR_DEVICE_LOST) => Err(error),
+                Err(error) => {
+                    eprintln!("Vulkan switcher batch unavailable, using GLES: {error}");
+                    Ok(false)
+                }
+            };
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>]) -> Result<(), Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            return presenter.submit_sprites(_dirty);
+        }
+        Err("foreground requires a sampled Vulkan presenter".into())
+    }
+
     pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>]) -> Result<std::time::Duration, Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {

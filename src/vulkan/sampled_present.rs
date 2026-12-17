@@ -245,6 +245,7 @@ impl Sampled {
         target: Destination<'_>,
         view: vk::ImageView,
         client: Option<&[Client<'_>]>,
+        atlas: Option<&super::atlas::Batch>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
@@ -279,6 +280,11 @@ impl Sampled {
             .len()
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
+        if let Some(batch) = atlas {
+            if client.is_some() || batch.end > offset {
+                return Err("atlas overlaps a client or background instance".into());
+            }
+        }
         for (record, layer) in data[offset..].chunks_exact_mut(TEXTURE_STRIDE).zip(layers) {
             layer.pack(record, extent);
         }
@@ -298,6 +304,9 @@ impl Sampled {
             .store_op(vk::AttachmentStoreOp::STORE);
         for layer in layers {
             layer.prepare(cmd, slot.staging);
+        }
+        if let Some(batch) = atlas {
+            batch.prepare(cmd, slot.staging);
         }
         unsafe {
             device.cmd_pipeline_barrier2(
@@ -333,6 +342,9 @@ impl Sampled {
                     };
                     let record = offset + i * TEXTURE_STRIDE;
                     pipeline.draw(cmd, extent, clip, slot.staging, record as u64, 1);
+                }
+                if let Some(batch) = atlas {
+                    batch.draw(&self.over, cmd, extent, clip, slot.staging);
                 }
             }
             device.cmd_end_rendering(cmd);
