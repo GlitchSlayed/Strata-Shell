@@ -12,7 +12,7 @@ pub(super) fn solid(session: &Session, width: i32, height: i32, color: u32) -> R
     pixel_buffer(session, width, height, &pixels)
 }
 
-fn pixel_buffer(
+pub(super) fn pixel_buffer(
     session: &Session,
     width: i32,
     height: i32,
@@ -36,7 +36,7 @@ fn pixel_buffer(
     Ok(buffer)
 }
 
-fn show(surface: &wl_surface::WlSurface, buffer: &wl_buffer::WlBuffer, width: i32, height: i32) {
+pub(super) fn show(surface: &wl_surface::WlSurface, buffer: &wl_buffer::WlBuffer, width: i32, height: i32) {
     surface.attach(Some(buffer), 0, 0);
     surface.damage(0, 0, width, height);
     surface.commit();
@@ -167,7 +167,7 @@ pub(super) fn positions(session: &mut Session) -> Result<()> {
     Ok(())
 }
 
-fn patched_tile(
+pub(super) fn patched_tile(
     session: &Session,
     color: u32,
     patch_color: u32,

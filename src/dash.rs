@@ -20,6 +20,23 @@ pub fn draw_running_dot(pixels: &mut crate::output_scale::Raster, size: (i32, i3
     crate::theme::rounded(pixels, size, (center_x - 2, top, 5, 5), 2.5, color);
 }
 
+/// One white pill per running app, independent of the number of its windows.
+/// Leave the grid's small dots alone: the dash has a dedicated indicator row.
+pub(crate) fn indicator(
+    center: (i32, i32),
+    slot: i32,
+    focused: bool,
+) -> crate::shell_ui::rounded::Rounded {
+    let width = (if focused { 24 } else { 12 }).min((slot - 4).max(1));
+    let height = 4.min(width);
+    crate::shell_ui::rounded::Rounded {
+        bounds: (center.0 - width / 2, center.1 - height / 2, width, height),
+        radius: height as f32 / 2.,
+        fill: [255; 4],
+        stroke: None,
+    }
+}
+
 pub fn favorites() -> Vec<Item> {
     let mut items = Vec::with_capacity(4);
     match crate::terminal::preferred() {
@@ -109,6 +126,12 @@ impl Smallvil {
     }
 
     pub fn refresh_dash(&mut self) {
+        // Focus can move without changing the set of running applications.
+        let active = self.active_window().map(app_id).filter(|id| !id.is_empty());
+        if self.shell.focused_dash_app != active {
+            self.shell.focused_dash_app = active;
+            self.shell.invalidate_overlay();
+        }
         if !std::mem::take(&mut self.shell.dash_dirty) {
             return;
         }
@@ -342,5 +365,32 @@ impl Smallvil {
             Err(error) => self.shell.launch_error = Some(error),
         }
         self.shell.invalidate_overlay();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indicator;
+
+    #[test]
+    fn indicators_are_centered_rounded_white_and_scale_with_the_dock() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut pixels = crate::output_scale::Raster::new((128, 24), scale);
+            for (x, focused) in [(32, false), (96, true)] {
+                indicator((x, 12), 64, focused).paint(&mut pixels);
+            }
+            let width = (128. * scale) as usize;
+            let row = (12. * scale) as usize;
+            let covered = |x: usize| pixels[4 * (row * width + x) + 3] != 0;
+            for (center, span) in [(32., 12.), (96., 24.)] {
+                let center = (center * scale) as usize;
+                let half = (span * scale / 2.).round() as usize;
+                assert!(covered(center));
+                assert!(covered(center - half + 1) && covered(center + half - 2));
+                assert!(!covered(center - half - 1) && !covered(center + half + 1));
+            }
+            assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+            assert!(pixels.chunks_exact(4).all(|p| p == [p[3]; 4]));
+        }
     }
 }

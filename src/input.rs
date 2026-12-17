@@ -1068,10 +1068,13 @@ impl Smallvil {
         let serial = SERIAL_COUNTER.next_serial();
 
         let pos = local;
+        use crate::system_focus::PanelItem;
+        // Preserve the difference between a blank point on the toolbar and
+        // an event outside it: the former still dismisses an open popover.
         let panel_pointer = geometry.and_then(|area| {
             let p = pos.to_i32_floor();
             (!self.shell.panel_hidden && (0..32).contains(&p.y) && (0..area.size.w).contains(&p.x))
-                .then(|| (self.shell.panel_controls(area.size.w), p.x))
+                .then(|| self.shell.panel_controls(area.size.w).hit(p.x))
         });
         if self.shell.quick_open && self.shell.power_menu.is_none()
             && button == 0x111 && button_state == ButtonState::Pressed
@@ -1091,7 +1094,7 @@ impl Smallvil {
                 return;
             }
         }
-        let indicator = panel_pointer.as_ref().is_some_and(|(panel, x)| panel.tiling.contains(x));
+        let indicator = panel_pointer == Some(Some(PanelItem::Tiling));
         if (indicator || self.shell.layout_chooser.is_some()) && let Some(area) = geometry {
             if button_state == ButtonState::Pressed && button == 0x110 {
                 self.switcher_button = Some(button);
@@ -1117,14 +1120,14 @@ impl Smallvil {
         {
             if button_state == ButtonState::Pressed && button == 0x110 {
                 let Some(size) = geometry.map(|g| g.size) else { return };
-                if let Some((panel, x)) = panel_pointer {
-                    if panel.activities.contains(&x) {
+                if let Some(item) = panel_pointer {
+                    if item == Some(PanelItem::Activities) {
                         self.shell.calendar_open = false;
                         self.shell.quick_open = false;
                         self.shell.overview = !self.shell.overview;
-                    } else if panel.status.contains(&x) {
+                    } else if item == Some(PanelItem::Status) {
                         self.shell.toggle_quick_settings(false);
-                    } else if panel.clock.contains(&x) {
+                    } else if item == Some(PanelItem::Clock) {
                         self.shell.toggle_calendar();
                     } else if self.shell.quick_open || self.shell.calendar_open {
                         self.shell.quick_open = false;
@@ -1340,6 +1343,14 @@ impl Smallvil {
                         {
                             self.shell.grid_selection = grid.selection_on_page(self.shell.grid_selection, page, self.shell.grid_order.len());
                         }
+                        return;
+                    }
+                    if let Some(index) = self
+                        .shell
+                        .workspace_peek_at((size.w, size.h), (pos.x as i32, pos.y as i32))
+                    {
+                        self.switch_workspace(index);
+                        self.switcher_button = Some(button);
                         return;
                     }
                     if !self.shell.grid_open

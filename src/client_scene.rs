@@ -14,6 +14,26 @@ use smithay::{
 };
 use std::{collections::HashMap, ops::Range};
 
+// Use the accumulated logical origin and round each edge just as Smithay does
+// for the immutable GLES surface tree. Rounding each ancestor changes the result.
+pub(crate) fn physical_bounds(
+    origin: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    scale: f64,
+) -> Rectangle<i32, Physical> {
+    let start = origin.to_f64().to_physical(scale);
+    let end = start + size.to_f64().to_physical(scale).to_point();
+    let start = start.to_i32_round();
+    Rectangle::new(start, (end.to_i32_round::<i32>() - start).to_size())
+}
+
+#[cfg(feature = "vulkan")]
+mod shm;
+#[cfg(feature = "vulkan")]
+pub(crate) use shm::{
+    LayerStamp, LayerStorage, SAMPLED_PRIME_FORMATS, SampledBackdrop, SampledLayer, SampledScene,
+};
+
 struct WindowContent {
     geometry_origin: Point<i32, Logical>,
     root: SurfaceTreeSnapshot,

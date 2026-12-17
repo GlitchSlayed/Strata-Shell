@@ -1,4 +1,5 @@
 use super::*;
+use smithay::backend::renderer::Offscreen;
 
 // Imported linear scanout buffers expose their first memory row at GLES y=0.
 // Read the bound target in memory order and compare it to top-down KMS RGB.

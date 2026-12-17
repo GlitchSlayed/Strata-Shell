@@ -93,6 +93,23 @@ class ComponentSummaryTests(unittest.TestCase):
         self.assertEqual(set(summary["app-grid"]), {"build"})
 
 
+class ClientUploadTests(unittest.TestCase):
+    def test_client_staging_is_separate_from_shell_and_legacy_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "frames.csv"
+            fields = "submitted,origin,view,render_us,refresh_mhz"
+            row = "1,dispatch,vulkan-fullscreen-shm,8000,60000"
+            path.write_text(fields + ",client_shm_uploads,client_shm_upload_bytes\n"
+                            + row + ",1,1024\n" + row + ",0,0\n")
+            summary = profiler.summarize_frames(path)["groups"]["dispatch/vulkan-fullscreen-shm"]
+            self.assertEqual((summary["client_shm_uploads"], summary["client_shm_upload_bytes"]),
+                             (1, 1024))
+            self.assertNotIn("overlay_upload_bytes", summary)
+            path.write_text(fields + "\n" + row + "\n")
+            legacy = profiler.summarize_frames(path)["groups"]["dispatch/vulkan-fullscreen-shm"]
+            self.assertNotIn("client_shm_uploads", legacy)
+
+
 class TransitionSummaryTests(unittest.TestCase):
     def test_draw_counts_follow_submissions_and_legacy_frames_remain_readable(self):
         with tempfile.TemporaryDirectory() as directory:

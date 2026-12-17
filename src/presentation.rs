@@ -1,5 +1,7 @@
 //! Presentation choices shared by the shell event loop and its render worker.
 mod program_cache;
+mod selection;
+pub(crate) use selection::Selection;
 use crate::kms::native;
 use smithay::{
     backend::{
@@ -85,8 +87,13 @@ impl Host {
         Ok(match self {
             Self::Nested(host) => {
                 #[cfg(feature = "vulkan")]
-                if std::env::args_os().any(|arg| arg == "--vulkan-present") {
-                    return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(host)?)));
+                {
+                    let choice = Selection::current()?;
+                    if matches!(choice, Selection::Blit | Selection::Sampled) {
+                        return Ok(Graphics::Vulkan(Box::new(crate::vulkan::Presentation::new(
+                            host, choice == Selection::Sampled,
+                        )?)));
+                    }
                 }
                 let create = |version| {
                     host.graphics_with_renderer::<GlesRenderer>(GlAttributes {
@@ -118,7 +125,57 @@ pub(crate) enum Graphics {
     Nested(WinitGraphicsBackend<GlesRenderer>),
     Kms(Box<native::Graphics>),
 }
+#[cfg(feature = "vulkan")]
+pub(crate) struct PresentedClient {
+    pub pixels: [i64; 2],
+    pub upload: crate::shell_ui::raster_texture::Upload,
+    pub flip_wait: std::time::Duration,
+}
+
 impl Graphics {
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn preferred_imports(
+        &mut self,
+        device: libc::dev_t,
+    ) -> smithay::backend::allocator::format::FormatSet {
+        match self {
+            Self::Vulkan(presenter) => presenter.preferred_imports(device),
+            Self::Kms(native) => native.preferred_imports(device),
+            Self::Nested(_) => Default::default(),
+        }
+    }
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn present_client(
+        &mut self,
+        scene: &crate::client_scene::SampledScene,
+        size: Size<i32, Physical>,
+    ) -> Result<Option<PresentedClient>, Error> {
+        if scene.output_size != size {
+            return Ok(None);
+        }
+        match self {
+            Self::Vulkan(presenter) => {
+                if !presenter.present_client(scene, size)? {
+                    return Ok(None);
+                }
+                Ok(Some(PresentedClient {
+                    pixels: presenter.client_pixels(),
+                    upload: presenter.client_upload(),
+                    flip_wait: std::time::Duration::ZERO,
+                }))
+            }
+            Self::Kms(native) => native.present_client(scene),
+            Self::Nested(_) => Ok(None),
+        }
+    }
+    pub(crate) fn client_active(&self) -> bool {
+        match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(presenter) => presenter.client_active(),
+            Self::Kms(native) => native.client_active(),
+            Self::Nested(_) => false,
+        }
+    }
     pub(crate) fn submitted_clock(&self) -> crate::output_timing::CallbackClock {
         use crate::output_timing::CallbackClock;
         match self {
@@ -126,6 +183,16 @@ impl Graphics {
             Self::Vulkan(_) => CallbackClock::Timer,
             Self::Nested(_) => CallbackClock::Timer,
             Self::Kms(_) => CallbackClock::PageFlip,
+        }
+    }
+    /// True only for a composition target that still holds the preceding
+    /// output. The Vulkan swapchain has its own independent image ages.
+    pub(crate) fn retains_composition(&self, _size: Size<i32, Physical>) -> bool {
+        match self {
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(presenter) => presenter.retains_composition(_size),
+            Self::Nested(_) => false,
+            Self::Kms(_) => true,
         }
     }
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
@@ -151,6 +218,45 @@ impl Graphics {
             Self::Nested(b) => Ok(b.bind()?),
             Self::Kms(b) => b.bind(),
         }
+    }
+    /// Allocate and validate the complete batch before suppressing any GLES
+    /// pixels. A deliberately unsupported layout follows the existing route.
+    pub(crate) fn stage_sprites(
+        &mut self,
+        _size: Size<i32, Physical>,
+        _pages: &[std::sync::Arc<[crate::shell_ui::sprites::Page]>; 2],
+    ) -> Result<bool, Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            return match presenter.stage_sprites(_size, _pages) {
+                Ok(ready) => Ok(ready),
+                Err(error) if error.downcast_ref::<smithay::reexports::ash::vk::Result>()
+                    == Some(&smithay::reexports::ash::vk::Result::ERROR_DEVICE_LOST) => Err(error),
+                Err(error) => {
+                    eprintln!("Vulkan switcher batch unavailable, using GLES: {error}");
+                    Ok(false)
+                }
+            };
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>]) -> Result<(), Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            return presenter.submit_sprites(_dirty);
+        }
+        Err("foreground requires a sampled Vulkan presenter".into())
+    }
+
+    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>]) -> Result<std::time::Duration, Error> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(presenter) = self {
+            let start = std::time::Instant::now();
+            presenter.submit_lock(dirty)?;
+            return Ok(start.elapsed());
+        }
+        self.submit(dirty, false)
     }
     pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
         match self {

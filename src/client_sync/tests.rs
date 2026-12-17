@@ -2,9 +2,16 @@
 //! Socket-backed planes model poll readiness. This fixture never imports them into GLES.
 mod child_position;
 mod child_stack;
+mod cursor;
+mod opacity;
+pub(crate) use opacity::with_opacity_surface;
 mod snapshot_churn;
 mod snapshot_markers;
 mod surface_scale;
+#[cfg(feature = "vulkan")]
+mod explicit_timeline;
+#[cfg(feature = "vulkan")]
+pub(crate) use explicit_timeline::with_timeline_buffer;
 
 use super::*;
 use smithay::{
@@ -158,8 +165,9 @@ fn serve_configured(
     let display = Display::<Smallvil>::new().unwrap();
     let mut dh = display.handle();
     let mut state = Smallvil::new(&mut events, display, false, "test");
+    state.enable_nested_cursors();
     state.kms_profile = profile;
-    capabilities.advertise(&mut state, validate);
+    capabilities.advertise(&mut state, validate, Default::default());
     let (server, client) = UnixStream::pair().unwrap();
     dh.insert_client(server, Arc::new(crate::state::ClientState::default()))
         .unwrap();
@@ -479,11 +487,18 @@ fn validation_without_frames_bounds_work_and_replies_to_abandoned_requests() {
     );
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires an isolated Wayland runtime and a matching Vulkan DRM render node"]
+fn samples_detached_prime_buffers() {
+    crate::vulkan::verify_detached_clients().unwrap();
+}
+
 /// Deliver real PRIME fds via linux-dmabuf. Retain the applied attachments through
 /// the consumer callback, including while the client detaches every surface.
 pub(crate) fn with_client_buffers<R>(
     layouts: Vec<Dmabuf>,
-    profile: crate::kms::client_profile::ClientProfile,
+    profile: Option<crate::kms::client_profile::ClientProfile>,
     validate: impl Fn(Import) + 'static,
     consume: impl FnOnce(&[smithay::backend::renderer::utils::Buffer]) -> R,
 ) -> R {
@@ -500,7 +515,7 @@ pub(crate) fn with_client_buffers<R>(
             timelines: None,
         },
         validate,
-        Some(profile),
+        profile,
         |state, mapped| {
             if mapped == 0 {
                 // Finish all TEST_ONLY requests before changing this fixture’s CRTC routing.
@@ -524,9 +539,9 @@ pub(crate) fn with_client_buffers<R>(
         move |session| {
             let q = session.queue.handle();
             let dma: dma::ZwpLinuxDmabufV1 = session.globals.bind(&q, 3..=3, ()).unwrap();
-            let releases = Arc::new(AtomicUsize::new(0));
             let mut windows = Vec::new();
             for buffer in layouts {
+                let releases = Arc::new(AtomicUsize::new(0));
                 let params = dma.create_params(&q, ());
                 let modifier = u64::from(buffer.format().modifier);
                 for (i, ((fd, offset), stride)) in buffer
@@ -556,22 +571,24 @@ pub(crate) fn with_client_buffers<R>(
                 let surface = session.surface();
                 surface.attach(Some(&wire), 0, 0);
                 surface.commit();
-                windows.push((surface, wire));
+                windows.push((surface, wire, releases));
                 session.check(0, windows.len());
                 // A repeated state-only commit must not enqueue another KMS test.
                 windows.last().unwrap().0.commit();
                 session.roundtrip();
             }
-            for (surface, _) in &windows {
+            for (surface, _, _) in &windows {
                 surface.attach(None, 0, 0);
                 surface.commit();
             }
             session.roundtrip();
-            assert_eq!(releases.load(Ordering::Relaxed), 0);
+            for (_, _, releases) in &windows {
+                assert_eq!(releases.load(Ordering::Relaxed), 0);
+            }
             session.check(0, 0);
             session.roundtrip();
-            assert_eq!(releases.load(Ordering::Relaxed), windows.len());
-            for (surface, buffer) in windows {
+            for (surface, buffer, releases) in windows {
+                assert_eq!(releases.load(Ordering::Relaxed), 1);
                 buffer.destroy();
                 surface.destroy();
             }
@@ -672,6 +689,97 @@ fn frame_feedback_acknowledges_only_callbacks_committed_before_submission() {
     );
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires a private Wayland runtime directory"]
+fn fullscreen_shm_filters_scaled_and_fractional_views_but_rejects_translucent_roots() {
+    use crate::client_scene::SampledScene;
+    use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
+    use smithay::wayland::compositor::get_parent;
+    use wayland_client::protocol::{wl_output, wl_subcompositor::WlSubcompositor};
+    use wayland_protocols::wp::viewporter::client::wp_viewporter;
+    let mut step = 0;
+    serve_configured(
+        ImportCapabilities {
+            formats: [Format { code: Fourcc::Xrgb8888, modifier: Modifier::Linear }]
+                .into_iter().collect(),
+            device: None,
+            timelines: None,
+        },
+        |import| import.finish(true),
+        None,
+        |state, _| {
+            let root = state.compositor_state.surfaces()
+                .find(|s| get_parent(s).is_none()).unwrap();
+            let tree = SurfaceTreeSnapshot::capture(root);
+            let candidate = |pixels| SampledScene::capture(root, &tree, (64, 64).into(), pixels, 1.);
+            let scene = candidate((64, 64).into());
+            let layers = scene.as_ref().map_or(0, |scene| scene.layers.len());
+            assert_eq!(layers, [1, 2, 1, 1, 1, 1, 1, 1, 0][step], "step {step}");
+            if let Some(scene) = scene {
+                assert_eq!(scene.layers[0].filtered(), matches!(step, 4 | 6), "step {step}");
+            }
+            assert!(candidate((63, 64).into()).is_none());
+            let scaled = SampledScene::capture(root, &tree, (64, 64).into(), (80, 80).into(), 1.25);
+            assert_eq!(scaled.as_ref().is_some_and(|s| s.layers[0].filtered()), step != 8);
+            step += 1;
+        },
+        |s| {
+            let q = s.queue.handle();
+            let root = s.surface();
+            let child = s.surface();
+            let sub: WlSubcompositor = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let role = sub.get_subsurface(&child, &root, &q, ());
+            let vp: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let viewport = vp.get_viewport(&root, &q, ());
+            let rgb = s.shm_file_with_format(64, 64, wl_shm::Format::Xrgb8888).0;
+            let alpha = s.shm_size(64, 64);
+            let overlay = s.shm();
+            root.attach(Some(&rgb), 0, 0);
+            root.commit();
+            s.check(0, 1);
+            child.attach(Some(&overlay), 0, 0);
+            child.commit();
+            root.commit();
+            s.check(0, 2);
+            role.set_position(64, 0);
+            root.commit();
+            s.check(0, 2);
+            root.set_buffer_transform(wl_output::Transform::_90);
+            root.commit();
+            s.check(0, 2);
+            root.set_buffer_transform(wl_output::Transform::Normal);
+            viewport.set_source(0., 0., 32., 32.);
+            viewport.set_destination(64, 64);
+            root.commit();
+            s.check(0, 2);
+            let larger = s.shm_file_with_format(72, 80, wl_shm::Format::Xrgb8888).0;
+            root.attach(Some(&larger), 0, 0);
+            viewport.set_source(1., 2., 64., 64.);
+            root.commit();
+            s.check(0, 2);
+            viewport.set_source(1.5, 2., 64., 64.);
+            root.commit();
+            s.check(0, 2);
+            viewport.destroy();
+            root.attach(Some(&rgb), 0, 0);
+            root.commit();
+            s.check(0, 2);
+            root.attach(Some(&alpha), 0, 0);
+            root.commit();
+            s.check(0, 2);
+            role.destroy();
+            child.destroy();
+            root.destroy();
+            rgb.destroy();
+            alpha.destroy();
+            overlay.destroy();
+            larger.destroy();
+        },
+    );
+    assert_eq!(step, 9);
+}
+
 #[test]
 #[ignore = "requires a private Wayland runtime directory"]
 fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
@@ -697,7 +805,7 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
         |state, _| {
             let root = state.compositor_state.surfaces().next().unwrap();
             let valid = Candidate::surface(root, (64, 64).into(), (64, 64).into(), 1.).is_some();
-            assert_eq!(valid, matches!(step, 0 | 3), "step {step}");
+            assert_eq!(valid, matches!(step, 0 | 3 | 6 | 7), "step {step}");
             assert!(Candidate::surface(root, (64, 64).into(), (63, 64).into(), 1.).is_none());
             if valid {
                 assert!(Candidate::surface(root, (64, 64).into(), (64, 64).into(), 1.5).is_none());
@@ -731,6 +839,18 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
             viewport.destroy();
             root.commit();
             session.check(0, 1);
+            use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+            let manager: WpAlphaModifierV1 = session.globals.bind(&q, 1..=1, ()).unwrap();
+            let modifier = manager.get_surface(&root, &q, ());
+            for factor in [0x8000_0000, u32::MAX - 1, u32::MAX] {
+                modifier.set_multiplier(factor);
+                root.commit();
+                session.check(0, 1);
+            }
+            modifier.destroy();
+            root.commit();
+            session.check(0, 1);
+            manager.destroy();
             attach(&rgba);
             session.check(0, 1);
             root.destroy();
@@ -738,7 +858,7 @@ fn fullscreen_scanout_requires_an_untransformed_uncropped_opaque_attachment() {
             rgba.destroy();
         },
     );
-    assert_eq!(step, 5);
+    assert_eq!(step, 9);
 }
 delegate_noop!(Peer: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 delegate_noop!(Peer: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);
@@ -784,13 +904,39 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
                 .unwrap();
             let scale = f64::from(extent) / 64.;
             let cand = Candidate::surface(root, (64, 64).into(), (extent, extent).into(), scale);
+            #[cfg(feature = "vulkan")]
+            let sampled = |pixels| {
+                use smithay::backend::renderer::element::surface::SurfaceTreeSnapshot;
+                crate::client_scene::SampledScene::capture(
+                    root, &SurfaceTreeSnapshot::capture(root), (64, 64).into(), pixels, scale,
+                )
+            };
+            #[cfg(feature = "vulkan")]
+            if cand.is_some() {
+                let pixels = (extent, extent).into();
+                let scene = sampled(pixels);
+                if route == Primary {
+                    let scene = scene.expect("visible PRIME root");
+                    assert_eq!(scene.output_size, pixels);
+                    assert_eq!(scene.layers.len(), 1);
+                    assert!(matches!(scene.layers[0].storage, crate::client_scene::LayerStorage::Prime(_)));
+                } else if let Some(scene) = scene {
+                    // A sampled tree must include the overlay, even when scaled.
+                    assert_eq!(scene.layers.len(), 2, "{name}");
+                    assert_eq!(scene.staged().count(), 0, "{name}");
+                }
+            }
             if mapped == 1 && extent == 80 {
                 for mode in [(79, 79), (79, 80), (80, 79)] {
-                    assert_eq!(
-                        Candidate::surface(root, (64, 64).into(), mode.into(), scale).is_some(),
-                        route == Primary,
-                        "{name}, mode {mode:?}"
-                    );
+                    let clipped = Candidate::surface(root, (64, 64).into(), mode.into(), scale);
+                    assert_eq!(clipped.is_some(), route == Primary, "{name}, mode {mode:?}");
+                    #[cfg(feature = "vulkan")]
+                    {
+                        let scene = sampled(mode.into()).expect("clipped PRIME root");
+                        assert_eq!(scene.output_size, mode.into());
+                        assert_ne!(scene.output_size, (80, 80).into());
+                        assert_eq!(scene.layers[0].filtered(), clipped.is_none(), "{name}");
+                    }
                 }
                 assert!(
                     Candidate::surface(root, (64, 64).into(), (78, 80).into(), scale).is_none()
@@ -883,7 +1029,7 @@ fn overlay_candidate_respects_parent_stacking_and_the_entire_surface_tree() {
             child.destroy();
             root.commit();
             check(s, "fullscreen root only", 1, Primary);
-            // A 79-pixel input stretched to an 80-pixel raster needs GLES sampling.
+            // A 79-pixel input on an 80-pixel grid needs filtering, not direct scanout.
             root.attach(Some(&s.rgb(&dma, (79, 79), Fourcc::Xrgb8888)), 0, 0);
             root.commit();
             check(s, "undersized raster", 1, Compose);
@@ -1176,6 +1322,70 @@ fn desktop_damage_covers_neighboring_samples_only_on_resampled_surfaces() {
         },
     );
     assert_eq!(step, 6);
+}
+
+#[test]
+#[ignore = "requires a private Wayland runtime directory and GLES renderer"]
+fn asymmetric_viewport_crops_and_surface_damage_follow_all_transforms() {
+    use smithay::backend::renderer::element::{
+        Element, Kind, surface::{SurfaceTreeSnapshot, WaylandSurfaceRenderElement},
+    };
+    use smithay::utils::Rectangle;
+    use wayland_client::protocol::wl_output::Transform::*;
+    use wayland_protocols::wp::viewporter::client::wp_viewporter;
+
+    // An oriented crop at (7,11) / 31×27 in a raw 53×59 buffer. The
+    // asymmetric margins distinguish both inverse and reflected rotations.
+    let expected = [
+        (7, 11, 31, 27), (11, 21, 27, 31), (15, 21, 31, 27), (15, 7, 27, 31),
+        (15, 11, 31, 27), (11, 7, 27, 31), (7, 21, 31, 27), (15, 21, 27, 31),
+    ];
+    let mut gpu = crate::presentation::test_gpu(true);
+    let mut previous = None;
+    let mut step = 0;
+    serve_configured(
+        ImportCapabilities { formats: Default::default(), device: None, timelines: None },
+        |import| import.finish(true),
+        None,
+        |state, _| {
+            let root = state.compositor_state.surfaces().next().unwrap();
+            let element = with_states(root, |data| {
+                WaylandSurfaceRenderElement::from_surface(
+                    &mut gpu, root, data, (0., 0.).into(), 1., Kind::Unspecified,
+                ).unwrap().unwrap()
+            });
+            let tree = SurfaceTreeSnapshot::capture(root);
+            let (x, y, w, h) = expected[step / 2];
+            let raw = Rectangle::new((x, y).into(), (w, h).into()).to_f64();
+            assert_eq!(element.src(), raw, "GLES step {step}");
+            assert_eq!(tree.buffer_views().next().unwrap().source, raw, "snapshot step {step}");
+            if step % 2 == 1 {
+                let changed = Rectangle::new((3, 5).into(), (7, 9).into());
+                assert_eq!(&*element.damage_since(1.0.into(), previous), &[changed], "step {step}");
+            }
+            previous = Some(element.current_commit());
+            step += 1;
+        },
+        |s| {
+            let q = s.queue.handle();
+            let manager: wp_viewporter::WpViewporter = s.globals.bind(&q, 1..=1, ()).unwrap();
+            let surface = s.surface();
+            let view = manager.get_viewport(&surface, &q, ());
+            view.set_source(7., 11., 31., 27.);
+            view.set_destination(31, 27);
+            for transform in [Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270] {
+                surface.set_buffer_transform(transform);
+                surface.attach(Some(&s.shm_size(53, 59)), 0, 0);
+                surface.damage_buffer(0, 0, 53, 59);
+                surface.commit();
+                s.check(0, 1);
+                surface.damage(3, 5, 7, 9);
+                surface.commit();
+                s.check(0, 1);
+            }
+        },
+    );
+    assert_eq!(step, 16);
 }
 
 #[test]

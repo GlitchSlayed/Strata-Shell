@@ -15,6 +15,9 @@ import zlib
 from PIL import Image, ImageChops
 
 
+COMPOSED_ROUTES = {"dmabuf", "vulkan-dmabuf", "vulkan-client", "readback"}
+
+
 def pattern(size, red):
     w, h = size
     green = Image.frombytes("L", (w, 1), bytes(x % 239 for x in range(w)))
@@ -191,7 +194,7 @@ def capture_transition(args, stage, units):
     (args.directory / f"transition-{stage}.txt").write_text(state)
     active = planes(state)
     rows = list(csv.DictReader(args.trace.read_text().splitlines()))
-    assert len(active) == 1 and rows[-1]["transfer"] in ("dmabuf", "readback")
+    assert len(active) == 1 and rows[-1]["transfer"] in COMPOSED_ROUTES
     capture = subprocess.check_output([args.reader, args.card, str(active[0]["plane"])], timeout=45)
     with Image.open(io.BytesIO(capture)) as image:
         sample = sampled_plane(image, active[0])
@@ -234,7 +237,7 @@ def run(args):
                 route = flip['transfer']
                 print(f"stage {stage} {route}, {len(active)} planes, sequence {flip['sequence']}", flush=True)
                 assert len(active) == (2 if layered else 1), active
-                assert route in ({"overlay"} if layered else {"direct"} if direct else {"dmabuf", "readback"}), flip
+                assert route in ({"overlay"} if layered else {"direct"} if direct else COMPOSED_ROUTES), flip
                 if direct or layered:
                     assert int(flip["repair_pixels"]) == int(flip["damage_pixels"]) == 0
                 if layered and stage == 2:
@@ -321,7 +324,7 @@ def recheck(directory, trace):
             assert transition["scale_120"] == r["scale_120"]
             count = transition["flip_count"]
             assert receipts[stage-1]["flip_count"] < count < r["flip_count"]
-            assert rows[count-1]["transfer"] in ("dmabuf", "readback")
+            assert rows[count-1]["transfer"] in COMPOSED_ROUTES
             assert planes((directory / f"transition-{stage}.txt").read_text()) == transition["planes"]
             with Image.open(directory / f"transition-{stage}.png") as intermediate:
                 assert reference_crc(intermediate) == transition["crc"]

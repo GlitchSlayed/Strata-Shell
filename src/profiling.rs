@@ -143,11 +143,12 @@ pub(crate) fn output_path(variable: &str, index: usize) -> Option<std::path::Pat
     Some(path.into())
 }
 
-/// Transfers issued for distinct compositor-owned layers during one evaluation.
+/// Transfers issued for distinct layer kinds during one evaluation.
 #[derive(Clone, Copy, Default)]
 pub struct FrameUploads {
     pub overlay: crate::shell_ui::raster_texture::Upload,
     pub banner_underlay: crate::shell_ui::raster_texture::Upload,
+    pub client_shm: crate::shell_ui::raster_texture::Upload,
 }
 
 /// Render-thread wall time for desktop frames, including host submission.
@@ -162,7 +163,7 @@ impl FrameTrace {
         let path = output_path("STRATA_PROFILE_FRAMES", index)?;
         let open = || -> io::Result<Self> {
             let mut file = BufWriter::new(std::fs::File::create_new(path)?);
-            writeln!(file, "submitted_us,render_us,refresh_mhz,origin,view,submitted,scene_us,compose_us,output_us,submit_us,damage_pixels,repair_pixels,frame_id,transition_draws,transition_regions,transition_source_preparations,transition_textured_layers,output_scale,overlay_uploads,overlay_upload_bytes,render_queue_us,stage_clips,stage_pixels,worker_tid,banner_underlay_uploads,banner_underlay_upload_bytes")?;
+            writeln!(file, "submitted_us,render_us,refresh_mhz,origin,view,submitted,scene_us,compose_us,output_us,submit_us,damage_pixels,repair_pixels,frame_id,transition_draws,transition_regions,transition_source_preparations,transition_textured_layers,output_scale,overlay_uploads,overlay_upload_bytes,render_queue_us,stage_clips,stage_pixels,worker_tid,banner_underlay_uploads,banner_underlay_upload_bytes,client_shm_uploads,client_shm_upload_bytes")?;
             file.flush()?;
             // Driver workers can inherit this thread's name. The Linux TID lets a
             // profiler sample the actual output owner through /proc/<pid>/task.
@@ -190,8 +191,9 @@ impl FrameTrace {
         }
         let stage_pixels: i64 = stage_clips.iter()
             .map(|rect| i64::from(rect.size.w) * i64::from(rect.size.h)).sum();
-        writeln!(self.file, ",{},{},{},{},{}", stage_clips.len(), stage_pixels, self.worker_tid,
-            uploads.banner_underlay.calls, uploads.banner_underlay.bytes)?;
+        writeln!(self.file, ",{},{},{},{},{},{},{}", stage_clips.len(), stage_pixels, self.worker_tid,
+            uploads.banner_underlay.calls, uploads.banner_underlay.bytes,
+            uploads.client_shm.calls, uploads.client_shm.bytes)?;
         // Live readers use a complete line as the measurement barrier.
         self.file.flush()
     }

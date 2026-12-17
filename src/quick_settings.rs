@@ -358,6 +358,7 @@ impl Drop for AudioWatch {
     }
 }
 enum Update {
+    ProfileBus(gio::DBusConnection),
     Level(crate::osd::Level, bool),
     Completed(Completion, Result<(), String>),
     Snapshot(Snapshot),
@@ -370,7 +371,7 @@ pub struct Service {
     pending_scroll: [Option<(i16, bool)>; 3],
     pub feedback: Option<crate::osd::Level>,
     audio_watch: Option<AudioWatch>,
-    profile_watch: std::rc::Rc<crate::power_profiles::Watch>,
+    profile_watch: Option<std::rc::Rc<crate::power_profiles::Watch>>,
     tx: SyncSender<Request>,
     rx: Receiver<Update>,
     pub state: Snapshot,
@@ -550,6 +551,11 @@ impl Default for Service {
         let (tx, requests) = mpsc::sync_channel::<Request>(4);
         let (updates, rx) = mpsc::channel();
         std::thread::spawn(move || {
+            if let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)
+                && updates.send(Update::ProfileBus(bus)).is_err()
+            {
+                return;
+            }
             let path = crate::config::Config::path().with_file_name("last-power-profile.json");
             let mut remembered = std::fs::read(&path)
                 .ok()
@@ -689,7 +695,7 @@ impl Default for Service {
         Self {
             feedback: None,
             audio_watch: AudioWatch::start(),
-            profile_watch: crate::power_profiles::Watch::start(),
+            profile_watch: None,
             scroll_remainder: None,
             pending_scroll: [None; 3],
             tx,
@@ -761,11 +767,13 @@ impl Service {
                 *pending = None;
             }
         }
-        self.profile_watch.dispatch();
-        if self.profile_watch.changed.get()
-            && self.tx.try_send(Request::Command(Action::ProfilesChanged, None)).is_ok()
-        {
-            self.profile_watch.changed.set(false);
+        if let Some(watch) = &self.profile_watch {
+            watch.dispatch();
+            if watch.changed.get()
+                && self.tx.try_send(Request::Command(Action::ProfilesChanged, None)).is_ok()
+            {
+                watch.changed.set(false);
+            }
         }
         if let Some(watch) = &mut self.audio_watch {
             if watch.closed.load(std::sync::atomic::Ordering::Acquire) {
@@ -778,6 +786,9 @@ impl Service {
         let old_headphones = self.state.playback.headphones;
         for update in self.rx.try_iter() {
             match update {
+                Update::ProfileBus(bus) => {
+                    self.profile_watch = Some(crate::power_profiles::Watch::start(bus));
+                }
                 Update::Completed(done, result) => done(result),
                 Update::Level(level, show_osd) => {
                     match level.control {

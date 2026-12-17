@@ -19,6 +19,13 @@ verify = load_verifier()
 
 
 class FractionalCaptureTests(unittest.TestCase):
+    def test_sampled_clients_are_composed_images_not_scanout(self):
+        self.assertIn("vulkan-client", verify.COMPOSED_ROUTES)
+        self.assertTrue(verify.COMPOSED_ROUTES.isdisjoint({"direct", "overlay"}))
+        self.assertEqual(verify.scanout_route(1, True, False), "overlay")
+        self.assertIsNone(verify.scanout_route(1, False, False))
+        self.assertIsNone(verify.scanout_route(1, True, True))
+
     def test_dimensions_and_signed_edges_use_wayland_scale_units(self):
         self.assertEqual(verify.device_pixels(683, 180), 1025)
         self.assertEqual(verify.device_pixels(-3, 180), -5)

@@ -63,7 +63,7 @@
 //! ```
 
 mod snapshot;
-pub use snapshot::SurfaceTreeSnapshot;
+pub use snapshot::{SurfaceBufferView, SurfaceTreeSnapshot};
 use snapshot::SurfaceContent;
 
 use std::fmt;
@@ -394,9 +394,10 @@ fn opaque_sample_range(
     (first, end)
 }
 
-// At one texel per physical pixel the two transformed edges give the exact
-// destination footprint, including for reflected quarter turns.
-fn aligned_damage(
+/// At one texel per physical pixel the two transformed edges give the exact
+/// destination footprint, including for reflected quarter turns. The result
+/// is relative to the destination origin and excludes texels outside the crop.
+pub fn aligned_damage(
     damage: Rectangle<i32, BufferCoords>,
     source: Rectangle<i32, BufferCoords>,
     transform: Transform,
@@ -428,11 +429,7 @@ impl<R: Renderer + ImportAll> Element for WaylandSurfaceRenderElement<R> {
     }
 
     fn src(&self) -> Rectangle<f64, BufferCoords> {
-        self.content.view.src.to_buffer(
-            self.content.buffer_scale as f64,
-            self.content.buffer_transform,
-            &self.buffer_size().to_f64(),
-        )
+        self.content.source()
     }
 
     fn transform(&self) -> Transform {

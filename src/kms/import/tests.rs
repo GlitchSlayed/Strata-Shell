@@ -19,6 +19,9 @@ fn rejects_unknown_flags_and_invalid_dimensions_before_import() {
     };
     for (size, flags, kind) in [
         ((-1, 32), DmabufFlags::empty(), io::ErrorKind::InvalidInput),
+        ((32, -1), DmabufFlags::empty(), io::ErrorKind::InvalidInput),
+        ((0, 32), DmabufFlags::empty(), io::ErrorKind::InvalidInput),
+        ((32, 0), DmabufFlags::empty(), io::ErrorKind::InvalidInput),
         ((32, 32), DmabufFlags::Y_INVERT, io::ErrorKind::Unsupported),
         (
             (32, 32),
@@ -26,7 +29,11 @@ fn rejects_unknown_flags_and_invalid_dimensions_before_import() {
             io::ErrorKind::Unsupported,
         ),
     ] {
-        let mut layout = Dmabuf::builder(size, Fourcc::Argb8888, Modifier::Linear, flags);
+        // Simulate malformed input without tripping Size::new's debug assertion
+        // before the importer's validation can run.
+        let mut dimensions = smithay::utils::Size::default();
+        (dimensions.w, dimensions.h) = size;
+        let mut layout = Dmabuf::builder(dimensions, Fourcc::Argb8888, Modifier::Linear, flags);
         layout.add_plane(OwnedFd::from(tempfile::tempfile().unwrap()), 0, 128);
         let error = Framebuffer::import(&card, &layout.build().unwrap())
             .err()

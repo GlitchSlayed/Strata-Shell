@@ -117,11 +117,43 @@ where
 
 /// A host window that can create its EGL context on the rendering thread.
 #[derive(Clone, Debug)]
-pub struct WinitHost(Arc<dyn WinitWindow>);
+pub struct WinitHost(Arc<dyn WinitWindow>, CursorMailbox);
+
+type CursorMailbox = Arc<std::sync::Mutex<CursorState>>;
+
+#[derive(Default, Debug)]
+struct CursorState {
+    pending: Option<(u64, winit::cursor::CustomCursorSource)>,
+    hidden: bool,
+}
 
 impl WinitHost {
     /// Access the host window for input and frame scheduling.
     pub fn window(&self) -> &dyn WinitWindow { self.0.as_ref() }
+
+    /// Set a named pointer or hide it, cancelling any image still in the mailbox.
+    /// Call from the dispatch thread. Winit reapplies the image on every visibility
+    /// call, so only toggle it when changing between visible and hidden.
+    pub fn set_pointer_icon(&self, icon: Option<winit::cursor::CursorIcon>) {
+        let hidden = icon.is_none();
+        let was_hidden = {
+            let mut state = self.1.lock().unwrap();
+            state.pending = None;
+            mem::replace(&mut state.hidden, hidden)
+        };
+        if let Some(icon) = icon {
+            self.0.set_cursor(icon.into());
+        }
+        if was_hidden != hidden {
+            self.0.set_cursor_visible(!hidden);
+        }
+    }
+
+    /// Hand a custom cursor to the next event-loop pump. Only the latest request
+    /// is kept. Call from the dispatch thread. No rendering context is moved.
+    pub fn queue_custom_cursor(&self, serial: u64, image: winit::cursor::CustomCursorSource) {
+        self.1.lock().unwrap().pending = Some((serial, image));
+    }
 
     /// Construct the graphics backend on the calling thread.
     pub fn graphics<R>(&self, attributes: GlAttributes) -> Result<WinitGraphicsBackend<R>, Error>
@@ -188,9 +220,11 @@ pub fn init_host(attributes: WindowAttributes) -> Result<(WinitHost, WinitEventL
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
     let event_loop = Generic::new(event_loop, Interest::READ, calloop::Mode::Level);
 
+    let cursor = CursorMailbox::default();
     Ok((
-        WinitHost(window),
+        WinitHost(window, cursor.clone()),
         WinitEventLoop {
+            cursor,
             inner: window_event_loop_inner,
             fake_token: None,
             event_loop,
@@ -481,6 +515,7 @@ impl PinchGestureState {
 /// events.
 #[derive(Debug)]
 pub struct WinitEventLoop {
+    cursor: CursorMailbox,
     inner: WinitEventLoopInner,
     fake_token: Option<Token>,
     initial_events: Vec<WinitEvent>,
@@ -514,6 +549,24 @@ impl WinitEventLoop {
 
         // SAFETY: we don't drop event loop ourselves.
         let event_loop = unsafe { self.event_loop.get_mut() };
+
+        // Cursor creation belongs to this event loop. Release the mailbox
+        // before dispatching the completion: its callback can queue a new image.
+        let cursor = {
+            let mut state = self.cursor.lock().unwrap();
+            state.pending.take().map(|request| (request, mem::take(&mut state.hidden)))
+        };
+        if let Some(((serial, source), was_hidden)) = cursor {
+            let image = event_loop.create_custom_cursor(source);
+            let applied = image.is_ok() && self.inner.window.is_some();
+            if let Some(window) = &self.inner.window {
+                window.set_cursor(image.map(Into::into).unwrap_or_default());
+                if was_hidden {
+                    window.set_cursor_visible(true);
+                }
+            }
+            callback(WinitEvent::CursorApplied { serial, applied });
+        }
 
         event_loop.pump_app_events(
             Some(Duration::ZERO),
@@ -893,6 +946,14 @@ pub enum WinitEvent {
         size: Size<i32, Physical>,
         /// The new scale factor
         scale_factor: f64,
+    },
+
+    /// A queued custom image was handed to the window, or fell back to its default icon.
+    CursorApplied {
+        /// Caller-provided image generation.
+        serial: u64,
+        /// True if the host accepted the custom image.
+        applied: bool,
     },
 
     /// The focus state of the window changed

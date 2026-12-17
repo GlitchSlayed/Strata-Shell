@@ -16,7 +16,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1 as fractional_manager, wp_fractional_scale_v1 as fractional,
 };
 delegate_noop!(Client: ignore fractional_manager::WpFractionalScaleManagerV1);
-enum ScaleTarget {
+pub(super) enum ScaleTarget {
     Root,
     Child,
 }
@@ -76,7 +76,7 @@ impl Attachment {
         Ok(())
     }
 }
-fn scaled_size((w, h): (u32, u32), units: u32) -> Result<(u32, u32)> {
+pub(super) fn scaled_size((w, h): (u32, u32), units: u32) -> Result<(u32, u32)> {
     let px = |v| u32::try_from((u64::from(v) * u64::from(units) + 60) / 120);
     Ok((px(w)?, px(h)?))
 }

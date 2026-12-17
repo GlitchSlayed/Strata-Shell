@@ -112,7 +112,9 @@ impl Watch {
             .expect("profile context belongs to this thread");
     }
 
-    pub fn start() -> Rc<Self> {
+    /// The worker opens the bus. Do not enqueue a GTask on this private
+    /// context: a shell can exit before it ever dispatches the reply.
+    pub fn start(bus: gio::DBusConnection) -> Rc<Self> {
         let watch = Rc::new(Self {
             context: gio::glib::MainContext::new(),
             ..Default::default()
@@ -121,53 +123,44 @@ impl Watch {
         watch
             .context
             .with_thread_default(|| {
-                gio::bus_get(
-                    gio::BusType::System,
-                    gio::Cancellable::NONE,
-                    move |connection| {
-                        let (Ok(bus), Some(watch)) = (connection, weak.upgrade()) else {
-                            return;
-                        };
-                        let props = bus.subscribe_to_signal(
-                            Some(NAME),
-                            Some("org.freedesktop.DBus.Properties"),
-                            Some("PropertiesChanged"),
-                            Some(PATH),
-                            Some(NAME),
-                            gio::DBusSignalFlags::NONE,
+                let props = bus.subscribe_to_signal(
+                    Some(NAME),
+                    Some("org.freedesktop.DBus.Properties"),
+                    Some("PropertiesChanged"),
+                    Some(PATH),
+                    Some(NAME),
+                    gio::DBusSignalFlags::NONE,
+                    {
+                        let weak = weak.clone();
+                        move |signal| {
+                            if let Some((_, changed, invalidated)) =
+                                signal.parameters.get::<(String, Props, Vec<String>)>()
+                                && ["ActiveProfile", "Profiles"].iter().any(|&key| {
+                                    changed.contains_key(key)
+                                        || invalidated.iter().any(|name| name == key)
+                                })
+                                && let Some(watch) = weak.upgrade()
                             {
-                                let weak = weak.clone();
-                                move |signal| {
-                                    if let Some((_, changed, invalidated)) =
-                                        signal.parameters.get::<(String, Props, Vec<String>)>()
-                                        && ["ActiveProfile", "Profiles"].iter().any(|&key| {
-                                            changed.contains_key(key)
-                                                || invalidated.iter().any(|name| name == key)
-                                        })
-                                        && let Some(watch) = weak.upgrade()
-                                    {
-                                        watch.changed.set(true);
-                                    }
-                                }
-                            },
-                        );
-                        let owner = bus.subscribe_to_signal(
-                            Some("org.freedesktop.DBus"),
-                            Some("org.freedesktop.DBus"),
-                            Some("NameOwnerChanged"),
-                            Some("/org/freedesktop/DBus"),
-                            Some(NAME),
-                            gio::DBusSignalFlags::NONE,
-                            move |_| {
-                                if let Some(watch) = weak.upgrade() {
-                                    watch.changed.set(true);
-                                }
-                            },
-                        );
-                        let _ = watch.subscriptions.set([props, owner]);
-                        watch.changed.set(true);
+                                watch.changed.set(true);
+                            }
+                        }
                     },
-                )
+                );
+                let owner = bus.subscribe_to_signal(
+                    Some("org.freedesktop.DBus"),
+                    Some("org.freedesktop.DBus"),
+                    Some("NameOwnerChanged"),
+                    Some("/org/freedesktop/DBus"),
+                    Some(NAME),
+                    gio::DBusSignalFlags::NONE,
+                    move |_| {
+                        if let Some(watch) = weak.upgrade() {
+                            watch.changed.set(true);
+                        }
+                    },
+                );
+                let _ = watch.subscriptions.set([props, owner]);
+                watch.changed.set(true);
             })
             .expect("new profile context must be available");
         watch
@@ -210,6 +203,9 @@ pub fn set(profile: Profile) -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+#[cfg(test)]
+mod teardown;
 
 #[cfg(test)]
 mod tests {

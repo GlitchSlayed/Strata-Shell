@@ -256,6 +256,10 @@ pub fn init_output(
     let native_lookahead = matches!(&host, Host::Kms(..))
         && std::env::var_os("STRATA_PROFILE_KMS_SERIAL").as_deref() != Some(std::ffi::OsStr::new("1"));
     let allow_scanout = matches!(&host, Host::Kms(..)) && std::env::var_os("STRATA_PROFILE_KMS_COMPOSE_ONLY").as_deref() != Some(std::ffi::OsStr::new("1"));
+    let allow_sample = cfg!(feature = "vulkan") && match &host {
+        Host::Nested(..) => std::env::args_os().any(|arg| arg == "--vulkan-sampled-present"),
+        Host::Kms(..) => allow_scanout && std::env::args_os().any(|arg| arg == "--vulkan-kms-present"),
+    };
     let window_host = host.clone();
     let window_output = output.clone();
     let mut redraw = move |state: &mut Smallvil| {
@@ -315,7 +319,10 @@ pub fn init_output(
         let scale_changed = scale != output.current_scale().fractional_scale();
         if scale_changed {
             let previous = state.space.output_geometry(&output).unwrap();
-            if primary { state.output_scale = scale; }
+            if primary {
+                state.output_scale = scale;
+                state.refresh_nested_cursor();
+            }
             output.change_current_state(
                 None,
                 None,
@@ -526,8 +533,8 @@ pub fn init_output(
                 && capture.is_none() && !state.capture.recording();
             let revision = cacheable.then(|| idle::DesktopRevision {
                     shell: state.shell.revision,
-                    // The picker can show a minimized client even when the workspace is empty.
-                    clients: if state.space.elements().len() == 0 && state.shell.tiles.is_empty() { 0 } else { state.client_scene_revision },
+                    // Picker tiles and side cards can display clients on an empty workspace.
+                    clients: if state.space.elements().len() == 0 && !state.shell.overview { 0 } else { state.client_scene_revision },
                     workspace: state.shell.workspace,
                     origin: viewport.geometry.loc,
                     mode: frame_mode,
@@ -550,17 +557,28 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
-            let direct = if allow_scanout && fullscreen
+            let eligible = if (allow_scanout || allow_sample) && fullscreen
                 && scene.shell_layer_empty && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && !view.color.active() && scene.cycle_border.is_none() && scene.focus_border.is_none()
             {
-                scene.windows.first().and_then(|(win, loc)| {
-                    crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
-                })
+                scene.windows.first()
             } else { None };
+            let direct = eligible.filter(|_| allow_scanout).and_then(|(win, loc)| {
+                crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
+            });
+            #[cfg(feature = "vulkan")]
+            let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
+                // Match the normal desktop scene: a sole fullscreen stack
+                // omits wallpaper and clears to black beneath its surfaces.
+                let black = scene.fullscreen_backdrop && scene.windows.len() == 1
+                    && !scene.overview && scene.folder_backdrop.is_none();
+                scene.clients.as_ref()?.fullscreen_sampled(win, *loc, logical, size, scale, black)
+            });
             Content::Desktop(Box::new(Desktop {
                 direct,
+                #[cfg(feature = "vulkan")]
+                sampled_client,
                 scene,
                 buffer,
                 transitions: update,
@@ -600,6 +618,9 @@ pub fn init_output(
                         if size.w > 0 && size.h > 0 {
                             state.output_geometry_changed(&window_output, previous);
                         }
+                    }
+                    WinitEvent::CursorApplied { serial, applied } => {
+                        state.cursor_applied(serial, applied, &window_callbacks);
                     }
                     WinitEvent::Focus(false) => {
                         state.release_nested_keyboard();

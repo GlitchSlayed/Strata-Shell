@@ -285,7 +285,9 @@ impl SessionLockHandler for Smallvil {
         }
         self.shell.cancel_grid_key();
         self.shell.components.rasters.clear();
+        self.shell.components.panel_tree.clear();
         self.lock.active = true;
+        self.reset_cursor();
         self.lock.epoch = self.lock.epoch.wrapping_add(1);
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
         self.lock.pending = Some(confirmation);

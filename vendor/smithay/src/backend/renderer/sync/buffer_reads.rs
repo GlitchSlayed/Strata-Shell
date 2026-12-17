@@ -1,4 +1,4 @@
-//! Completion of GLES reads of a single explicitly synchronized attachment.
+//! Completion of GPU reads of a single explicitly synchronized attachment.
 use super::SyncPoint;
 use std::{
     io,

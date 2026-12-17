@@ -32,10 +32,24 @@ use wayland_protocols::{
     xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+#[path = "client-buffer-sync/churn.rs"]
+mod churn;
+#[path = "client-buffer-sync/cursor.rs"]
+mod cursor;
+#[path = "client-buffer-sync/feedback.rs"]
+mod feedback;
+#[path = "client-buffer-sync/filtered.rs"]
+mod filtered;
+#[path = "client-buffer-sync/fullscreen.rs"]
+mod fullscreen;
 #[path = "client-buffer-sync/overlay.rs"]
 mod overlay;
+#[path = "client-buffer-sync/popups.rs"]
+mod popups;
 #[path = "client-buffer-sync/scanout.rs"]
 mod scanout;
+#[path = "client-buffer-sync/solid.rs"]
+mod solid;
 #[path = "client-buffer-sync/tree.rs"]
 mod tree;
 
@@ -43,6 +57,9 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Default)]
 struct Client {
     configured: bool,
+    enter_serial: Option<u32>,
+    legacy: std::collections::BTreeSet<(u32, u64)>,
+    feedback: feedback::Report,
     preferred_scale: Option<u32>,
     child_scale: Option<u32>,
     output_mode: Option<(u32, u32)>,
@@ -107,10 +124,30 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
 }
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
-delegate_noop!(Client: ignore dma::ZwpLinuxDmabufV1);
+impl Dispatch<dma::ZwpLinuxDmabufV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &dma::ZwpLinuxDmabufV1,
+        event: dma::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let dma::Event::Modifier {
+            format,
+            modifier_hi,
+            modifier_lo,
+        } = event
+        {
+            let value = u64::from(modifier_hi) << 32 | u64::from(modifier_lo);
+            state.legacy.insert((format, value));
+        }
+    }
+}
 delegate_noop!(Client: ignore params::ZwpLinuxBufferParamsV1);
 delegate_noop!(Client: ignore manager::WpLinuxDrmSyncobjManagerV1);
 delegate_noop!(Client: ignore sync_surface::WpLinuxDrmSyncobjSurfaceV1);
@@ -187,21 +224,83 @@ impl Session {
     fn timelines(
         &mut self,
         path: &std::ffi::OsStr,
+        render_node: bool,
+        fullscreen_parent: Option<(&xdg_wm_base::XdgWmBase, &xdg_surface::XdgSurface)>,
         manager: &manager::WpLinuxDrmSyncobjManagerV1,
     ) -> Result<()> {
+        use smithay::backend::drm::{DrmNode, NodeType};
+        if render_node && DrmNode::from_path(std::path::Path::new(path))?.ty() != NodeType::Render {
+            return Err("--render-node requires a DRM render node".into());
+        }
         let card = Card(OpenOptions::new().read(true).write(true).open(path)?);
         let q = self.queue.handle();
         let dma: dma::ZwpLinuxDmabufV1 = self.globals.bind(&q, 3..=3, ())?;
-        let mut storage = card.create_dumb_buffer((64, 64), DrmFourcc::Xrgb8888, 32)?;
-        for pixel in card.map_dumb_buffer(&mut storage)?.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
-        }
-        let fd = card.buffer_to_prime_fd(storage.handle(), libc::O_CLOEXEC as u32)?;
+        let mut storage = None;
+        let fullscreen = fullscreen_parent.is_some();
+        let (w, h) = if fullscreen {
+            let (w, h) = self.state.size;
+            if !render_node || w == 0 || h == 0 || w > 8192 || h > 8192 {
+                return Err("Expected bounded fullscreen dimensions and a render node".into());
+            }
+            (w, h)
+        } else {
+            (64, 64)
+        };
+        let (fd, offset, pitch) = if render_node {
+            use smithay::backend::allocator::{
+                Modifier,
+                dmabuf::AsDmabuf,
+                gbm::{GbmBuffer, GbmDevice},
+            };
+            if DrmNode::from_file(&card.0)?.ty() != NodeType::Render {
+                return Err("opened descriptor is not a DRM render node".into());
+            }
+            let gbm = GbmDevice::new(card.0.try_clone()?)?;
+            let bo = gbm.create_buffer_object_with_modifiers::<()>(
+                w,
+                h,
+                DrmFourcc::Xrgb8888,
+                [Modifier::Linear].into_iter(),
+            )?;
+            let mut input = GbmBuffer::from_bo(bo, false);
+            input.map_mut(0, 0, w, h, |map| {
+                if fullscreen {
+                    let stride = map.stride() as usize;
+                    scanout::paint(map.buffer_mut(), stride, (w, h), 0);
+                } else {
+                    for pixel in map.buffer_mut().chunks_exact_mut(4) {
+                        pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+                    }
+                }
+            })?;
+            let layout = input.export()?;
+            use smithay::backend::allocator::Buffer as _;
+            if layout.num_planes() != 1 || layout.format().modifier != Modifier::Linear {
+                return Err("expected a single linear GBM plane".into());
+            }
+            let fd = layout
+                .handles()
+                .next()
+                .ok_or("missing PRIME plane")?
+                .try_clone_to_owned()?;
+            let offset = layout.offsets().next().ok_or("missing PRIME offset")?;
+            let pitch = layout.strides().next().ok_or("missing PRIME stride")?;
+            (fd, offset, pitch)
+        } else {
+            let mut dumb = card.create_dumb_buffer((64, 64), DrmFourcc::Xrgb8888, 32)?;
+            for pixel in card.map_dumb_buffer(&mut dumb)?.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[0xf0, 0x80, 0x30, 0xff]);
+            }
+            let fd = card.buffer_to_prime_fd(dumb.handle(), libc::O_CLOEXEC as u32)?;
+            let pitch = dumb.pitch();
+            storage = Some(dumb);
+            (fd, 0, pitch)
+        };
         let params = dma.create_params(&q, ());
-        params.add(fd.as_fd(), 0, 0, storage.pitch(), 0, 0);
+        params.add(fd.as_fd(), 0, offset, pitch, 0, 0);
         let buffer = params.create_immed(
-            64,
-            64,
+            w as i32,
+            h as i32,
             DrmFourcc::Xrgb8888 as u32,
             params::Flags::empty(),
             &q,
@@ -227,6 +326,11 @@ impl Session {
         }
         card.syncobj_timeline_signal(&[producer], &[1])?;
         self.until("first DMA-BUF frame", |s| Ok(s.frames == 1))?;
+        if fullscreen {
+            println!("fullscreen prime {w} {h}");
+            std::io::stdout().flush()?;
+            std::io::stdin().read_line(&mut String::new())?;
+        }
         // A second attachment of the same wl_buffer has its own release point.
         binding.set_acquire_point(&acquire, 0, 1);
         binding.set_release_point(&release, 0, 2);
@@ -234,6 +338,10 @@ impl Session {
         self.until("second frame and first release", |s| {
             Ok(s.frames == 2 && card.point(reader)? == 1)
         })?;
+        binding.destroy();
+        if let Some((wm, parent)) = fullscreen_parent {
+            fullscreen::run(self, &card, reader, (w, h), wm, parent)?;
+        }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.until("second release", |_| Ok(card.point(reader)? >= 2))?;
@@ -255,14 +363,15 @@ impl Session {
             return Err("Acquire timeline unexpectedly advanced".into());
         }
         pending.destroy();
-        binding.destroy();
         buffer.destroy();
         acquire.destroy();
         release.destroy();
         self.queue.roundtrip(&mut self.state)?;
         card.destroy_syncobj(producer)?;
         card.destroy_syncobj(reader)?;
-        card.destroy_dumb_buffer(storage)?;
+        if let Some(storage) = storage {
+            card.destroy_dumb_buffer(storage)?;
+        }
         println!(
             "Delayed acquire, repeated DMA-BUF attachment and release on surface destruction verified"
         );
@@ -275,13 +384,19 @@ fn main() -> Result<()> {
     let mode = args.next();
     let mode = mode.as_deref().and_then(|v| v.to_str());
     let card = match mode {
-        Some("--shm" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree" | "--stack-tree") => None,
+        Some(
+            "--shm" | "--cursor" | "--idle" | "--tree" | "--precommit-tree" | "--position-tree"
+            | "--stack-tree",
+        ) => None,
+        Some("--render-node" | "--fullscreen-render-node" | "--fullscreen-churn") => {
+            Some(args.next().ok_or("Expected a DRM render node")?)
+        }
         Some("--card" | "--scanout-card" | "--scanout-cadence" | "--overlay-card") => {
             Some(args.next().ok_or("Expected a DRM primary-node path")?)
         }
         _ => {
             return Err(
-                "Usage: client-buffer-sync --idle | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
+                "Usage: client-buffer-sync --idle | --cursor | --shm | --tree | --precommit-tree | --position-tree | --stack-tree | --render-node RENDER_NODE | --fullscreen-render-node RENDER_NODE | --fullscreen-churn RENDER_NODE | --card CARD | --scanout-card CARD | --scanout-cadence CARD | --overlay-card CARD"
                     .into(),
             );
         }
@@ -309,7 +424,17 @@ fn main() -> Result<()> {
     let xdg = wm.get_xdg_surface(&surface, &q, ());
     let top = xdg.get_toplevel(&q, ());
     top.set_title("Strata buffer synchronization test".into());
-    if matches!(mode, Some("--scanout-card" | "--scanout-cadence" | "--overlay-card")) {
+    if matches!(
+        mode,
+        Some(
+            "--scanout-card"
+                | "--cursor"
+                | "--scanout-cadence"
+                | "--overlay-card"
+                | "--fullscreen-render-node"
+                | "--fullscreen-churn"
+        )
+    ) {
         top.set_fullscreen(None);
     }
     surface.commit();
@@ -325,7 +450,21 @@ fn main() -> Result<()> {
         .bind::<manager::WpLinuxDrmSyncobjManagerV1, _, _>(&q, 1..=1, ())
         .ok();
     println!("linux-drm-syncobj-v1 advertised: {}", timelines.is_some());
-    if mode == Some("--stack-tree") {
+    if mode == Some("--fullscreen-churn") {
+        // An intentionally clipped child must not shift the fullscreen
+        // toplevel's logical origin or enlarge its configure dimensions.
+        let (w, h) = session.state.size;
+        xdg.set_window_geometry(0, 0, w.try_into()?, h.try_into()?);
+        return churn::run(
+            &mut session,
+            &xdg,
+            card.as_deref().unwrap(),
+            &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
+        );
+    }
+    if mode == Some("--cursor") {
+        cursor::run(&mut session, &comp)?;
+    } else if mode == Some("--stack-tree") {
         tree::stacking(&mut session)?;
     } else if mode == Some("--position-tree") {
         tree::positions(&mut session)?;
@@ -338,8 +477,16 @@ fn main() -> Result<()> {
     } else if mode == Some("--scanout-card") {
         scanout::run(&mut session, card.as_deref().unwrap())?;
     } else if let Some(card) = card {
+        if mode == Some("--fullscreen-render-node") {
+            // A child extending beyond the output must not change the
+            // toplevel's XDG window geometry or move the fullscreen root.
+            let (w, h) = session.state.size;
+            xdg.set_window_geometry(0, 0, w.try_into()?, h.try_into()?);
+        }
         session.timelines(
             &card,
+            matches!(mode, Some("--render-node" | "--fullscreen-render-node")),
+            (mode == Some("--fullscreen-render-node")).then_some((&wm, &xdg)),
             &timelines.ok_or("Compositor did not advertise linux-drm-syncobj-v1")?,
         )?;
     } else {

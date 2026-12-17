@@ -1101,9 +1101,16 @@ impl Blur {
             frame.draw_solid(rect, &[rect], [0., 0., 0., 0.32].into())?;
         }
         if shell.overview && shell.preview {
-            let logical=crate::shell::Shell::preview(shell.logical.0,shell.logical.1);
-            let preview = crate::output_scale::rect(logical,shell.scale);
-            if preview.2 > 0 && preview.3 > 0 {
+            let active = crate::shell::Shell::preview(shell.logical.0, shell.logical.1);
+            for logical in std::iter::once(active).chain(
+                shell
+                    .workspace_peeks
+                    .iter()
+                    .flatten()
+                    .map(|page| page.bounds),
+            ) {
+                let preview = crate::output_scale::rect(logical, shell.scale);
+                if preview.2 <= 0 || preview.3 <= 0 { continue; }
                 let paper = wallpapers.element( (preview.0,preview.1,logical.2,logical.3));
                 let dst = paper.geometry(shell.scale.into());
                 frame.override_default_tex_program(
@@ -1202,6 +1209,7 @@ impl Blur {
         banner_underlay: Option<&PreparedRaster>,
         sources: &crate::transitions::PreparedSources<GlesTexture>,
         transition: &crate::transitions::Frame,
+        late_badges: bool,
         clips: &[crate::output_damage::Region],
         shell: &Scene,
         wallpapers: &crate::wallpaper::Wallpapers,
@@ -1212,7 +1220,7 @@ impl Blur {
             ..Default::default()
         };
         let rect = Rectangle::from_size(self.size);
-        let badges = if self.banner_backdrop.is_none() {
+        let badges = if !late_badges && self.banner_backdrop.is_none() {
             crate::shell_ui::sprites::prepare_pages(renderer, shell.switcher_art.iter().flat_map(|pages| pages.iter()), clips)?
         } else { Vec::new() };
         let mut frame = renderer.render(framebuffer, self.size, Transform::Flipped180)?;

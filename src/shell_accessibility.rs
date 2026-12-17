@@ -285,6 +285,16 @@ impl Publisher {
             }
             match action {
                 crate::shell_ui::semantics::Activation::Panel(item) => state.activate_panel(item),
+                crate::shell_ui::semantics::Activation::Workspace(index) => {
+                    if !state.shell.unobstructed_picker()
+                        || index.abs_diff(state.shell.workspace) != 1
+                        || index >= state.shell.parked.len()
+                    {
+                        return Ok(Some((false,).to_variant()));
+                    }
+                    state.switch_workspace(index);
+                    state.redraw_outputs();
+                }
             }
             return Ok(Some((true,).to_variant()));
         }

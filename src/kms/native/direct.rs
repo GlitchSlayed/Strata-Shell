@@ -1,5 +1,6 @@
 //! Capture a fullscreen client attachment on dispatch and retain it across KMS flips.
 use super::{Card, Connector};
+use crate::client_scene::physical_bounds;
 use smithay::{
     backend::{
         allocator::{
@@ -17,8 +18,7 @@ use smithay::{
     },
     utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{
-        alpha_modifier::AlphaModifierSurfaceCachedState,
-        compositor::{SurfaceData, TraversalAction, with_states, with_surface_tree_downward},
+        compositor::{TraversalAction, with_states, with_surface_tree_downward},
         dmabuf::get_dmabuf,
         seat::WaylandFocus,
     },
@@ -71,34 +71,15 @@ impl PlaneGeometry {
         })
     }
 }
-// Use the accumulated logical origin and round each edge just as Smithay does
-// for the immutable GLES surface tree. Rounding each ancestor changes the result.
-fn physical_bounds(
-    origin: Point<i32, Logical>,
-    size: Size<i32, Logical>,
-    scale: f64,
-) -> Rectangle<i32, Physical> {
-    let start = origin.to_f64().to_physical(scale);
-    let end = start + size.to_f64().to_physical(scale).to_point();
-    let start = start.to_i32_round();
-    Rectangle::new(start, (end.to_i32_round::<i32>() - start).to_size())
-}
-
 impl Layer {
     fn read(
-        states: &SurfaceData,
         data: &RendererSurfaceState,
         view: SurfaceView,
         destination: Rectangle<i32, Physical>,
     ) -> Option<Self> {
-        let alpha = states
-            .cached_state
-            .get_if_present::<AlphaModifierSurfaceCachedState>()
-            .and_then(|mut state| state.current().multiplier_f32())
-            .unwrap_or(1.);
         let attachment = data.buffer()?;
         let layout = get_dmabuf(attachment).ok()?;
-        if alpha != 1.
+        if data.alpha_multiplier() != 1.
             || data.buffer_transform() != Transform::Normal
             || view.src != Rectangle::from_size(data.buffer_size()?.to_f64())
             || !matches!(layout.format().code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
@@ -156,7 +137,7 @@ impl Candidate {
                 .ok()?;
             let view = data.view()?;
             let dest = physical_bounds(view.offset, view.dst, scale);
-            Some((Layer::read(states, &data, view, dest)?, view))
+            Some((Layer::read(&data, view, dest)?, view))
         })?;
         // Fullscreen configures round the output up to whole logical units.
         // Sample the visible top-left of a matching, one-to-one client raster.
@@ -225,7 +206,7 @@ fn overlay_layer(
                     overlay = Err(());
                     return TraversalAction::Break;
                 }
-                let layer = Layer::read(states, &data, view, dest).and_then(|mut layer| {
+                let layer = Layer::read(&data, view, dest).and_then(|mut layer| {
                     layer.geometry = layer.geometry.crop_to(visible)?;
                     Some(layer)
                 });

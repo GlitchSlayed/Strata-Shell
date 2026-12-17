@@ -1,15 +1,15 @@
-//! Ordered instanced solid rectangles with premultiplied source-over blending.
+//! Instanced solid and sampled rectangles with premultiplied source-over blending.
 use super::{Error, vk};
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::{Device, util::read_spv};
 
-pub(super) struct Solids {
+pub(super) struct Pipeline {
     device: Device,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
 }
 
-impl Drop for Solids {
+impl Drop for Pipeline {
     fn drop(&mut self) {
         unsafe {
             self.device.destroy_pipeline(self.pipeline, None);
@@ -18,41 +18,154 @@ impl Drop for Solids {
     }
 }
 
-pub(super) struct Quad {
+pub(super) const SOLID_STRIDE: usize = 2 * 16;
+pub(super) const ROUNDED_STRIDE: usize = 4 * 16;
+pub(super) const TEXTURE_STRIDE: usize = 3 * 16;
+
+pub(super) struct Solid {
     pub bounds: vk::Rect2D,
     pub rgba: [f32; 4],
 }
 
-pub(super) const STRIDE: usize = 32;
+/// Normalized UV edges: the origin is the top-left of the destination, and
+/// each delta spans the *entire* unclipped width or height of that rectangle.
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
+    pub bounds: vk::Rect2D,
+    pub origin: [f32; 2],
+    pub dx: [f32; 2],
+    pub dy: [f32; 2],
+    pub opacity: f32,
+}
 
-pub(super) fn pack(dst: &mut [u8], extent: vk::Extent2D, quads: &[Quad]) {
-    assert_eq!(dst.len(), quads.len() * STRIDE);
+fn corners(bounds: vk::Rect2D, extent: vk::Extent2D) -> [f32; 4] {
     let x = |v: f32| v * 2. / extent.width as f32 - 1.;
     let y = |v: f32| v * 2. / extent.height as f32 - 1.;
-    for (bytes, quad) in dst.chunks_exact_mut(STRIDE).zip(quads) {
-        let left = quad.bounds.offset.x as f32;
-        let top = quad.bounds.offset.y as f32;
-        let corners = [
-            x(left),
-            y(top),
-            x(left + quad.bounds.extent.width as f32),
-            y(top + quad.bounds.extent.height as f32),
-        ];
-        for (dst, value) in bytes
-            .chunks_exact_mut(4)
-            .zip(corners.into_iter().chain(quad.rgba))
-        {
-            dst.copy_from_slice(&value.to_ne_bytes());
-        }
+    let left = bounds.offset.x as f32;
+    let top = bounds.offset.y as f32;
+    [
+        x(left),
+        y(top),
+        x(left + bounds.extent.width as f32),
+        y(top + bounds.extent.height as f32),
+    ]
+}
+
+fn pack<const N: usize>(dst: &mut [u8], vectors: [[f32; 4]; N]) {
+    assert_eq!(dst.len(), N * 16);
+    for (dst, value) in dst.chunks_exact_mut(4).zip(vectors.into_iter().flatten()) {
+        dst.copy_from_slice(&value.to_ne_bytes());
     }
 }
 
-impl Solids {
-    pub fn new(device: &Device, format: vk::Format) -> Result<Self, Error> {
-        let code = read_spv(&mut std::io::Cursor::new(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/solid.spv"
-        ))))?;
+impl Solid {
+    pub fn pack(&self, dst: &mut [u8], extent: vk::Extent2D) {
+        pack(dst, [corners(self.bounds, extent), self.rgba]);
+    }
+}
+
+/// Resolve shared edges before deriving half extents. The Vulkan conversion
+/// takes straight-alpha shell inks; the blend pipeline consumes premultiplied RGBA.
+pub(super) fn pack_rounded(
+    item: crate::shell_ui::rounded::Rounded,
+    scale: f64,
+    dst: &mut [u8],
+    extent: vk::Extent2D,
+) {
+    let (x, y, w, h) = crate::output_scale::rect(item.bounds, scale);
+    let bounds = vk::Rect2D {
+        offset: vk::Offset2D { x, y },
+        extent: vk::Extent2D {
+            width: w.max(0) as u32,
+            height: h.max(0) as u32,
+        },
+    };
+    let half_w = bounds.extent.width as f32 * 0.5;
+    let half_h = bounds.extent.height as f32 * 0.5;
+    let radius = (item.radius * scale as f32).clamp(0., half_w.min(half_h));
+    let (border, width) = item.stroke.unwrap_or(([0; 4], 0.));
+    let ink = |[r, g, b, a]: [u8; 4]| {
+        let alpha = f32::from(a) / 255.;
+        [r, g, b, 255].map(|c| f32::from(c) * alpha / 255.)
+    };
+    pack(
+        dst,
+        [
+            corners(bounds, extent),
+            [half_w, half_h, radius, width.max(0.) * scale as f32],
+            ink(item.fill),
+            ink(border),
+        ],
+    );
+}
+
+impl Sample {
+    pub fn pack(&self, dst: &mut [u8], extent: vk::Extent2D) {
+        pack(
+            dst,
+            [
+                corners(self.bounds, extent),
+                [self.origin[0], self.origin[1], self.dx[0], self.dx[1]],
+                [self.dy[0], self.dy[1], self.opacity, 0.],
+            ],
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Blend {
+    Over,
+    Replace,
+}
+
+impl Pipeline {
+    pub fn solid(device: &Device, format: vk::Format) -> Result<Self, Error> {
+        Self::new(
+            device,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/solid.spv")),
+            &[],
+            [0, 1],
+            Blend::Over,
+        )
+    }
+
+    pub fn rounded(device: &Device, format: vk::Format) -> Result<Self, Error> {
+        Self::new(
+            device,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/rounded.spv")),
+            &[],
+            [0, 1, 2, 3],
+            Blend::Over,
+        )
+    }
+
+    pub fn sampled(
+        device: &Device,
+        format: vk::Format,
+        layout: vk::DescriptorSetLayout,
+        blend: Blend,
+    ) -> Result<Self, Error> {
+        Self::new(
+            device,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/texture.spv")),
+            &[layout],
+            [0, 1, 2],
+            blend,
+        )
+    }
+
+    fn new<const N: usize>(
+        device: &Device,
+        format: vk::Format,
+        bytes: &[u8],
+        sets: &[vk::DescriptorSetLayout],
+        locations: [u32; N],
+        blend: Blend,
+    ) -> Result<Self, Error> {
+        let code = read_spv(&mut std::io::Cursor::new(bytes))?;
         unsafe {
             let shader = guard(
                 device.create_shader_module(
@@ -62,7 +175,10 @@ impl Solids {
                 |m| device.destroy_shader_module(m, None),
             );
             let layout = guard(
-                device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)?,
+                device.create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(sets),
+                    None,
+                )?,
                 |l| device.destroy_pipeline_layout(l, None),
             );
             let stage = vk::PipelineShaderStageCreateInfo::default().module(*shader);
@@ -73,9 +189,9 @@ impl Solids {
                     .name(c"fragment"),
             ];
             let bindings = [vk::VertexInputBindingDescription::default()
-                .stride(STRIDE as u32)
+                .stride((N * 16) as u32)
                 .input_rate(vk::VertexInputRate::INSTANCE)];
-            let attributes = [0, 1].map(|location| {
+            let attributes = locations.map(|location| {
                 vk::VertexInputAttributeDescription::default()
                     .location(location)
                     .format(vk::Format::R32G32B32A32_SFLOAT)
@@ -95,7 +211,7 @@ impl Solids {
             let samples = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let attachments = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(true)
+                .blend_enable(blend == Blend::Over)
                 .src_color_blend_factor(vk::BlendFactor::ONE)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -129,6 +245,19 @@ impl Solids {
                 pipeline,
                 layout: ScopeGuard::into_inner(layout),
             })
+        }
+    }
+
+    pub fn bind_source(&self, cmd: vk::CommandBuffer, source: vk::DescriptorSet) {
+        unsafe {
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.layout,
+                0,
+                &[source],
+                &[],
+            );
         }
     }
 

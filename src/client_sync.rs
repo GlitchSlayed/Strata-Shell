@@ -15,6 +15,7 @@ use smithay::{
     reexports::{
         calloop::{EventSource, Interest, LoopHandle, RegistrationToken},
         drm::{Device, DriverCapability},
+        wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
         wayland_server::{
             Client, DisplayHandle, Resource, backend::ObjectId, protocol::wl_surface::WlSurface,
         },
@@ -33,6 +34,34 @@ use smithay::{
 use std::{collections::HashMap, fs::OpenOptions, io, os::fd::OwnedFd};
 pub use validation::Import;
 use validation::Validator;
+
+/// Output startup data. EGL is still the fallback import authority; a
+/// preferred sampling tranche may reorder the set, never enlarge it.
+pub struct OutputImports {
+    base: ImportCapabilities,
+    preferred: FormatSet,
+}
+
+impl OutputImports {
+    pub fn query(backend: &mut crate::presentation::Graphics, primary: bool) -> Self {
+        let base = ImportCapabilities::query(backend.renderer());
+        #[cfg(feature = "vulkan")]
+        let preferred = match (primary, base.device, &base.timelines) {
+            (true, Some(device), Some(_)) => backend.preferred_imports(device),
+            _ => FormatSet::default(),
+        };
+        #[cfg(not(feature = "vulkan"))]
+        let preferred = {
+            let _ = primary;
+            FormatSet::default()
+        };
+        Self { base, preferred }
+    }
+
+    pub fn advertise(self, state: &mut Smallvil, validate: impl Fn(Import) + 'static) {
+        self.base.advertise(state, validate, self.preferred);
+    }
+}
 
 pub struct ImportCapabilities {
     formats: FormatSet,
@@ -66,13 +95,26 @@ impl ImportCapabilities {
         }
     }
 
-    pub fn advertise(self, state: &mut Smallvil, validate: impl Fn(Import) + 'static) {
+    fn advertise(
+        self,
+        state: &mut Smallvil,
+        validate: impl Fn(Import) + 'static,
+        preferred: FormatSet,
+    ) {
         if self.formats.iter().next().is_none() {
             return;
         }
         let dh = &state.display_handle;
         let feedback = self.device.and_then(|device| {
+            // Smithay removes duplicates from the fallback tranche; include
+            // version 3 so legacy modifier events retain every original pair.
             DmabufFeedbackBuilder::new(device, self.formats.clone())
+                .add_preference_tranche(
+                    device,
+                    TrancheFlags::Sampling,
+                    self.formats.intersection(&preferred).copied(),
+                    3..=6,
+                )
                 .build()
                 .ok()
         });

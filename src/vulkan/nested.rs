@@ -25,7 +25,7 @@ pub(super) struct Surface {
     api: khr::surface::Instance,
     handle: vk::SurfaceKHR,
     pub(super) host: WinitHost,
-    _events: Option<WinitEventLoop>,
+    verification_events: Option<WinitEventLoop>,
     _entry: Entry,
 }
 
@@ -33,6 +33,14 @@ impl Drop for Surface {
     fn drop(&mut self) {
         // The host and instance outlive the surface, and all swapchains are scoped to present().
         unsafe { self.api.destroy_surface(self.handle, None) };
+    }
+}
+
+fn live_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+        vk::PresentModeKHR::MAILBOX
+    } else {
+        vk::PresentModeKHR::FIFO
     }
 }
 
@@ -45,7 +53,7 @@ impl Surface {
                 .with_visible(true),
         )?;
         let mut surface = Self::from_host(instance, host)?;
-        surface._events = Some(events);
+        surface.verification_events = Some(events);
         Ok(surface)
     }
 
@@ -69,9 +77,39 @@ impl Surface {
             api,
             handle,
             host,
-            _events: None,
+            verification_events: None,
             _entry: entry,
         })
+    }
+
+    /// Only a verification window owns its event loop here. The normal
+    /// compositor controls its window on the main thread instead.
+    pub(super) fn request_test_size(&mut self, width: u32, height: u32) -> Result<(), Error> {
+        use smithay::reexports::winit::event_loop::pump_events::PumpStatus;
+        let events = self
+            .verification_events
+            .as_mut()
+            .ok_or("not a test window")?;
+        let mut pump = || {
+            let mut closed = false;
+            let status = events.dispatch_new_events(|event| {
+                closed |= matches!(event, winit::WinitEvent::CloseRequested);
+            });
+            if closed || matches!(status, PumpStatus::Exit(_)) {
+                return Err("bridge verification window closed");
+            }
+            Ok(())
+        };
+        pump()?;
+        let window = self.host.window();
+        let requested = PhysicalSize::new(width, height);
+        let _ = window.request_surface_size(requested.into());
+        pump()?;
+        let actual = window.surface_size();
+        if actual != requested {
+            return Err(format!("bridge resize requested {requested:?}, got {actual:?}").into());
+        }
+        Ok(())
     }
 
     pub fn supports(&self, physical: vk::PhysicalDevice, family: u32) -> Result<bool, vk::Result> {
@@ -81,12 +119,23 @@ impl Surface {
         }
     }
 
+    /// FIFO on some nested hosts can leave a lone update queued across an
+    /// idle interval. Prefer a replaceable, still vsynced image for the live
+    /// shell. The standalone FIFO diagnostic keeps testing the mandatory mode.
+    pub(super) fn live_mode(&self, gpu: &PhysicalDevice) -> Result<vk::PresentModeKHR, Error> {
+        let modes = unsafe {
+            self.api
+                .get_physical_device_surface_present_modes(gpu.handle(), self.handle)?
+        };
+        Ok(live_mode(&modes))
+    }
+
     pub fn swapchain_info(
         &self,
         gpu: &PhysicalDevice,
         width: u32,
         height: u32,
-        readback: bool,
+        usage: vk::ImageUsageFlags,
     ) -> Result<vk::SwapchainCreateInfoKHR<'static>, Error> {
         let physical = gpu.handle();
         let caps = unsafe {
@@ -122,14 +171,8 @@ impl Surface {
         .into_iter()
         .find(|flag| caps.supported_composite_alpha.contains(*flag))
         .ok_or("unsupported surface alpha mode")?;
-        let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
-        if readback {
-            usage |= vk::ImageUsageFlags::TRANSFER_SRC;
-        }
         if !caps.supported_usage_flags.contains(usage) {
-            return Err(
-                "Wayland swapchain lacks transfer destination or color attachment support".into(),
-            );
+            return Err(format!("Wayland swapchain lacks required image usage: {usage:?}").into());
         }
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.handle)
@@ -149,9 +192,10 @@ impl Surface {
 
     pub fn present(&self, gpu: &PhysicalDevice, device: &Device, family: u32) -> Result<(), Error> {
         let (width, height) = self.host.window().surface_size().into();
-        let info = self.swapchain_info(gpu, width, height, false)?;
+        let info =
+            self.swapchain_info(gpu, width, height, vk::ImageUsageFlags::COLOR_ATTACHMENT)?;
         let extent = info.image_extent;
-        if extent.width < 70 || extent.height < 40 {
+        if extent.width < 70 || extent.height < 51 {
             return Err("surface too small for verification scene".into());
         }
         let bytes = u64::from(extent.width)
@@ -190,7 +234,7 @@ impl Surface {
                 // Reacquisition of this image protects reuse of its presentation semaphore.
                 targets.push((view, semaphore()?));
             }
-            let solids = super::solid::Solids::new(device, info.image_format)?;
+            let scene = offscreen::Scene::new(gpu, device, info.image_format, extent)?;
             let mut frames = super::frames::Frames::new(
                 gpu,
                 device,
@@ -202,7 +246,7 @@ impl Surface {
             let drain = guard((), |_| {
                 let _ = device.device_wait_idle();
             });
-            for _ in 0..images.len() + 1 {
+            for frame in 0..images.len() + 1 {
                 let slot = frames.begin()?;
                 let cmd = slot.cmd;
                 let (index, _) = api.acquire_next_image(
@@ -212,23 +256,22 @@ impl Surface {
                     vk::Fence::null(),
                 )?;
                 let (view, done) = &targets[index as usize];
-                for pixel in offscreen::prepare(slot.mapped()?, extent).chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&[255, 0, 0, 255]);
+                let pixels = offscreen::prepare(slot.mapped()?, extent);
+                for (y, row) in pixels
+                    .chunks_exact_mut(extent.width as usize * 4)
+                    .enumerate()
+                {
+                    for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                        pixel.copy_from_slice(&offscreen::pattern(
+                            x,
+                            y,
+                            (frame as u8).wrapping_mul(66),
+                        ));
+                    }
                 }
-                offscreen::upload_image(
-                    device,
-                    cmd,
-                    slot.staging,
-                    images[index as usize],
-                    vk::Extent3D {
-                        width: extent.width,
-                        height: extent.height,
-                        depth: 1,
-                    },
-                );
                 let present = offscreen::render(
                     device,
-                    &solids,
+                    &scene,
                     slot.staging,
                     cmd,
                     images[index as usize],
@@ -242,7 +285,7 @@ impl Surface {
                 );
                 let wait = [vk::SemaphoreSubmitInfo::default()
                     .semaphore(slot.acquired)
-                    .stage_mask(vk::PipelineStageFlags2::COPY)];
+                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
                 let signal = [vk::SemaphoreSubmitInfo::default()
                     .semaphore(**done)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
@@ -266,5 +309,22 @@ impl Surface {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{live_mode, vk::PresentModeKHR as Mode};
+
+    #[test]
+    fn prefer_mailbox_without_enabling_tearing() {
+        assert_eq!(
+            live_mode(&[Mode::FIFO, Mode::IMMEDIATE, Mode::MAILBOX]),
+            Mode::MAILBOX
+        );
+        assert_eq!(
+            live_mode(&[Mode::IMMEDIATE, Mode::FIFO_RELAXED, Mode::FIFO]),
+            Mode::FIFO
+        );
     }
 }

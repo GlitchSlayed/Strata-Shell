@@ -75,6 +75,7 @@ mod capture;
 mod clipboard;
 mod client_scene;
 mod client_sync;
+mod shm_pixels;
 mod gpu_trace;
 mod profiling;
 mod osd;
@@ -159,18 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref()==Some("--session-settings-portal") {return appearance_portal::serve(true);}
     if std::env::args().any(|arg| arg == "--help") {
         println!(
-            "Strata Shell (Wayland)\nUsage: strata-shell [--vulkan-present] [--check-vulkan --bridge | --check-vulkan [--nested] [--dmabuf] [DRM_NODE]] [--kms CARD CONNECTOR [--mirror CONNECTOR]... [--extend CONNECTOR [--mirror CONNECTOR]...]...] [--fullscreen] [--command EXECUTABLE] [--overview] [--quick-settings] [--calendar] [--run-dialog] [--search TEXT] [--allow-software-rendering] [--shared-session-bus] [--inspect]\nNested mode requires a Wayland host. --kms presents on an active DRM connector. --extend places another logical monitor to its right. Use --profile-kms-outputs CARD CONNECTOR CONNECTOR [--frames N] on a dedicated test card to profile independent native presentation. See README.md for controls."
+            "Strata Shell (Wayland)\nUsage: strata-shell [--vulkan-present | --vulkan-sampled-present | --vulkan-kms-present] [--check-vulkan --bridge | --check-vulkan --sampled-bridge | --check-vulkan [--nested] [--composition | --dmabuf] [DRM_NODE]] [--kms CARD CONNECTOR [--mirror CONNECTOR]... [--extend CONNECTOR [--mirror CONNECTOR]...]...] [--fullscreen] [--command EXECUTABLE] [--overview] [--quick-settings] [--calendar] [--run-dialog] [--search TEXT] [--allow-software-rendering] [--shared-session-bus] [--inspect]\nNested mode requires a Wayland host. --kms presents on an active DRM connector. --vulkan-kms-present opts into experimental native transfer with startup GLES fallback. --extend places another logical monitor to its right. Use --profile-kms-outputs CARD CONNECTOR CONNECTOR [--frames N] on a dedicated test card to profile independent native presentation. See README.md for controls."
         );
         return Ok(());
     }
-    if std::env::args_os().any(|arg| arg == "--vulkan-present") {
-        if !cfg!(feature = "vulkan") {
-            return Err("--vulkan-present requires building with --features vulkan".into());
-        }
-        if std::env::args_os().any(|arg| arg == "--kms") {
-            return Err("--vulkan-present requires a nested Wayland session".into());
-        }
-    }
+    presentation::Selection::current()?;
     let kms = kms::native::Selection::parse(std::env::args_os().skip(1))?
         .map(kms::native::Connector::open_session).transpose()?.unwrap_or_default();
     if kms.is_empty() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -187,6 +181,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let shared_bus = std::env::args().any(|arg| arg == "--shared-session-bus");
     let mut state = Smallvil::new(&mut event_loop, display, shared_bus, if !kms.is_empty() { "seat0" } else { "winit" });
+    if kms.is_empty() {
+        state.enable_nested_cursors();
+    }
     if std::env::args().any(|arg| arg == "--inspect") {
         shell_inspector::start(&event_loop, &state.socket_name)?;
     }

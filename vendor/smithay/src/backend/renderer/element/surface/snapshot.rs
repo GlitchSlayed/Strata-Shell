@@ -17,6 +17,18 @@ pub(super) struct SurfaceContent {
 }
 
 impl SurfaceContent {
+    /// wp_viewport specifies its source *after* applying the buffer
+    /// transform and scale. Map those oriented edges back to raw texels.
+    pub(super) fn source(&self) -> Rectangle<f64, BufferCoords> {
+        let logical = self.buffer_dimensions
+            .to_logical(self.buffer_scale, self.buffer_transform);
+        self.view.src.to_buffer(
+            f64::from(self.buffer_scale),
+            self.buffer_transform.invert(),
+            &logical.to_f64(),
+        )
+    }
+
     pub(super) fn capture(data: &RendererSurfaceState) -> Option<Self> {
         Some(Self {
             view: data.view()?,
@@ -128,6 +140,26 @@ impl SurfaceContent {
 // A dispatch-thread hint on the root. It owns no surfaces or buffer references.
 struct LastMappedCount(Cell<usize>);
 
+/// Sampling metadata from a retained attachment before texture import.
+#[derive(Debug)]
+pub struct SurfaceBufferView<'a> {
+    /// Attachment at snapshot time.
+    pub buffer: &'a Buffer,
+    /// Full raster size before any crop or rotation.
+    pub dimensions: Size<i32, BufferCoords>,
+    /// Viewport source rectangle in the original raster's coordinates.
+    pub source: Rectangle<f64, BufferCoords>,
+    /// Transformation applied when mapping the raster to the destination.
+    pub transform: Transform,
+    /// Multiplier applied to the premultiplied color and alpha channels.
+    pub opacity: f32,
+    /// Applied surface-local opaque regions in destination coordinates.
+    /// A separate alpha multiplier may still attenuate the whole surface.
+    pub opaque_regions: &'a [Rectangle<i32, Logical>],
+    /// Damage of the committed raster, independent of later attachments.
+    pub damage: &'a DamageSnapshot<i32, BufferCoords>,
+}
+
 struct SurfaceNode {
     surface: wl_surface::WlSurface,
     offset: Point<i32, Logical>,
@@ -206,6 +238,23 @@ impl SurfaceTreeSnapshot {
     /// Imports must use these attachments even if the client has since committed another buffer.
     pub fn buffers(&self) -> impl ExactSizeIterator<Item = &Buffer> {
         self.0.iter().map(|node| &node.content.buffer)
+    }
+
+    /// Geometry and sampling metadata for the captured buffers, in the same
+    /// order as [Self::surfaces]. No texture import or live state is required.
+    pub fn buffer_views(&self) -> impl ExactSizeIterator<Item = SurfaceBufferView<'_>> {
+        self.0.iter().map(|node| {
+            let content = &node.content;
+            SurfaceBufferView {
+                buffer: &content.buffer,
+                dimensions: content.buffer_dimensions,
+                source: content.source(),
+                transform: content.buffer_transform,
+                opacity: content.alpha_multiplier,
+                opaque_regions: &content.opaque_regions,
+                damage: &content.damage,
+            }
+        })
     }
 
     /// Identities used by render elements produced from the captured attachments.

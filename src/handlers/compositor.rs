@@ -56,6 +56,7 @@ impl CompositorHandler for Smallvil {
             self.client_scene_changed(true);
         }
         self.lock.surface_removed(surface);
+        self.cursor_surface_removed(surface);
         self.client_sync.destroyed(surface);
         self.modal_surfaces.remove(surface);
     }
@@ -106,6 +107,10 @@ impl CompositorHandler for Smallvil {
         // can display this attachment and acknowledge its pending frame callbacks.
         let view_changed = update_buffer_tree::<Self>(surface);
         let Some(damaged) = damaged else { return };
+        if get_role(surface) == Some(smithay::wayland::seat::CURSOR_IMAGE_ROLE) {
+            self.cursor_committed(surface);
+            return;
+        }
         // Blocked DMA-BUF commits can become visible outside client socket dispatch.
         let synchronized = is_sync_subsurface(surface);
         // This handler sees applied state, including children released by a parent commit.

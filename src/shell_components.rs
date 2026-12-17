@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct Components {
     pub trace: Option<std::rc::Rc<ComponentTrace>>,
     pub profile_retain_panel: bool,
+    pub(crate) panel_tree: panel::retained::Tree,
     pub rasters: crate::output_scale::RasterPool,
     pub banner_height: crate::output_scale::RetainedHeight<(u32, (i32, i32), u64)>,
     pub notifications: crate::island::retained::Nodes,
@@ -24,6 +25,7 @@ impl Default for Components {
         Self {
             trace: trace.clone(),
             profile_retain_panel: std::env::var_os("STRATA_PROFILE_RETAIN_PANEL").as_deref() == Some(std::ffi::OsStr::new("1")),
+            panel_tree: Default::default(),
             rasters: crate::output_scale::RasterPool::new(trace.clone()),
             banner_height: Default::default(),
             notifications: crate::island::retained::Nodes::new(trace.clone()),

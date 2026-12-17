@@ -57,6 +57,7 @@ impl TextValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activation {
     Panel(crate::system_focus::PanelItem),
+    Workspace(usize),
 }
 
 /// Identifies the keyboard destination in the currently visible shell surface.

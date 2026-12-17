@@ -24,13 +24,11 @@ impl Shell {
         if !self.panel_hidden {
             let mut panel = Node::new("panel", Role::Toolbar, "Top Bar", (0, 0, size.0, 32));
             for (item, range) in self.panel_controls(size.0).controls() {
-                let (id, label, open) = match item {
-                    PanelItem::Activities => ("activities", "Activities", self.overview),
-                    PanelItem::Clock => ("clock", "Date and Time", self.calendar_open),
-                    PanelItem::Tiling => {
-                        ("tiling", "Tiling Layouts", self.layout_chooser.is_some())
-                    }
-                    PanelItem::Status => ("status", "Quick Settings", self.quick_open),
+                let (id, label) = match item {
+                    PanelItem::Activities => ("activities", "Activities"),
+                    PanelItem::Clock => ("clock", "Date and Time"),
+                    PanelItem::Tiling => ("tiling", "Tiling Layouts"),
+                    PanelItem::Status => ("status", "Quick Settings"),
                     PanelItem::Dash => continue,
                 };
                 let mut node = Node::new(
@@ -47,7 +45,7 @@ impl Shell {
                     node.activation = Some(crate::shell_ui::semantics::Activation::Panel(item));
                 }
                 node.focused = self.focus.panel == Some(item);
-                node.expanded = Some(open);
+                node.expanded = Some(self.panel_expanded(item));
                 panel.children.push(node);
             }
             surfaces.push(panel);

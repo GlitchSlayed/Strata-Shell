@@ -6,7 +6,7 @@ mod display_modes;
 use crate::{
     Smallvil,
     config::Config,
-    client_sync::{Import, ImportCapabilities},
+    client_sync::{Import, OutputImports},
     output_color::OutputColor,
     output_damage::DamageSet,
     transitions::Transitions,
@@ -57,6 +57,7 @@ pub struct Scene {
     pub fullscreen_backdrop: bool,
     pub neighbor_fullscreen_backdrop: bool,
     pub workspace: usize,
+    pub workspace_peeks: [Option<crate::shell_ui::overview::WorkspacePeek>; 2],
     pub tiles: Vec<crate::window_picker::Tile>,
     pub switcher_art: [Arc<[crate::shell_ui::sprites::Page]>; 2],
     pub switcher_tiles:Vec<crate::window_picker::Tile>,
@@ -201,7 +202,23 @@ impl Scene {
                 clients.capture(window, callbacks);
             }
         }
-        let tiles = if controls { s.tiles.clone() } else { Vec::new() };
+        let workspace_peeks = if overview {
+            s.workspace_peeks(size)
+        } else {
+            [None; 2]
+        };
+        let mut tiles = if controls {
+            s.tiles.clone()
+        } else {
+            Vec::new()
+        };
+        // Side cards stay out of picker selection and caption/close controls.
+        tiles.extend(
+            workspace_peeks
+                .into_iter()
+                .flatten()
+                .filter_map(|page| crate::window_picker::Tile::workspace(page, viewport, state)),
+        );
         for tile in tiles.iter().chain(&switcher_tiles) {
             for window in tile.windows() {
                 clients.capture(window, callbacks);
@@ -230,6 +247,7 @@ impl Scene {
                 .collect(),
             windows,
             workspace: s.workspace,
+            workspace_peeks,
             clients: Some(clients),
             neighbor,
             fullscreen_backdrop,
@@ -281,6 +299,8 @@ pub struct OutputView {
 
 pub struct Desktop {
     pub direct: Option<crate::kms::native::Candidate>,
+    #[cfg(feature = "vulkan")]
+    pub sampled_client: Option<crate::client_scene::SampledScene>,
     pub scene: Scene,
     pub buffer: Option<MemoryRenderBuffer>,
     pub transitions: Option<Transitions>,
@@ -303,6 +323,12 @@ pub struct Request {
 }
 impl Request {
     fn can_overlap(&self) -> bool {
+        // A sampled native client writes the next shared slot directly.
+        // Unlike a GLES stage, it cannot be prepared during its retiring flip.
+        #[cfg(feature = "vulkan")]
+        if matches!(&self.content, Content::Desktop(d) if d.sampled_client.is_some()) {
+            return false;
+        }
         self.allow_lookahead && matches!(&self.content, Content::Desktop(desktop)
             if desktop.scene.config.dynamic_triple_buffering && desktop.capture.is_none() && desktop.direct.is_none())
     }
@@ -353,7 +379,7 @@ impl Worker {
         output: Output,
         index: usize,
         done: Sender<Result<Done, String>>,
-    ) -> Result<(Self, ImportCapabilities), Error> {
+    ) -> Result<(Self, OutputImports), Error> {
         // Dispatch limits outstanding snapshots. Asset completions share the mailbox
         // so a sleeping renderer wakes even when the last snapshot was static.
         let (sender, receiver) = mpsc::channel();
@@ -376,7 +402,7 @@ impl Worker {
                         return;
                     }
                 };
-                let capabilities = ImportCapabilities::query(render.backend.renderer());
+                let capabilities = OutputImports::query(&mut render.backend, index == 0);
                 if ready.send(Ok((capabilities, render.trace.is_some(), software_renderer))).is_err() {
                     return;
                 }
@@ -631,7 +657,7 @@ impl Render {
             Content::Lock(surface, update, temperature) => {
                 self.prepared_clients = Default::default();
                 let draw = update != crate::session_lock::LockUpdate::Unchanged || self.last.is_some()
-                    || matches!(&self.backend, crate::presentation::Graphics::Kms(b) if b.client_active());
+                    || self.backend.client_active();
                 if self.last.is_some() || update == crate::session_lock::LockUpdate::Full {
                     self.images.suspend();
                     if let Some(blur) = &mut self.blur { blur.release_filter_workspace(); }
@@ -683,7 +709,7 @@ impl Render {
                     self.banner_underlay_texture = Default::default();
                     if track_windows {
                         done.windows = scene.windows.first().map(|(window, _)|
-                            crate::frame_callbacks::visibility::PresentedWindows::Scanout(window.clone()));
+                            crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
                     }
                     self.animate = false;
                     self.osd_deadline = None;
@@ -699,6 +725,57 @@ impl Render {
                     return Ok(done);
                 }
             }
+        }
+        #[cfg(feature = "vulkan")]
+        if scene.osd.is_none() && !self.force_full_composition
+            && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
+            && let Some(client) = &desktop.sampled_client
+            && let Some(presented) = self.backend.present_client(client, size)?
+        {
+            use crate::client_scene::SampledBackdrop;
+            let route = if client.backdrop == SampledBackdrop::Letterboxed {
+                "vulkan-fullscreen-letterbox"
+            } else if client.backdrop == SampledBackdrop::Blended {
+                "vulkan-fullscreen-blended"
+            } else if client.layers.iter().any(|layer| layer.is_solid()) {
+                if client.layers.len() == 1 { "vulkan-fullscreen-solid" } else { "vulkan-fullscreen-solid-tree" }
+            } else {
+                match (client.staged().count(), client.layers.len()) {
+                    (0, 1) => "vulkan-fullscreen-client",
+                    (0, _) => "vulkan-fullscreen-prime-tree",
+                    (1, 1) => "vulkan-fullscreen-shm",
+                    (n, total) if n == total => "vulkan-fullscreen-shm-tree",
+                    _ => "vulkan-fullscreen-mixed",
+                }
+            };
+            let client_pixels = presented.pixels;
+            let uploads = crate::profiling::FrameUploads {
+                client_shm: presented.upload,
+                ..Default::default()
+            };
+            // Returning to shell composition must not reuse the retained GLES
+            // picture or its damage history from before this client frame.
+            self.discard_desktop();
+            self.prepared_clients = Default::default();
+            if let Some(blur) = &mut self.blur { blur.clear_previews(); }
+            let mut done = Done::default();
+            done.cost.flip_wait = presented.flip_wait;
+            done.callback_clock = self.backend.submitted_clock();
+            if track_windows {
+                done.windows = scene.windows.first().map(|(window, _)|
+                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+            }
+            if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
+                if let Err(error) = trace.record(origin, route,
+                    self.output.current_mode().map_or(60000, |m| m.refresh), scene.scale, true,
+                    [start, start, start, start], client_pixels, &[], Default::default(), uploads) {
+                    eprintln!("Could not write Vulkan fullscreen trace: {error}");
+                    self.stop_trace();
+                }
+            }
+            return Ok(done);
+        }
+        if let crate::presentation::Graphics::Kms(native) = &mut self.backend {
             if native.client_active() {
                 // The retained stage predates the client scanout. Rebuild it before
                 // capturing, animating or displaying any shell layer above that client.
@@ -863,8 +940,26 @@ impl Render {
             }
             (!scene_damage.as_slice().is_empty() && scene_damage.as_slice() != [rect]).then_some(scene_damage)
         } else { None };
+        // Names and icons may be submitted last only when no later shell
+        // effect, color transform, capture or magnifier needs their pixels.
+        let had_foreground = self.stage.foreground.is_some();
+        let foreground = (compose || had_foreground)
+            && scene.switcher_art.iter().any(|pages| !pages.is_empty())
+            && !scene.overview && !scene.dialog && !self.animate
+            && scene.banner_underlay.is_none() && scene.regions.banner.is_none()
+            && transition.layers.is_empty() && transition.clear.is_empty()
+            && position.is_none() && capture.is_none() && osd.is_none()
+            && view.magnification == 1. && !view.color.active()
+            && self.stage.allows_direct_scanout(scene.mode)
+            && self.backend.stage_sprites(size, &scene.switcher_art)?;
+        if had_foreground && !foreground {
+            self.stage.restore_foreground(self.backend.renderer(), size)?;
+        }
+        // On a route change the two retained targets disagree about which
+        // layers are baked in. Establish a new full baseline exactly once.
+        let partial = partial.filter(|_| had_foreground == foreground);
         let mut repair = DamageSet::from(rect);
-        let retained_output = matches!(self.backend, crate::presentation::Graphics::Kms(_));
+        let retained_output = self.backend.retains_composition(size);
         let (gpu, mut fb) = self.backend.bind(size)?;
         let speed = scene.config.animation_speed;
         self.stage
@@ -891,6 +986,7 @@ impl Render {
                 underlay.as_ref(),
                 &sources,
                 &transition,
+                foreground,
                 stage_clips.as_slice(),
                 scene,
                 papers,
@@ -944,7 +1040,15 @@ impl Render {
         let output_done = trace_start.map(|_| Instant::now());
         let pixels = damage.pixels();
         self.finish_waiting()?;
-        done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip)?;
+        if foreground {
+            self.backend.submit_sprites(damage.as_slice())?;
+            self.stage.foreground = Some(scene.switcher_art.clone());
+            if !had_foreground && self.trace.is_some() {
+                eprintln!("Vulkan switcher foreground presented");
+            }
+        } else {
+            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip)?;
+        }
         done.callback_clock = self.backend.submitted_clock();
         self.output_damage.presented(damage);
         if let (Some(timer), Some(trace)) = (&mut self.gpu_trace, &self.trace) {

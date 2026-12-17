@@ -215,7 +215,7 @@ impl Connector {
 
 struct Slot {
     card: Arc<Card>,
-    storage: DumbBuffer,
+    storage: Option<DumbBuffer>,
     framebuffer: framebuffer::Handle,
 }
 impl Slot {
@@ -240,22 +240,49 @@ impl Slot {
         };
         let slot = Self {
             card: card.clone(),
-            storage,
+            storage: Some(storage),
             framebuffer,
         };
         Ok(slot)
     }
+    #[cfg(feature = "vulkan")]
+    fn import(
+        output: &Connector,
+        image: &Dmabuf,
+        mode: Option<usize>,
+    ) -> io::Result<Self> {
+        // The FB retains the PRIME allocation. There is no dumb handle here:
+        // import_id closes its temporary GEM handles after ADDFB2.
+        let slot = Self {
+            card: output.card.clone(),
+            storage: None,
+            framebuffer: super::import::import_id(&output.card, image)?,
+        };
+        let mut req = output.request_size(slot.framebuffer, (image.width(), image.height()))?;
+        let mut flags = AtomicCommitFlags::TEST_ONLY;
+        let _blobs = if let Some(index) = mode {
+            flags |= AtomicCommitFlags::ALLOW_MODESET;
+            output.catalog.bind(&output.card, &output.heads, &mut req, index)?
+        } else {
+            Vec::new()
+        };
+        output.card.atomic_commit(flags, req)?;
+        Ok(slot)
+    }
     fn export(&self) -> io::Result<Dmabuf> {
+        let storage = self.storage.as_ref().ok_or_else(|| io::Error::other("not a dumb slot"))?;
         let fd = self
             .card
-            .buffer_to_prime_fd(self.storage.handle(), drm::CLOEXEC | drm::RDWR)?;
-        frame::rgb_layout(fd, self.storage.size(), self.storage.pitch(), 0)
+            .buffer_to_prime_fd(storage.handle(), drm::CLOEXEC | drm::RDWR)?;
+        frame::rgb_layout(fd, storage.size(), storage.pitch(), 0)
     }
 }
 impl Drop for Slot {
     fn drop(&mut self) {
         let _ = self.card.destroy_framebuffer(self.framebuffer);
-        let _ = self.card.destroy_dumb_buffer(self.storage);
+        if let Some(storage) = self.storage.take() {
+            let _ = self.card.destroy_dumb_buffer(storage);
+        }
     }
 }
 
@@ -281,12 +308,17 @@ struct Scanout {
     pending: Option<direct::Active>,
 }
 impl Scanout {
+    #[cfg(test)]
     fn new(output: Arc<Connector>) -> io::Result<Self> {
+        let slots = [Slot::new(&output)?, Slot::new(&output)?];
+        Self::with_slots(output, slots)
+    }
+    fn with_slots(output: Arc<Connector>, slots: [Slot; 2]) -> io::Result<Self> {
         Ok(Self {
             refresh_policy: Default::default(),
             restore: output.original()?,
             damage: damage::Clips::new(&output.card, &output.heads)?,
-            slots: [Slot::new(&output)?, Slot::new(&output)?],
+            slots,
             output,
             events: FlipEvents::default(),
             changed: false,

@@ -137,10 +137,124 @@ The README screenshots were captured on December 7, 2026, from a nested Weston s
 
 The [build workflow](../.github/workflows/ci.yml) includes the shell and Settings tests, GLES 2 and 3 framebuffer checks, and profiler tests. For physical GPU and display testing, see the [renderer validation instructions](../tools/profiling/README.md).
 
+### Vulkan composition check
+
+Build with `cargo build --locked --features vulkan --bin strata-shell`. On a software Vulkan device or a host without a render node, run `target/debug/strata-shell --check-vulkan --composition` to check offscreen drawing and readback. Under a Wayland host, `--check-vulkan --nested --composition` also exercises FIFO presentation. Both require Vulkan 1.3, dynamic rendering and synchronization2.
+
+The composition probe also compares five instanced rounded shapes against the shell raster at 100%, 125%, 150%, 175% and 200%. It covers clipped white dash indicators, overlapping translucent fills and inset borders. See [ADR 050](RFC-001-IMPLEMENTATION.md#adr-050--batch-rounded-fills-and-borders-without-changing-solid-quads) for the blend rounding check.
+
+The probe also draws 15 multi-page icon scenes. The validation script below includes the real caption-glyph variant, which needs a usable sans-serif font. Both sequences move existing assets and then replace their contents at five scales. Moves must not reupload the atlas. See [ADR 051](RFC-001-IMPLEMENTATION.md#adr-051--share-the-switchers-immutable-icon-and-glyph-pages-with-vulkan).
+
+This opt-in check does not test Linux external memory or semaphore support. Use `--check-vulkan` for the full interop probe, or `--check-vulkan --dmabuf DRM_NODE` for the GBM round trip. Neither the default probe nor the live presenter falls back to composition-only checks.
+
+To run the synthetic scene and the retained Wayland SHM replacement fixture with synchronization validation, point `VK_DRIVER_FILES` at one ICD manifest, for example:
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json dbus-run-session -- ./tools/check-vulkan.sh
+```
+
+The validation layers must be installed. The script checks that the loader inserted the Khronos device layer and fails on validation errors or synchronization hazards. Adjust the filename for your distribution.
+
+For a GPU with a matching render node, add `--dmabuf` to check real PRIME descriptors, including imported texture sampling, sync_file exchange between two logical devices on the same GPU, and per-buffer Wayland release after detachment. The fence check requires a linear control image and also tests every available explicit modifier that the producer can copy into and the consumer can sample. The output check rotates two linear XRGB8888 DMA-BUFs and compares the whole result with an independent CPU reference after both full and partial repairs. It needs a GBM/EGL stage shared with Vulkan, linear color-attachment support and Linux external memory/semaphore support. The command opens the render node, not the primary KMS device.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json dbus-run-session -- ./tools/check-vulkan.sh --dmabuf /dev/dri/renderD128
+```
+
+On render nodes supporting DRM timeline syncobjs and eventfd, append `--timeline` after the render node to exercise a Wayland client's explicit acquire and release points through an offscreen Vulkan draw. The client uses a separate DRM file descriptor. When a matching primary node is reported, the test also checks a detached XRGB client with a moving translucent SHM child in two rotating native-compatible Vulkan output images. It compares the images after a full black interlude, checks upload reuse and verifies the release point. It never opens the primary node or starts a native session.
+
+Set `STRATA_TEST_TIMELINE_STRESS=1` on the same `--dmabuf … --timeline` command to run 16 client and renderer teardown cycles in one process. The 100% and 150% render workers consume different subsets of the committed snapshots. The final scaled frame checks that the release is still pending after the other renderer exits. The test compares all output pixels and reports the descriptor range after two warm-up cycles. This requires Linux procfs; it does not test two physical GPUs or physical refresh timing.
+
+The profile watcher has a separate teardown check. It launches its own temporary D-Bus, exercises subscription delivery and counts descriptors in the test process. Run the exact test alone so other tests do not affect that count.
+
+```sh
+cargo test --locked --lib -- power_profiles::teardown::private_profile_subscriptions_retire_with_their_context --ignored --exact --nocapture
+```
+
+For **headless nested** tests install Weston with GL and kiosk-shell support, the Khronos validation layers, and `dbus-run-session`. The following commands use the debug build made above (or set `STRATA_SHELL_BIN` to another build). Each run starts a private GL Wayland host, a nested Strata compositor and the diagnostic client. It does not connect to the desktop's Wayland socket. The outer EGL host must support hardware rendering even when the Vulkan client uses software.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --bridge
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json ./tools/check-vulkan-nested.sh
+```
+
+Set `STRATA_TEST_BRIDGE_RESIZE=1` on the `--bridge` command for a repeated real-window resize check. It requires a resizable host surface and `/proc/self/fd`. Each presenter changes extent 24 times, requires partial repairs at each new size, checks the entire readback, and reports the descriptor range after warm-up. The private nested host permits the requested sizes; a host forcing maximization may refuse them.
+
+With `--bridge`, the script checks both blit and sampled presentation, including partial repairs, translucent pixels and swapchain replacement. The sampled check repeats this sequence for each explicit ARGB8888 layout shared by EGL and Vulkan that GBM can allocate and GLES can bind. It prints the modifier and plane count for each run. Unavailable producer layouts are reported as skipped; an import or pixel-check failure fails the test. To run SHM and DRM timeline clients against the default backend and a second Strata desktop using sampled presentation:
+
+```sh
+cargo build --locked --example client-buffer-sync
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --bridge --render-node /dev/dri/renderD128
+```
+
+These tests require a compatible render node. The software-only Vulkan check skips the bridge and does not establish DMA-BUF support.
+
+To compare live client pixels, install Python 3 with Pillow and Weston's `weston-screenshooter`, then run the following with the same two debug binaries. This enables Weston's debug protocol **only** on a disposable headless display. Do not enable it on a desktop.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-pixels
+```
+
+Add `--render-node /dev/dri/renderD128` after `--client-pixels` to test a fullscreen Wayland client with explicit synchronization before the client-tree checks. The fixture compares 98 states: a PRIME gradient, padded XRGB8888 SHM replacements, stacking and clipping with translucent children, all eight Wayland orientations, an integer crop, filtered resampling and an ARGB root, and a return to a single XRGB image followed by 14 child-only changes, eight coverage states, nine XDG menu states, seven ARGB coverage changes, 13 single-pixel color states, 14 blend and recovery states and 12 XDG window geometry changes. A menu, its subsurface and a nested translucent popup must disappear when their roles are destroyed. The ARGB checks alternate complete coverage, a one-pixel hole and a nearly opaque multiplier. Opaque neighbors must hide a lower tile without losing its latest content when a one-pixel gap opens or a cover becomes translucent. It checks changed and repaired pixel counts for the child moves, clipping, rotation and local patches. It checks every RGB pixel and requires a new submitted frame on the expected route for each image. A second client alternates full and half-size PRIME allocations at the same logical size. The test verifies host pixels, the selected route and release points, disconnects one client while mapped, and reports the test compositor’s descriptor range after warm-up.
+
+To check the client's actual Wayland preferred scale, viewport sizing, GPU route and pixel coverage on five independently configured desktops (100%, 125%, 150%, 175% and 200%), run the following. Full-resolution PRIME gradients must be sampled at 1:1, trimming only the rounded right and bottom overhang. On a sampled presenter, half-resolution controls must use Vulkan linear filtering. This check requires linear filtering on the explicit client layouts; unsupported combinations in a normal session use GLES. Four SHM orientations follow the last PRIME frame at each scale. The host must show the raster rotated before the output crops its right and bottom edges.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-scales --render-node /dev/dri/renderD128
+```
+
+Set `STRATA_TEST_SOLIDS=1` on the scale check to append 39 color, blending and XDG window geometry frames to each run. The test checks clipped and moving single-pixel colors, 32-bit channel precision, SHM siblings below and above a translucent root, fallback at 17 visible attachments and recovery at 16. The last 12 frames check a centered smaller window, a sibling peeking into its margin and a gradient extending past the screen. Moving only the XDG geometry must not reupload the texture. Only actual SHM buffers may contribute to the upload count.
+
+The churn client compares v3 modifier events with default and per-surface DMA-BUF feedback at versions 4, 5 and 6. In sampled mode with explicit synchronization and matching render nodes, the first tranche prefers layouts that passed a bounded GBM, Vulkan and GLES import probe. Other GLES layouts remain available. These are sampling preferences, not promises of direct scanout.
+
+Set `STRATA_TEST_MODIFIERS=1` on the same command to rotate through the host's explicitly advertised XRGB8888 modifiers instead of testing only linear buffers. This optional check needs a render node with linear and at least one tiled layout that GBM can map and Vulkan can sample. The 36-frame fixture covers up to 12 layouts. Set `STRATA_TEST_ARGB=1` to use ARGB8888 and declare the whole logical destination opaque. This can be combined with modifier rotation, damage and moving children, but not with `STRATA_TEST_XBGR=1` or `STRATA_TEST_PRIME_VIEW=1`. A missing layout, failed allocation, unexpected fallback, mismatched pixel or incorrect release fails the check rather than silently substituting a linear buffer.
+
+Set `STRATA_TEST_ARGB=blend` with `STRATA_TEST_PRIME_CHILDREN=2` for a half-alpha PRIME root. One synchronized layer alternates between moving below that root and covering the full stack, while a second translucent layer remains above the root. Add `STRATA_TEST_OPACITY=1` to change their multipliers without attaching new buffers. The check also accepts distinct SHM siblings or one PRIME and one SHM child. Add `STRATA_TEST_XBGR=1` to supply an ABGR8888 root instead of ARGB8888. Do not combine this case with aliased children or a cropped viewport.
+
+Set `STRATA_TEST_MIXED=1` on the same command to add two moving, restacking SHM overlays to the synchronized PRIME root. Their overlap checks premultiplied alpha against an opaque child and the PRIME content. The verifier checks the expected route and requires movement-only frames to reuse the child textures. Combine it with `STRATA_TEST_MODIFIERS=1` to exercise tiled roots in the same run.
+
+Set `STRATA_TEST_PRIME_DAMAGE=1` on `--client-scales` to keep a one-to-one viewport throughout each run. Each fresh PRIME buffer changes a 37×29 patch in the lower-right corner. The check requires exact changed area with a single layer, bounded extra damage for moving overlays with `STRATA_TEST_MIXED=1`, and at least one partial swapchain repair. Include `STRATA_TEST_MODIFIERS=1` to change the layout under an otherwise identical surface mapping. Run the ordinary check separately for scaled allocations.
+
+Set `STRATA_TEST_PRIME_VIEW=1` on `--client-scales` to test all eight buffer orientations, asymmetric crops, magnification from a quarter-texel offset and single- or double-axis reduction. Ten additional SHM frames check changes to the viewport or orientation without re-upload and small patches including one just outside the crop that contributes to the first visible column. On `--client-pixels`, the same setting adds this fixture to the GLES and blit reference runs as well as sampled presentation. It works with `STRATA_TEST_MODIFIERS=1` and `STRATA_TEST_MIXED=1`; use a separate run for `STRATA_TEST_PRIME_DAMAGE=1`.
+
+Set `STRATA_TEST_XBGR=1` for an opaque XBGR8888 PRIME root with the padding byte set to zero. The producer swaps red and blue in storage, and the verifier still expects the same RGB image. Combine this with `STRATA_TEST_MODIFIERS=1` to exercise the explicitly advertised XBGR layouts, or use it with the mixed, damage or viewport fixtures above.
+
+Set `STRATA_TEST_PRIME_CHILDREN=1` for an explicitly synchronized translucent PRIME child plus an opaque SHM child, or `=2` for both children on separate PRIME allocations. The client holds each child’s initial acquire while the root is ready, then checks each child’s release after removal. Use `=alias` to present two separate child buffers backed by the same opaque PRIME allocation. That negative control requires GLES fallback on every frame, so run it separately from `STRATA_TEST_PRIME_DAMAGE=1`.
+
+Set `STRATA_TEST_OPACITY=1` with `STRATA_TEST_MIXED=1` or `STRATA_TEST_PRIME_CHILDREN=1` or `=2` to change each overlay’s opacity without new buffers, damage or frame requests. The fixture checks transparent XRGB, half-opacity ARGB, both resets and the absence of unnecessary SHM uploads. Use `--client-pixels` to compare all presenters or `--client-scales` for all five sampled scales. Use a separate run for `=alias`, which lacks an ARGB child.
+
+For nested cursor tests, use Weston 15 with its development headers, a C compiler, pkg-config, Python 3 and the same two debug binaries. The script loads a test module **only on a private headless host with a fake seat**. It checks the submitted cursor buffer, hotspot and callback at each step, not the user's desktop. No screenshot tool or DRM primary node is used.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-cursors
+```
+
+Set `STRATA_TEST_CURSOR_OPACITY=1` for three extra state changes on the thirteenth cursor attachment instead of replacing it: halve the multiplier, make the cursor transparent, then destroy the modifier. The same 16 callbacks and host buffer checks must pass.
+
+To check a lock transition while an explicitly synchronized fullscreen app has a pending frame, use the **private headless host** below. This needs the client example, Pillow, Weston 15 development files, `weston-screenshooter`, a C compiler, `wayland-client`, `wayland-scanner` and the staging session-lock XML from `wayland-protocols` (or set `STRATA_TEST_LOCK_XML` to its absolute path). The script builds a disposable test keyboard and locker inside the private runtime directory. It uses neither your desktop’s seat nor an installed locker. A nested lock does not protect your host desktop.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vulkan-nested.sh --client-lock --render-node /dev/dri/renderD128
+```
+
+The test verifies blanking, translucent widgets, movement, stacking, removal, background callback and release deferral, and the first resumed sampled frame. The private test keyboard also attempts a screenshot while locked and triggers another after unlock. Only the latter may save a PNG. The verifier checks it against the resumed client and confirms that sampled composition restarts after capture. To exercise partial updates and mixed-buffer cache recovery, prefix that command with `STRATA_TEST_MODIFIERS=1 STRATA_TEST_PRIME_DAMAGE=1 STRATA_TEST_PRIME_CHILDREN=1 STRATA_TEST_ARGB=blend STRATA_TEST_XBGR=1`. Do not combine this test with the independent opacity-edit sequence.
+
+The [client tree verifier](../tools/profiling/verify-idle-tree.py) checks seven child/popup states and fourteen sibling stacking and damage states at 1280×800 and 100% scale on each of three desktops: GLES, Vulkan blit and Vulkan sampled presentation. The script then compares each Vulkan screenshot with the corresponding GLES screenshot. It reports exact matches separately from differences confined to the 192×32 panel clock area. Any other RGB difference fails. Screenshots and private test sockets are removed on exit.
+
 ## Provenance
 
 Compositor plumbing derives from Smithay's MIT-licensed `smallvil` example. Vendored Smithay revision: `840be4e6db402d2c3d92e624955e805a68604454`. Local adaptations include Wayland-only Winit, the nested window title, synchronized buffer lifetimes, subsurface-role destruction notifications, damage tracking and fractional opaque-region mapping. See `vendor/smithay/LICENSE.txt` and `assets/ADWAITA-FONTS-LICENSE`. Rust dependency resolution is pinned by Cargo.lock. This is an independent experiment, not a GNOME project.
 
+### Experimental native Vulkan transfer
+
+GLES remains the default. On a **dedicated test card** with active outputs, a build with `--features vulkan` can add `--vulkan-kms-present` to an existing `--kms` command. Do not run a native session on a card owned by your desktop. This is not a nested flag. It cannot be combined with either WSI option or forced GLES transfer. Hardware direct scanout and eligible overlays take priority. If they cannot present a fullscreen client, the Vulkan output can draw the same bounded client trees as the [sampled nested path](#experimental-nested-vulkan-presentation) into two rotating output images. It waits for all producer fences and completes its GPU reads before committing the image. Leaving an active direct plane goes through ordinary composition first. The shell, unsupported clients and capture still use a GLES stage transferred by Vulkan. Set `STRATA_PROFILE_KMS_COMPOSE_ONLY=1` to disable both plane and sampled-client shortcuts.
+
+Check the log for `KMS presentation: GLES stage to Vulkan DMA-BUF` or a per-output fallback reason. With `STRATA_PROFILE_KMS_FRAMES` enabled, look for `vulkan-client` for a sampled client tree or `vulkan-dmabuf` for a GLES stage transferred by Vulkan. `dmabuf` and `readback` are GLES. A run with only `direct` or `overlay` flips does not establish that the Vulkan route was used. The [render-node test](#vulkan-composition-check) can exercise the GPU handoff without controlling a display, but it does not test native flips.
+
 ### Experimental nested Vulkan presentation
 
-In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This mode uses GLES for composition and Vulkan for presenting the result. It requires a shared render node, a renderable linear ARGB8888 GBM buffer, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. Unsupported configurations report an error. Omit the flag to use the default GLES path. Native KMS does not support this flag.
+In a Wayland session, run `cargo run --locked --release --features vulkan --bin strata-shell -- --vulkan-present`. The startup log names the selected GPU. This uses a Vulkan blit. Replace `--vulkan-present` with `--vulkan-sampled-present` to draw the same shared image directly into a swapchain color attachment using a textured quad. Both use GLES for the shell and Vulkan for presentation.
+
+The sampled option can also draw a fullscreen client directly into the swapchain, without a GLES composition pass. The opaque root may be an XRGB8888 or XBGR8888 DMA-BUF with a supported explicit layout and acquire point, or an XRGB8888 SHM buffer. A premultiplied ARGB8888 root is also eligible for either storage type, and ABGR8888 for DMA-BUF only. An opaque region covering the whole destination allows replacement only if the opacity is unattenuated and filtering cannot sample outside the region. For a lone fullscreen stack without wallpaper, smaller or translucent roots instead blend over black and any visible lower subsurfaces. Inset window geometry can move the surface offscreen while preserving the crop. Other backgrounds require opaque coverage or GLES. Both can have XRGB8888 or premultiplied ARGB8888 SHM children, or independently synchronized XRGB8888, XBGR8888, premultiplied ARGB8888 or premultiplied ABGR8888 DMA-BUF children. Shared allocations across distinct sampled layers fall back to GLES. A sampled tree is bounded to 16 visible layers and 32 MiB of SHM uploads. All eight buffer transforms and integer crops work at unit texel scale. Resizing and fractional source coordinates require linear filtering support on the actual image layout. XDG popups, nested menus and their subsurfaces share the same stack and limits. Single-pixel buffers use solid draws in the same stack and require full opacity to omit the backdrop. Unsupported filters or imports, shell overlays, capture and effects retain the GLES path. Direct scanout still excludes windows with popups. This is still a draw, not direct scanout.
+
+Both require a shared render node, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. The live nested presenter requires `VK_KHR_present_id` and `VK_KHR_present_wait` with both features enabled. It prefers MAILBOX and falls back to FIFO. A full lock transition waits up to two seconds for presentation; failure stops the worker without confirming the lock. Blit requires a linear ARGB8888 GBM buffer. Sampled presentation prefers linear but can also use explicit non-linear layouts that EGL can render to and Vulkan can sample. Unsupported configurations report an error. Omit the flag to use the default GLES path. Neither option supports native KMS.

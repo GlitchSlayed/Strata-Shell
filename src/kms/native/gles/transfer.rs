@@ -102,7 +102,8 @@ fn check_readback(
         renderer.copy_texture(stage, Rectangle::from_size((1, 1).into()), Fourcc::Abgr8888)?;
     renderer.map_texture(&probe)?;
     for slot in slots {
-        drop(slot.card.map_dumb_buffer(&mut slot.storage)?);
+        let storage = slot.storage.as_mut().ok_or("readback requires dumb storage")?;
+        drop(slot.card.map_dumb_buffer(storage)?);
     }
     Ok(())
 }

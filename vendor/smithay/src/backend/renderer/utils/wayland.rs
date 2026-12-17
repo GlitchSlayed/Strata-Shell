@@ -158,15 +158,26 @@ impl Buffer {
         self.inner.release.is_some()
     }
 
-    #[cfg(all(feature = "backend_drm", feature = "renderer_gl"))]
-    pub(crate) fn record_read(&self, stream: &Arc<()>, fence: &super::super::sync::SyncPoint) {
+    /// Associate a submitted GPU read with this attachment's explicit release.
+    /// Reuse a stream identity only for ordered work whose newest completion
+    /// also covers all earlier reads. Implicit attachments are unaffected.
+    #[cfg(feature = "backend_drm")]
+    pub fn record_read(&self, stream: &Arc<()>, fence: &super::super::sync::SyncPoint) {
         if let Some(release) = &self.inner.release {
             release.reads.lock().unwrap().record(stream, fence);
         }
     }
 
+    /// Export the attachment's explicit acquire as a sync_file, if present.
+    /// A failed export must not be interpreted as an implicit attachment.
     #[cfg(feature = "backend_drm")]
-    #[allow(dead_code)]
+    pub fn export_acquire_sync_file(&self) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+        self.acquire_point()
+            .map(DrmSyncPoint::export_sync_file)
+            .transpose()
+    }
+
+    #[cfg(feature = "backend_drm")]
     pub(crate) fn acquire_point(&self) -> Option<&DrmSyncPoint> {
         self.inner.acquire_point.as_ref()
     }
@@ -258,8 +269,18 @@ impl RendererSurfaceState {
         // These double-buffered surface properties also apply to the current attachment.
         self.buffer_scale = attrs.buffer_scale;
         self.buffer_transform = attrs.buffer_transform.into();
+        let previous_alpha = self.alpha_multiplier;
         self.alpha_multiplier = states.cached_state.get_if_present::<AlphaModifierSurfaceCachedState>()
-            .and_then(|mut cache| cache.current().multiplier_f32())
+            .and_then(|mut cache| cache.current().multiplier())
+            .map(|factor| {
+                // Only the exact protocol maximum is proof of opacity for
+                // scanout, occlusion and skipping a lock background clear.
+                if factor == u32::MAX {
+                    1.0
+                } else {
+                    (factor as f32 / u32::MAX as f32).min(1.0_f32.next_down())
+                }
+            })
             .unwrap_or(1.0);
 
         let surface_size = buffer_dimensions.to_logical(self.buffer_scale, self.buffer_transform);
@@ -271,9 +292,11 @@ impl RendererSurfaceState {
             let buffer_damage = attrs.damage.drain(..).flat_map(|dmg| {
                 match dmg {
                     Damage::Buffer(rect) => rect,
+                    // As for viewport crops, return from the oriented surface
+                    // to raw buffer texels before storing this damage.
                     Damage::Surface(rect) => surface_view.rect_to_local(rect).to_i32_up().to_buffer(
                         self.buffer_scale,
-                        self.buffer_transform,
+                        self.buffer_transform.invert(),
                         &surface_size,
                     ),
                 }
@@ -324,7 +347,8 @@ impl RendererSurfaceState {
                 self.opaque_regions = opaque_regions;
             }
         }
-        surface_view_changed
+        // Changing the blend factor repaints the composition, not the texels.
+        surface_view_changed || previous_alpha != self.alpha_multiplier
     }
 
     /// Get the current commit position of this surface
@@ -368,6 +392,11 @@ impl RendererSurfaceState {
     /// Returns the transform of the current attached buffer
     pub fn buffer_transform(&self) -> Transform {
         self.buffer_transform
+    }
+
+    /// Returns the committed wp_alpha_modifier multiplier, or 1 for an unmodified surface.
+    pub fn alpha_multiplier(&self) -> f32 {
+        self.alpha_multiplier
     }
 
     /// Returns the logical size of the surface.
@@ -437,7 +466,7 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
 }
 
 /// Apply buffer state as in [`on_commit_buffer_handler`] and report whether a mapped
-/// surface changed its view (source, destination or position), appeared or disappeared.
+/// surface changed its view (source, destination or position), opacity or mapped state.
 #[profiling::function]
 pub fn update_buffer_tree<D: 'static>(surface: &WlSurface) -> bool {
     let mut view_changed = false;

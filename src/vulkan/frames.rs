@@ -1,11 +1,12 @@
 //! Reusable graphics submissions. Swapchain images have independent presentation lifetimes.
-use super::{Error, PhysicalDevice, vk};
+use super::{Error, PhysicalDevice, khr, vk};
 use gpu_allocator::{
     MemoryLocation,
-    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
+    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
 use scopeguard::{ScopeGuard, guard};
 use smithay::reexports::ash::Device;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
 pub(super) struct Frames {
     device: Device,
@@ -18,6 +19,8 @@ pub(super) struct Slot {
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     pub acquired: vk::Semaphore,
+    producers: Vec<vk::Semaphore>,
+    release: Option<vk::Semaphore>,
     pub staging: vk::Buffer,
     memory: Allocation,
     fence: vk::Fence,
@@ -32,14 +35,28 @@ impl Frames {
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
-        let allocator = Allocator::new(&AllocatorCreateDesc {
-            instance: gpu.instance().handle().clone(),
-            device: device.clone(),
-            physical_device: gpu.handle(),
-            debug_settings: Default::default(),
-            buffer_device_address: false,
-            allocation_sizes: Default::default(),
-        })?;
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::CpuToGpu)
+    }
+
+    /// A CPU pixel walk over write-combined upload memory can stall the
+    /// presentation loop. Readback slots prefer host-cached allocations.
+    pub fn for_readback(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::GpuToCpu)
+    }
+
+    fn with_staging(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        capacity: usize,
+        location: MemoryLocation,
+    ) -> Result<Self, Error> {
+        let allocator = super::allocator(gpu, device)?;
         let mut frames = Self {
             device: device.clone(),
             allocator,
@@ -47,11 +64,22 @@ impl Frames {
             next: 0,
         };
         for _ in 0..2 {
-            frames
-                .slots
-                .push(Slot::new(device, &mut frames.allocator, family, capacity)?);
+            frames.slots.push(Slot::new(
+                device,
+                &mut frames.allocator,
+                family,
+                capacity,
+                location,
+            )?);
         }
         Ok(frames)
+    }
+
+    pub fn retire(&mut self) -> Result<(), Error> {
+        for slot in &mut self.slots {
+            slot.wait(&self.device)?;
+        }
+        Ok(())
     }
 
     pub fn begin(&mut self) -> Result<&mut Slot, Error> {
@@ -82,6 +110,12 @@ impl Drop for Frames {
                 }
                 self.device.destroy_command_pool(slot.pool, None);
                 self.device.destroy_semaphore(slot.acquired, None);
+                for semaphore in slot.producers.drain(..) {
+                    self.device.destroy_semaphore(semaphore, None);
+                }
+                if let Some(release) = slot.release {
+                    self.device.destroy_semaphore(release, None);
+                }
                 self.device.destroy_fence(slot.fence, None);
                 self.device.destroy_buffer(slot.staging, None);
             }
@@ -98,6 +132,7 @@ impl Slot {
         allocator: &mut Allocator,
         family: u32,
         capacity: usize,
+        location: MemoryLocation,
     ) -> Result<Self, Error> {
         // Guards unwind partially constructed slots before the allocator or device is released.
         unsafe {
@@ -133,9 +168,13 @@ impl Slot {
                 |buffer| device.destroy_buffer(buffer, None),
             );
             let memory = allocator.allocate(&AllocationCreateDesc {
-                name: "frame upload",
+                name: if location == MemoryLocation::GpuToCpu {
+                    "frame readback"
+                } else {
+                    "frame upload"
+                },
                 requirements: device.get_buffer_memory_requirements(*staging),
-                location: MemoryLocation::CpuToGpu,
+                location,
                 linear: true,
                 allocation_scheme: AllocationScheme::DedicatedBuffer(*staging),
             })?;
@@ -150,6 +189,8 @@ impl Slot {
                 pool: ScopeGuard::into_inner(pool),
                 cmd,
                 acquired: ScopeGuard::into_inner(acquired),
+                producers: Vec::new(),
+                release: None,
                 fence: ScopeGuard::into_inner(fence),
                 staging: ScopeGuard::into_inner(staging),
                 memory,
@@ -185,6 +226,87 @@ impl Slot {
             .mapped_slice_mut()
             .ok_or("upload memory is unmapped")?;
         Ok(&mut bytes[..self.capacity])
+    }
+
+    /// Import one temporary wait per committed attachment. The fence for this
+    /// slot retires them all before reuse. Keep WSI acquisition independent.
+    pub fn producer_waits(
+        &mut self,
+        gpu: &PhysicalDevice,
+        device: &Device,
+        acquires: impl IntoIterator<Item = OwnedFd>,
+    ) -> Result<Vec<vk::SemaphoreSubmitInfo<'static>>, Error> {
+        let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
+        let mut waits = Vec::new();
+        for (i, fd) in acquires.into_iter().enumerate() {
+            if i == self.producers.len() {
+                self.producers.push(unsafe {
+                    device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+                });
+            }
+            let semaphore = self.producers[i];
+            let import = vk::ImportSemaphoreFdInfoKHR::default()
+                .semaphore(semaphore)
+                .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+                .fd(fd.as_raw_fd());
+            unsafe { api.import_semaphore_fd(&import)? };
+            // Vulkan takes ownership only if the import succeeds.
+            let _ = fd.into_raw_fd();
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(semaphore)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            );
+        }
+        Ok(waits)
+    }
+
+    /// Exchange sync_file ownership around a submission that reads or writes
+    /// shared images. Empty waits mean ready producers; a -1 export is signaled.
+    pub fn submit_external(
+        &mut self,
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        acquires: impl IntoIterator<Item = OwnedFd>,
+    ) -> Result<Option<OwnedFd>, Error> {
+        let api = khr::external_semaphore_fd::Device::new(gpu.instance().handle(), device);
+        let handle = vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD;
+        let release = match self.release {
+            Some(semaphore) => semaphore,
+            None => {
+                let mut export = vk::ExportSemaphoreCreateInfo::default().handle_types(handle);
+                let info = vk::SemaphoreCreateInfo::default().push_next(&mut export);
+                let semaphore = unsafe { device.create_semaphore(&info, None)? };
+                self.release = Some(semaphore);
+                semaphore
+            }
+        };
+        let waits = self.producer_waits(gpu, device, acquires)?;
+        let signal = vk::SemaphoreSubmitInfo::default()
+            .semaphore(release)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
+        self.submit(
+            device,
+            unsafe { device.get_device_queue(family, 0) },
+            &waits,
+            &[signal],
+        )?;
+        // SYNC_FD transfers the payload. The next use of this slot waits for
+        // completion before signaling the now-unsignaled semaphore again.
+        let fd = unsafe {
+            api.get_semaphore_fd(
+                &vk::SemaphoreGetFdInfoKHR::default()
+                    .semaphore(release)
+                    .handle_type(handle),
+            )?
+        };
+        match fd {
+            -1 => Ok(None),
+            0.. => Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) })),
+            _ => Err("invalid sync_file export".into()),
+        }
     }
 
     pub fn submit(

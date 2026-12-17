@@ -405,7 +405,17 @@ On a settled desktop, run the following probe. It completes 32 server round trip
 timeout 3s target/preview/examples/client-buffer-sync --idle
 ```
 
-For the hardware check, use the card node belonging to the GLES presentation device. The client opens that node to allocate a linear XRGB8888 dumb buffer and export it as a PRIME DMA-BUF. It requires support for that allocation and format on the tested driver. The client opens a small window and issues no modeset requests.
+For a nested session, prefer a matching **render node**. This allocates a linear XRGB8888 GBM buffer without opening a primary node or changing physical scanout. The client checks a delayed acquire, two commits of the same buffer with distinct release points, and destruction of a surface whose producer never signals.
+
+```sh
+cargo build --locked --features vulkan --bin strata-shell --example client-buffer-sync
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json \
+  ./tools/check-vulkan-nested.sh --bridge --render-node /dev/dri/renderD128
+```
+
+The script runs the actual linux-drm-syncobj-v1 client on a private Strata socket. It checks the existing GLES compositor alongside separate Vulkan diagnostics; it does not imply the Vulkan worker directly consumes those timeline points. In an already isolated session, the standalone command is `target/debug/examples/client-buffer-sync --render-node /dev/dri/renderD128`.
+
+For the legacy hardware check, use the card node belonging to the GLES presentation device. The client opens that node to allocate a linear XRGB8888 dumb buffer and export it as a PRIME DMA-BUF. It requires support for that allocation and format on the tested driver. The client opens a small window and issues no modeset requests.
 
 ```sh
 timeout 30s target/preview/examples/client-buffer-sync --card /dev/dri/card0
@@ -464,7 +474,7 @@ cargo test --locked --profile preview --bin strata-shell \
 
 Run once with the VKMS module parameter `enable_overlay=1`, then on a fresh instance with `enable_overlay=0` and `STRATA_VKMS_EXPECT_OVERLAY=0`. Both runs compare every captured RGB pixel to a coordinate-based reference. The overlay run checks the small buffer as a fullscreen primary candidate and captures its native-size overlay over a separate primary buffer. The test also captures the equivalent image precomposed on the primary plane. `STRATA_VKMS_CAPTURE_DIR` is optional. Use separate capture directories to keep both runs.
 
-The default source origin is (3, 1) inside a padded allocation. Set `STRATA_VKMS_CLIENT_OFFSET=0` for the control with the same padded stride. Unmodified VKMS in Debian Linux 6.12.117 and 7.3.6 accepted the nonzero offsets and then produced shifted pixels. An offset-related failure on those versions is reproducible. The capture directory includes PNGs and the live client profiler's JSONL reports.
+The default source origin is (3, 1) inside a padded allocation. Set `STRATA_VKMS_CLIENT_OFFSET=0` for the control with the same padded stride. Unmodified VKMS in Debian Linux 6.12.117 and 7.3.6 accepted the nonzero offsets and then produced shifted pixels. Fedora 7.3.8-300.fc45 also failed the nonzero-offset comparison in both virtual configurations; both zero-offset controls matched. An offset-related failure on those versions is reproducible. The capture directory includes PNGs and the live client profiler's JSONL reports.
 
 Run the PRIME ownership regression on the dedicated VKMS card as well. It covers aliased and distinct two-plane handles, partial imports, rejected modifiers and concurrent imports. It also checks two NV12 framebuffer layouts by querying them back when the virtual driver advertises NV12.
 
@@ -648,6 +658,8 @@ The CSV records a monotonic timestamp, PID, TID, texture name, width, height, ca
 ### Shell raster upload and damage replay
 
 Frames recorded with `--frames` include `overlay_uploads` and `overlay_upload_bytes`. These count successful GLES transfers for the main RGBA shell raster. A reused texture contributes zero. The counters exclude client buffers, wallpaper, blur targets, foreground sprites and separately imported transition sources. The separate `banner_underlay_uploads` and `banner_underlay_upload_bytes` columns count transfers for shell content under an overlapping notification. A first import counts the whole lower raster. Subsequent snapshots can reuse the texture or upload changed regions. Per-view reports sum these counters for submitted frames when the columns are present.
+
+The optional `client_shm_uploads` and `client_shm_upload_bytes` columns count client SHM copies into the sampled Vulkan path only, excluding instance records and row padding. A zero for a composed or PRIME frame does not measure GLES client transfers. Use `damage_pixels` for changes from the last presented output and `repair_pixels` for the actual redraw including that swapchain image’s age.
 
 The overlay damage evidence bundle contains fresh shell processes at 125% and 175%. A private nested Weston seat alternates Left and Right in the open calendar. Each sample waits for a submitted frame and the expected focused date. The tracer observes texture calls on the GLES dispatch table. The first two presses warm the renderer. Run the checker from the extracted bundle to compare the 24 remaining observations and all four full RGB host captures.
 
@@ -930,6 +942,8 @@ The switcher repair evidence bundle includes GTK4 opacity controls, Yaru icon an
 To isolate first-to-last switcher moves, use the switcher gap profile bundle. Its keyboard replay alternates Left and Right with Alt held and verifies the selected cell in the shell inspector. It compares the previous renderer, split GLES uploads with one stage scissor, and split uploads with two stage scissors. A separate six-cell cycle measures adjacent selections. The recorded raw RGBA pairs also exercise the raster comparison without driver or presentation work. Run `python3 report.py` inside the extracted bundle to verify all captured frames and recompute the timing and GLES call summaries.
 
 For a D-Bus notification replacement workload, run `tools/profile-shell.py` with `--components` and `--workload-arg=--replacements`. The `panel-pixels` component reports paint, capture and reuse on desktop banner frames. Capture and reuse report the size of the held row data in each event. The component summary sums that field across events. The default run repaints the panel. Set `STRATA_PROFILE_RETAIN_PANEL=1` to measure retention. Use the same shell binary, scale, theme and notification input for both runs. The panel notification evidence bundle includes the complete-frame comparison and per-event scheduler and memory samples.
+
+The `panel-prepaint` trace records `build` when the fitted clock, activity shapes or status icon list changes, and `reuse` when the same logical commands are replayed into a new raster. This is distinct from `panel-pixels`, which records raster work only during banners. Keep the clock within one minute, hide seconds and use the same font, panel style, output scale and session state for comparisons. Check `notification-replacements.json` for title, metadata-only and height-change frame counts, not just component cache hits.
 
 ### Checking native adaptive sync
 
