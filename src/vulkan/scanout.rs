@@ -8,7 +8,10 @@ use super::{
     sampled_present::{COLOR, Client, Destination, Sampled},
     vk,
 };
-use crate::output_damage::{DamageHistory, Region};
+use crate::{
+    output_color::OutputColor,
+    output_damage::{DamageHistory, Region},
+};
 use smithay::{
     backend::{
         allocator::{
@@ -72,6 +75,7 @@ impl Target {
         family: u32,
         slot: &mut Slot,
         layers: Option<&[Client<'_>]>,
+        color: Option<OutputColor>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<(), Error> {
@@ -82,7 +86,7 @@ impl Target {
             self.view,
             layers,
             None,
-            None,
+            color,
             preserved,
             repair,
         )?;
@@ -130,7 +134,8 @@ impl OutputPair {
             gpu,
             device,
             family,
-            TEXTURE_STRIDE * crate::client_scene::SampledScene::INSTANCE_LIMIT,
+            TEXTURE_STRIDE * crate::client_scene::SampledScene::INSTANCE_LIMIT
+                + super::sampled_present::COLOR_BYTES,
         )?;
         Ok(Self {
             frames,
@@ -150,10 +155,19 @@ impl OutputPair {
         preserved: bool,
         repair: &[Region],
         acquire: Option<OwnedFd>,
+        color: Option<OutputColor>,
     ) -> Result<Option<OwnedFd>, Error> {
         let target = &self.targets[index];
         let slot = self.frames.begin()?;
-        target.record(&self.sampled, self.family, slot, None, preserved, repair)?;
+        target.record(
+            &self.sampled,
+            self.family,
+            slot,
+            None,
+            color,
+            preserved,
+            repair,
+        )?;
         slot.submit_external(gpu, device, self.family, acquire)
     }
 }
@@ -163,6 +177,7 @@ impl OutputPair {
 // CRTCs, and of the much later flip that retires the output slot.
 pub(crate) struct NativeOutput {
     clients: super::client::ClientCache,
+    client_color: Option<OutputColor>,
     pair: OutputPair,
     stage: Dmabuf,
     slots: [GbmBuffer; 2],
@@ -218,6 +233,7 @@ impl NativeOutput {
             )?;
             let mut output = Self {
                 clients: Default::default(),
+                client_color: None,
                 pair,
                 stage,
                 slots,
@@ -266,7 +282,7 @@ impl NativeOutput {
             pass.clear([0., 0., 0., 1.].into(), &[whole])?;
             drop(pass.finish()?);
         }
-        self.submit(renderer, 0, false, &[whole], false)?;
+        self.submit(renderer, 0, false, &[whole], false, None)?;
         Ok(())
     }
     pub(crate) fn submit(
@@ -276,6 +292,7 @@ impl NativeOutput {
         preserved: bool,
         repair: &[Region],
         pass_fence: bool,
+        color: Option<OutputColor>,
     ) -> Result<Option<OwnedFd>, Error> {
         let mut fb = renderer.bind(&mut self.stage)?;
         let sync = renderer
@@ -285,9 +302,15 @@ impl NativeOutput {
         if acquire.is_none() {
             sync.wait()?;
         }
-        let release =
-            self.pair
-                .submit(&self.gpu, &self.device.0, index, preserved, repair, acquire)?;
+        let release = self.pair.submit(
+            &self.gpu,
+            &self.device.0,
+            index,
+            preserved,
+            repair,
+            acquire,
+            color,
+        )?;
         if pass_fence {
             return Ok(release);
         }
@@ -354,7 +377,7 @@ fn verify_native(gpu: &PhysicalDevice, renderer: &mut GlesRenderer) -> Result<()
             pass.clear([f32::from(value) / 255., 1., 0., 1.].into(), &[whole])?;
             drop(pass.finish()?);
         }
-        let release = output.submit(renderer, index, i >= 2, &[whole], i % 3 != 0)?;
+        let release = output.submit(renderer, index, i >= 2, &[whole], i % 3 != 0, None)?;
         super::dmabuf::wait_release(release)?;
         check(&output.slots[index], [0, 255, value])?;
     }
@@ -444,8 +467,18 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
             if repair.pixels() < i64::from(W * H) {
                 partial += 1;
             }
-            let release =
-                targets.submit(gpu, device, index, preserved, repair.as_slice(), acquire)?;
+            // After both ages reset, the stage is still unadjusted. A
+            // brightness pass must touch only repaired pixels in each slot.
+            let color = (step >= 12).then(|| OutputColor::new(80, None));
+            let release = targets.submit(
+                gpu,
+                device,
+                index,
+                preserved,
+                repair.as_slice(),
+                acquire,
+                color,
+            )?;
             super::dmabuf::wait_release(release)?;
             history.presented(damage);
             for y in rect.loc.y..rect.loc.y + rect.size.h {
@@ -457,7 +490,12 @@ pub(super) fn verify(gpu: &PhysicalDevice, device: &Device, family: u32) -> Resu
                 expected.iter().enumerate().find_map(|(i, rgb)| {
                     let offset = (i / W as usize) * map.stride() as usize + (i % W as usize) * 4;
                     let actual = &map.buffer()[offset..offset + 3];
-                    (actual != rgb).then(|| (i, rgb.to_owned(), actual.to_vec()))
+                    let want = if color.is_some() {
+                        rgb.map(|v| ((u16::from(v) * 4 + 2) / 5) as u8)
+                    } else {
+                        *rgb
+                    };
+                    (actual != want).then(|| (i, want, actual.to_vec()))
                 })
             })?;
             if let Some((pixel, want, got)) = mismatch {

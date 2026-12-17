@@ -165,8 +165,8 @@ impl Graphics {
                     flip_wait: std::time::Duration::ZERO,
                 }))
             }
-            Self::Kms(native) if !color.active() => native.present_client(scene),
-            Self::Kms(_) | Self::Nested(_) => Ok(None),
+            Self::Kms(native) => native.present_client(scene, color.active().then_some(color)),
+            Self::Nested(_) => Ok(None),
         }
     }
     pub(crate) fn client_active(&self) -> bool {
@@ -244,8 +244,12 @@ impl Graphics {
 
     pub(crate) fn display_adjustment(&self, _color: OutputColor) -> Option<OutputColor> {
         #[cfg(feature = "vulkan")]
-        if let Self::Vulkan(presenter) = self {
-            return (presenter.sampled() && _color.active()).then_some(_color);
+        if _color.active() && match self {
+            Self::Vulkan(presenter) => presenter.sampled(),
+            Self::Kms(native) => native.vulkan_stage(),
+            Self::Nested(_) => false,
+        } {
+            return Some(_color);
         }
         None
     }
@@ -278,7 +282,7 @@ impl Graphics {
                 b.submit(Some(dirty))?;
                 Ok(std::time::Duration::ZERO)
             }
-            Self::Kms(b) => b.submit(dirty, defer),
+            Self::Kms(b) => b.submit(dirty, defer, _color),
         }
     }
 }

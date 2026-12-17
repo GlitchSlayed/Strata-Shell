@@ -1,6 +1,6 @@
 //! Sample committed Wayland attachments into the same shared targets as the
 //! stage transfer. The caller still owns the atomic commit and flip boundary.
-use super::{Error, NativeOutput};
+use super::{Error, NativeOutput, OutputColor};
 use crate::{
     client_scene::{LayerStamp, SampledScene},
     output_damage::{DamageHistory, DamageSet, Region},
@@ -13,6 +13,7 @@ pub(crate) struct ClientFrame {
     pub repair_pixels: i64,
     pub upload: Upload,
     next: Vec<LayerStamp>,
+    color: Option<OutputColor>,
 }
 
 impl NativeOutput {
@@ -22,17 +23,20 @@ impl NativeOutput {
 
     pub(crate) fn leave_client(&mut self) {
         self.clients = Default::default();
+        self.client_color = None;
     }
 
     /// A successful recording is not a presentation. Use these stamps only
     /// after the replacing flip has completed on every head in the group.
     pub(crate) fn client_presented(&mut self, scene: &SampledScene, frame: ClientFrame) {
+        self.client_color = frame.color;
         self.clients.presented(scene, frame.next);
     }
 
     pub(crate) fn render_client(
         &mut self,
         scene: &SampledScene,
+        color: Option<OutputColor>,
         index: usize,
         preserved: bool,
         history: &DamageHistory,
@@ -46,7 +50,12 @@ impl NativeOutput {
         let Some(mut draw) = self.clients.prepare(gpu, device, pair.family, scene)? else {
             return Ok(None);
         };
-        let (damage, next) = self.clients.changes(scene);
+        let (mut damage, next) = self.clients.changes(scene);
+        // A gain change affects both alternating slots, but leaves retained
+        // client texels valid. The next flip carries this damage into history.
+        if color != self.client_color {
+            damage = Region::from_size(self.size).into();
+        }
         let repair = history.repair(
             &damage,
             preserved.then_some(2),
@@ -63,6 +72,7 @@ impl NativeOutput {
             pair.family,
             slot,
             Some(&layers),
+            color,
             preserved,
             repair.as_slice(),
         )?;
@@ -78,6 +88,7 @@ impl NativeOutput {
             repair_pixels: repair.pixels(),
             upload: self.clients.upload,
             next,
+            color,
         }))
     }
 }

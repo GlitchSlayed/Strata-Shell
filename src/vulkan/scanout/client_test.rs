@@ -104,7 +104,7 @@ fn verify_output(
                 pass.clear([0., 0., 0., 1.].into(), &[whole])?;
                 drop(pass.finish()?);
             }
-            output.submit(&mut renderer, slot, true, &[whole], false)?;
+            output.submit(&mut renderer, slot, true, &[whole], false, None)?;
             output.slots[slot].map(0, 0, width, height, |map| {
                 for y in 0..height as usize {
                     let row = y * map.stride() as usize;
@@ -118,10 +118,18 @@ fn verify_output(
             history.presented(whole.into());
             slot ^= 1;
         }
+        let warm = !secondary && (3..9).contains(&frame);
+        let color = if warm {
+            Some(OutputColor::new(80, Some(4000)))
+        } else if secondary {
+            Some(OutputColor::new(80, None))
+        } else {
+            None
+        };
         let drawn = output
-            .render_client(&scene, slot, populated[slot], &history)?
+            .render_client(&scene, color, slot, populated[slot], &history)?
             .ok_or("a valid timeline scene fell back")?;
-        if frame == 0 || frame == 9 {
+        if matches!(frame, 0 | 3 | 9) {
             assert_eq!(drawn.damage.pixels(), i64::from(width * height));
         }
         if drawn.repair_pixels < i64::from(width * height) {
@@ -129,6 +137,7 @@ fn verify_output(
         }
         uploads.0 += drawn.upload.calls;
         uploads.1 += drawn.upload.bytes;
+        let [r, g, b, _] = strata_shell::night_light::gains(4000);
         let step = frame as i32 - 1;
         let left = (step * 17) % 99 - 7;
         let top = (step * 13) % 67 - 4;
@@ -144,7 +153,14 @@ fn verify_output(
                         let expected = if covered {
                             [0, 30, 120][channel] + ((u16::from(base[channel]) * 127 + 127) / 255) as u8
                         } else { base[channel] };
-                        assert!(actual[channel].abs_diff(expected) <= u8::from(covered) + u8::from(secondary),
+                        let adjusted = warm && channel != 2;
+                        let expected = if adjusted {
+                            (f32::from(expected) * [b, g, r][channel]).round() as u8
+                        } else { expected };
+                        let expected = if color.is_some() {
+                            ((u16::from(expected) * 4 + 2) / 5) as u8
+                        } else { expected };
+                        assert!(actual[channel].abs_diff(expected) <= u8::from(covered) + u8::from(secondary) + u8::from(adjusted),
                             "frame {frame} pixel {x},{y} channel {channel}: {actual:?} expected {expected}");
                     }
                 }
@@ -165,9 +181,9 @@ fn verify_output(
         return Ok(());
     }
     assert_eq!(uploads, (2, 2 * 17 * 11 * 4));
-    assert_eq!(partial, 13);
+    assert_eq!(partial, 11);
     eprintln!(
-        "  verified 17 synchronized Wayland scenes in two native Vulkan output slots ({partial} partial, {} SHM bytes), and a black interlude without modesetting",
+        "  verified 17 synchronized Wayland scenes with display adjustments in two native Vulkan output slots ({partial} partial, {} SHM bytes), and a black interlude without modesetting",
         uploads.1
     );
     Ok(())

@@ -568,9 +568,7 @@ pub fn init_output(
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
-            let sampled_client = eligible.filter(|_| {
-                allow_sample && (matches!(&host, Host::Nested(..)) || !view.color.active())
-            }).and_then(|(win, loc)| {
+            let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
                 // Match the normal desktop scene: a sole fullscreen stack
                 // omits wallpaper and clears to black beneath its surfaces.
                 let black = scene.fullscreen_backdrop && scene.windows.len() == 1

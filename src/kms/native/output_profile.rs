@@ -114,7 +114,7 @@ fn profile(
             frame.clear([value, value, value, 1.].into(), &[marker])?;
             drop(frame.finish()?);
         }
-        gpu.submit(&[dirty], true)?;
+        gpu.submit(&[dirty], true, None)?;
         let mut flip = gpu.take_flip().ok_or("Missing native presentation")?;
         flip.wait(None)?;
         let event = flip
