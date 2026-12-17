@@ -98,6 +98,8 @@ impl Presentation {
         verify: bool,
         sampled: bool,
     ) -> Result<Self, Error> {
+        // Sampled readback also exercises the live lock presentation barrier.
+        let confirm_lock = !verify || sampled;
         let mut failures = Vec::new();
         for gpu in PhysicalDevice::enumerate(instance)? {
             let prepare = || -> Result<_, Error> {
@@ -112,7 +114,7 @@ impl Presentation {
                 };
                 let display = unsafe { EGLDisplay::new(open()?)? };
                 let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
-                let probe = if verify {
+                let probe = if !confirm_lock {
                     super::Probe::LinuxInterop
                 } else {
                     super::Probe::LiveNested
@@ -141,7 +143,7 @@ impl Presentation {
                         sampled,
                         modifiers,
                         client_active: false,
-                        lock_wait: (!verify).then(|| {
+                        lock_wait: confirm_lock.then(|| {
                             khr::present_wait::Device::new(gpu.instance().handle(), &device.0)
                         }),
                         lock_id: 0,
