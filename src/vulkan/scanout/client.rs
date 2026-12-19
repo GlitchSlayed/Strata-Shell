@@ -22,13 +22,13 @@ impl NativeOutput {
         self.clients.active()
     }
 
-    pub(crate) fn holds_indicator(
+    pub(crate) fn holds_stack(
         &self,
         scene: &SampledScene,
-        bounds: Region,
+        bounds: Option<Region>,
         color: Option<OutputColor>,
     ) -> bool {
-        self.client_indicator == Some(bounds)
+        self.client_indicator == bounds
             && self.size == scene.output_size
             && self.client_color == color
             && self.clients.unchanged(scene)
@@ -81,7 +81,7 @@ impl NativeOutput {
             &mut pair.foreground,
             &mut pair.frames,
             device,
-            indicator.is_some(),
+            scene.panel.is_some() || indicator.is_some(),
         )?;
         let acquires = std::mem::take(&mut draw.acquires);
         let (layers, slot) = match self.clients.stage(gpu, &draw, &mut pair.frames) {

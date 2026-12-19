@@ -565,7 +565,7 @@ pub fn init_output(
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
             // The panel raster and directional gradient need no backdrop filter.
             let panel_only = allow_sample && primary && !fullscreen
-                && state.shell.panel_only() && !scene.panel_hidden
+                && state.shell.panel_only_except_indicator() && !scene.panel_hidden
                 && !scene.panel_blur_visible() && scene.weather.is_none()
                 && !state.shell.recording && state.shell.power_menu.is_none();
             let eligible = (allow_scanout || allow_sample)

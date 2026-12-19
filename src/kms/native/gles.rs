@@ -224,15 +224,15 @@ impl Graphics {
     }
 
     #[cfg(feature = "vulkan")]
-    pub(crate) fn holds_indicator(
+    pub(crate) fn holds_stack(
         &self,
         scene: &crate::client_scene::SampledScene,
-        bounds: Region,
+        bounds: Option<Region>,
         color: crate::output_color::OutputColor,
     ) -> bool {
         self.submitted.is_none() && self.scanout.active.is_none()
             && matches!(&self.composition, Composition::Vulkan(output)
-                if output.holds_indicator(scene, bounds, color.active().then_some(color)))
+                if output.holds_stack(scene, bounds, color.active().then_some(color)))
     }
 
     #[cfg(feature = "vulkan")]

@@ -246,11 +246,13 @@ impl Graphics {
         size: Size<i32, Physical>,
         buffer: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
         bounds: crate::output_damage::Region,
+        scale: f64,
+        indicator: Option<(&crate::osd::Display, u8)>,
     ) -> Result<bool, Error> {
         let Some(page) = crate::shell_ui::sprites::Page::raster(buffer, bounds) else {
             return Ok(false);
         };
-        self.stage_sprites(size, std::iter::once(&page), 255)
+        self.stage_with_indicator(size, std::iter::once(std::slice::from_ref(&page)), scale, indicator)
     }
 
     /// One submission owns both layers. Never replace an already staged
@@ -262,16 +264,25 @@ impl Graphics {
         _scale: f64,
         _indicator: Option<(&crate::osd::Display, u8)>,
     ) -> Result<bool, Error> {
-        let pages = art.iter().flat_map(|pages| pages.iter());
+        self.stage_with_indicator(size, art.iter().map(|group| group.as_ref()), _scale, _indicator)
+    }
+
+    fn stage_with_indicator<'a>(
+        &mut self,
+        size: Size<i32, Physical>,
+        groups: impl Iterator<Item = &'a [crate::shell_ui::sprites::Page]> + Clone,
+        _scale: f64,
+        _indicator: Option<(&crate::osd::Display, u8)>,
+    ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
         if let Some((display, alpha)) = _indicator {
             let Some(mut page) = crate::shell_ui::sprites::Page::raster(
                 &display.buffer, display.bounds(size, _scale))
             else { return Ok(false) };
             page.opacity = alpha;
-            return self.stage_sprites(size, pages.chain(std::iter::once(&page)), 255);
+            return self.stage_sprites(size, groups.flat_map(|group| group.iter()).chain(std::iter::once(&page)), 255);
         }
-        self.stage_sprites(size, pages, 255)
+        self.stage_sprites(size, groups.flatten(), 255)
     }
 
     pub(crate) fn stage_sprites<'a>(

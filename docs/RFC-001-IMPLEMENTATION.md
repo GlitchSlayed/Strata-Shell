@@ -531,3 +531,9 @@ Direct scanout remains restricted to eligible fullscreen windows. Uncovered wall
 An output with visible wallpaper can use client composition even with zero mapped windows. The worker uses the shared wallpaper decoder and cover crop, stages a bounded RGBA image once and records its transfer before sampling the first repaired image. Retire the upload after successful presentation. Keep the sampled image across temporary GLES routes, while discarding client attachments and invalidating presentation history. A selection, light preference, viewport or logical crop change invalidates the background.
 
 An empty client list with a presented wallpaper is a valid damage baseline. Opening a window damages its visible footprint and any changed panel. A proven opaque stack or an opaque panel covering the last gap still avoids wallpaper work. Unsupported dimensions, upload allocation failures or unavailable filtering return to ordinary composition.
+
+### ADR 062 — Draw the panel gradient and transient feedback in the desktop submission
+
+When the panel requires no backdrop filter, draw the directional gradient after the client stack and before the panel raster. Compute coverage from device coordinates and the configured top and bottom radii so a partial repair preserves the original gradient. Reserve a separate instance for this draw. Overview underlays still use the existing scene pass.
+
+Stage the panel and optional media indicator together, with independent opacity. Track panel revision and gradient separately from the previous and current indicator rectangles. A fade then repairs the indicator over the retained desktop without adding the entire unchanged panel to damage. The native output publishes these bounds only after the replacing flip. Unsupported layouts and capture still use the ordinary composition path.

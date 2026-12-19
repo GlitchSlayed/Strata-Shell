@@ -508,7 +508,7 @@ impl Presentation {
             return Ok(false);
         };
         let (changed, next) = output.clients.changes(scene, self.client_indicator, indicator);
-        if indicator.is_none() {
+        if indicator.is_none() && scene.panel.is_none() {
             self.foreground = None;
         } else if self.foreground.as_ref().is_none_or(|state| state.submitted) {
             return Ok(false);

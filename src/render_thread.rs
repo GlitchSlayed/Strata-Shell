@@ -781,8 +781,8 @@ impl Render {
             && (match &self.backend {
                 crate::presentation::Graphics::Vulkan(presenter) =>
                     presenter.client_unchanged(client, desktop.view.color),
-                crate::presentation::Graphics::Kms(native) => client.panel.map(|p| p.0).or(indicator_frame.map(|f| f.2))
-                    .is_some_and(|bounds| native.holds_indicator(client, bounds, desktop.view.color)),
+                crate::presentation::Graphics::Kms(native) => (client.panel.is_some() || indicator_frame.is_some())
+                    && native.holds_stack(client, indicator_frame.map(|f| f.2), desktop.view.color),
                 _ => false,
             })
         {
@@ -805,16 +805,18 @@ impl Render {
             && (match (indicator, client.panel, desktop.buffer.as_ref()) {
                 (Some((display, alpha)), None, _) =>
                     self.backend.stage_indicator(size, scene.scale, display, alpha)?,
-                (None, Some((bounds, _)), Some(buffer)) =>
-                    self.backend.stage_panel(size, buffer, bounds)?,
+                (feedback, Some((bounds, _)), Some(buffer)) =>
+                    self.backend.stage_panel(size, buffer, bounds, scene.scale, feedback)?,
                 (None, None, _) => true,
                 _ => false,
             })
             && let Some(presented) = self.backend.present_client(client,
-                client.panel.map(|p| p.0).or(indicator_frame.map(|(_, _, bounds)| bounds)), size, desktop.view.color)?
+                indicator_frame.map(|(_, _, bounds)| bounds), size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
-            let route = if client.wallpaper.is_some() {
+            let route = if client.panel.is_some() && indicator.is_some() {
+                "vulkan-desktop-indicator"
+            } else if client.wallpaper.is_some() {
                 "vulkan-wallpaper-stack"
             } else if client.panel.is_some() {
                 "vulkan-panel-stack"

@@ -429,11 +429,12 @@ impl ClientCache {
         }
         // A stationary indicator may fade. A matching panel revision is
         // immutable and only needs replay inside existing repair scissors.
-        if scene.panel.is_none() || self.gradient != scene.gradient || self.panel != scene.panel || previous != foreground {
-            for area in previous.into_iter().chain(foreground) {
-                if let Some(visible) = area.intersection(output) {
-                    damage.add(visible);
-                }
+        let panel_changed = self.gradient != scene.gradient || self.panel != scene.panel;
+        let panels = self.panel.into_iter().chain(scene.panel)
+            .filter(|_| panel_changed).map(|(bounds, _)| bounds);
+        for area in previous.into_iter().chain(foreground).chain(panels) {
+            if let Some(visible) = area.intersection(output) {
+                damage.add(visible);
             }
         }
         (damage, next)

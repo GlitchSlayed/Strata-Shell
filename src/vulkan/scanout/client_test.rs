@@ -194,8 +194,8 @@ fn verify_output(
         history.presented(drawn.damage.clone());
         output.client_presented(&scene, drawn);
         assert_eq!(output.client_indicator, indicator);
-        assert_eq!(output.holds_indicator(&scene, patch, color), indicator.is_some());
-        assert!(!output.holds_indicator(&scene, whole, color));
+        assert_eq!(output.holds_stack(&scene, Some(patch), color), indicator.is_some());
+        assert!(!output.holds_stack(&scene, Some(whole), color));
         populated[slot] = true;
         slot ^= 1;
     }
