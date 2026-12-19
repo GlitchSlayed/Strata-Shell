@@ -340,14 +340,19 @@ impl Shell {
         }
         bounds
     }
+    pub(crate) fn has_banner(&self) -> bool {
+        self.banner().is_some()
+    }
+
     pub fn panel_only(&self) -> bool {
-        !self.quick_open && !self.calendar_open && self.osd.is_none() && self.switcher.is_none() && self.can_sample_panel_raster()
+        !self.quick_open && !self.calendar_open && !self.has_banner()
+            && self.osd.is_none() && self.switcher.is_none() && self.can_sample_panel_raster()
     }
 
     // Direct cycling reorders the captured desktop and adds an outline,
     // without a switcher popup. Never reuse the previous window snapshot.
     pub(crate) fn can_sample_panel_raster(&self) -> bool {
-        !self.overview && self.banner().is_none()
+        !self.overview && self.banner_underlay.is_none()
             && self.switcher.as_ref().is_none_or(|sw| sw.direct.is_some())
             && self.no_active_manipulation()
     }

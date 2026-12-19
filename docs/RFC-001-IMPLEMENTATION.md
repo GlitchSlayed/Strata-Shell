@@ -631,3 +631,9 @@ A window can briefly report empty geometry while mapping. Skip empty outlines an
 Quick Settings and Calendar use the existing shell raster for their foreground. When blur is visible, filter the desktop through the lowest visible crop plus the sampling halo. Draw the panel crop before the focus outline and the popup crop after it. Use device-pixel texture loads and independent rounded coverage. Exclude panel gradients from the filter input. Expand desktop damage separately against each crop and retain the existing raster bounds for removing the foreground.
 
 A popup can use its own output-relative pipeline when the panel has no visible blur. Two blurred surfaces can share matching active pipelines. Different simultaneous filters, surface-local stages, weather, active transitions and stacked banners retain the existing fallback. Large popovers increase the intermediate texture height and raster upload size.
+
+### ADR 079 — Composite standalone notification banners on the sampled desktop
+
+Quick Settings and Calendar suppress the current banner. A standalone banner can therefore use the same rounded backdrop crop and foreground raster. Exclude split underlays and preserve fallback when filter profiles cannot share a backdrop. Keep a visible banner distinct from an empty shell even with an opaque fill or disabled blur.
+
+While a banner covers fullscreen content, sample the projected window stack and stage the banner raster without adding a hidden panel gradient. Resume ordinary fullscreen eligibility once the banner disappears.

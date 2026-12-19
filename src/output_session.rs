@@ -561,23 +561,28 @@ pub fn init_output(
             // floating candidate over that fullscreen root in the snapshot.
             // Sample the whole projected stack and keep it off direct scanout.
             let cycling = state.shell.switcher.as_ref().is_some_and(|sw| sw.direct.is_some());
-            let sample_stack = allow_sample && (!fullscreen || cycling);
+            // Even an opaque banner needs its shell raster over fullscreen.
+            // Never drop it when its blur profile requires the GLES fallback.
+            let banner = primary && state.shell.has_banner();
+            let sample_stack = allow_sample && (!fullscreen || cycling || banner);
             let simple_shell = allow_sample && state.shell.can_sample_panel_raster()
                 && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
-            let hidden_overlay = simple_shell && scene.panel_hidden && state.shell.focus.panel.is_none()
+            let hidden_overlay = simple_shell && !banner && scene.panel_hidden && state.shell.focus.panel.is_none()
                 && (scene.osd.is_some() || cycling);
-            let panel_only = simple_shell && primary && !fullscreen && !scene.panel_hidden;
-            let blur_panel = panel_only && scene.blur_enabled && scene.panel_blur_visible();
-            let popup = scene.regions.popup;
-            let needs_filter = panel_only && (blur_panel || popup.is_some());
+            let shell_raster = simple_shell && primary && (banner || (!fullscreen && !scene.panel_hidden));
+            let blur_panel = shell_raster && scene.blur_enabled && scene.panel_blur_visible();
+            // Quick Settings and Calendar suppress banners. Stacked rasters
+            // are excluded by can_sample_panel_raster.
+            let popup = scene.regions.popup.or(scene.regions.banner);
+            let needs_filter = shell_raster && (blur_panel || popup.is_some());
             let panel_filter = needs_filter.then(|| crate::effects::panel_filter(
                 &scene.config, scale as f32, blur_panel, popup.map(|region| region.target),
             )).flatten();
-            let panel_only = panel_only && (!needs_filter || panel_filter.is_some());
+            let shell_raster = shell_raster && (!needs_filter || panel_filter.is_some());
             let eligible = (allow_scanout || allow_sample)
-                && (fullscreen || panel_only || (allow_sample && !primary))
+                && (fullscreen || shell_raster || (allow_sample && !primary))
                 && scene.tiling == Default::default()
-                && (scene.shell_layer_empty || hidden_overlay || panel_only) && !state.capture.recording()
+                && (scene.shell_layer_empty || hidden_overlay || shell_raster) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && ((scene.cycle_border.is_none() && scene.focus_border.is_none())
                     || sample_stack);
@@ -588,7 +593,7 @@ pub fn init_output(
             #[cfg(feature = "vulkan")]
             let sampled_client = (eligible && allow_sample).then_some(()).and_then(|_| {
                 if sample_stack {
-                    let panel = if panel_only {
+                    let panel = if shell_raster {
                         let raster = buffer.as_ref()?.memory().size();
                         Some((smithay::utils::Rectangle::from_size((raster.w, raster.h).into()), scene.revision))
                     } else { None };
@@ -609,7 +614,7 @@ pub fn init_output(
                             if corners.top() { radius } else { 0. },
                             if corners.bottom() { radius } else { 0. },
                         ];
-                        if let PanelSurface::Gradient(edge) = scene.panel_surface {
+                        if !scene.panel_hidden && let PanelSurface::Gradient(edge) = scene.panel_surface {
                             stack.gradient = Some(crate::client_scene::PanelGradient {
                                 height, radii,
                                 bottom: edge == crate::config::GradientEdge::Bottom,
