@@ -284,6 +284,9 @@ impl SessionLockHandler for Smallvil {
             return;
         }
         self.shell.cancel_grid_key();
+        // A quick unlock must not resurrect pre-lock media feedback.
+        self.shell.osd = None;
+        self.shell.system.feedback = None;
         self.shell.components.rasters.clear();
         self.shell.components.panel_tree.clear();
         self.finish_switch(false);

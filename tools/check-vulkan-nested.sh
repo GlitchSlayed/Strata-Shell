@@ -211,7 +211,8 @@ CAPTURE
                 "STRATA_TEST_LOCK_COMMANDS=$config/commands" "STRATA_TEST_LOCK_ALPHA=all")
             churn_args+=(--session-lock)
         fi
-        if [[ $keyboard_test == --indicator ]]; then
+        if [[ $keyboard_test == --indicator || ( $pixels == lock && $keyboard_test == no &&
+                $mode == sampled && ${STRATA_TEST_LOCK_INDICATOR:-0} == 1 ) ]]; then
             fixture="$PWD/tools/profiling/fixtures"
             test -x "$fixture/brightnessctl"
             printf '42\n' >"$tmp/level"

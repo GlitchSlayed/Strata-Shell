@@ -92,6 +92,35 @@ def capture_resumed(args, saved, expected, read_submitted):
     raise RuntimeError("Missing composed screenshot after unlock")
 
 
+def show_indicator(args, read_submitted):
+    profile = args.trace.parent
+    level = profile.parent / "level"
+    if not level.is_file():
+        raise RuntimeError("Missing private mock backlight")
+    target = str(int(level.read_text()) + 5)
+
+    def capture():
+        data = subprocess.check_output(["bash", args.capture], timeout=5)
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    baseline = capture()
+    width = (242 * args.units + 60) // 120
+    height = 56 * args.units // 120
+    x = (1280 - width) // 2
+    expected = (x, 800 - 2 * height, x + width, 800 - height)
+    start = len(read_submitted(args.trace))
+    private_key(profile, 225)
+    time.sleep(0.3)
+    visible = capture()
+    bounds = ImageChops.difference(baseline, visible).getbbox()
+    if level.read_text().strip() != target or bounds != expected:
+        raise RuntimeError(f"Expected mock indicator at {expected}, got {bounds}")
+    rows = read_submitted(args.trace)[start:]
+    if not rows or rows[-1]["view"] != "vulkan-fullscreen-indicator":
+        raise RuntimeError("Missing sampled fullscreen client with indicator")
+    print(f"Verified visible indicator over PRIME before lock at {args.units}/120")
+
+
 def pause_client(process, args, read_submitted):
     private = Path(os.environ["XDG_RUNTIME_DIR"])
     profile = args.trace.parent
@@ -138,6 +167,8 @@ def pause_client(process, args, read_submitted):
             raise RuntimeError(f"Missing fullscreen client acknowledgement: {expected}")
 
     with open(commands, "r+b", buffering=0) as pipe:
+        if args.presenter == "sampled" and os.environ.get("STRATA_TEST_LOCK_INDICATOR") == "1":
+            show_indicator(args, read_submitted)
         prior = len(events.read_text().splitlines())
         before = len(read_submitted(args.trace))
         private_key(profile, 66)  # F8, lock the synthetic session
