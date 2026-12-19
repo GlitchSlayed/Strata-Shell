@@ -84,7 +84,7 @@ pub struct Scene {
     pub revision: u64,
 }
 impl Scene {
-    /// Stable desktop layers can combine raster differences with foreground sprite damage.
+    /// Stable desktop and picker layers can combine raster differences with foreground sprite damage.
     fn can_use_raster_damage(&self, old: &Self) -> bool {
         let stacked = self.banner_underlay.is_some();
         if stacked != old.banner_underlay.is_some() || self.dialog != old.dialog {
@@ -93,16 +93,25 @@ impl Scene {
         // For a single raster the modal dim is stable while the dialog stays open.
         // A split raster also needs its lower layer tracked. Switcher thumbnails
         // and badges can change the backdrop independently of those pixels.
+        // Picker clients have separate damage tracking. The shell raster only
+        // covers chrome when both previews sample the same placed surface trees.
+        let picker = self.overview && old.overview && self.preview && old.preview
+            && !stacked && self.mode.same_picker_geometry(old.mode)
+            && self.workspace_peeks == old.workspace_peeks
+            && self.overview_blur == old.overview_blur
+            && self.theme.dock_radius == old.theme.dock_radius
+            && self.tiles.len() == old.tiles.len()
+            && self.tiles.iter().zip(&old.tiles).all(|(a, b)| a.same_preview(b));
         let compatible = |scene: &Self| {
             let tracked = !stacked || (scene.regions.popup.is_some_and(|r| matches!(r.target,
                 crate::config::BlurTarget::RunDialog | crate::config::BlurTarget::WindowMenu))
                 && scene.switcher_tiles.is_empty() && scene.switcher_art.iter().all(|pages| pages.is_empty()));
-            tracked && !scene.overview && scene.overview_chrome.is_none()
+            tracked && scene.overview_chrome.is_none()
                 && scene.folder_backdrop.is_none()
-                && scene.tiles.is_empty()
+                && (picker || (!scene.overview && scene.tiles.is_empty()))
                 && scene.tiling == Default::default() && scene.focus_border.is_none() && scene.cycle_border.is_none()
         };
-        compatible(self) && compatible(old) && self.mode.same_desktop_geometry(old.mode)
+        compatible(self) && compatible(old) && (picker || self.mode.same_desktop_geometry(old.mode))
             && self.switcher_tiles.len() == old.switcher_tiles.len()
             && self.switcher_tiles.iter().zip(&old.switcher_tiles).all(|(a, b)| a.same_preview(b))
             && Arc::ptr_eq(&self.config, &old.config) && self.regions.popup == old.regions.popup
@@ -984,7 +993,7 @@ impl Render {
             return Ok(done);
         }
         // Keep damage in scene coordinates until the retained stage has been updated.
-        let settled_picker = scene.overview && scene.preview && !shell_changed
+        let settled_picker = scene.overview && scene.preview && (!shell_changed || raster_damage.is_some())
             && scene.switcher_tiles.is_empty() && transition.layers.is_empty() && transition.clear.is_empty();
         let partial = if !self.force_full_composition && (!shell_changed || raster_damage.is_some()) && !self.stage.active() && capture.is_none()
             && position.is_none() && (!scene.overview || settled_picker)

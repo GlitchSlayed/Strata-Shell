@@ -49,6 +49,17 @@ impl View {
             && self.panel == old.panel && self.popup == old.popup && self.scale == old.scale
     }
 
+    pub fn same_picker_geometry(self, old: Self) -> bool {
+        let settled = |v: Self| {
+            v.page == Page::Overview && v.picker_workspace.is_some()
+                && v.folder.is_none() && v.popup.is_none()
+                && v.switcher.is_none() && v.thumbnails.is_none()
+        };
+        settled(self) && settled(old) && self.picker_workspace == old.picker_workspace
+            && self.workspace_radius == old.workspace_radius
+            && self.panel == old.panel && self.scale == old.scale
+    }
+
     pub fn profile_label(self) -> &'static str {
         if let Some((quick, _)) = self.popup { return if quick { "quick-settings" } else { "calendar" }; }
         if self.switcher.is_some() { return "switcher"; }

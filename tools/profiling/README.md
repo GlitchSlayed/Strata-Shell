@@ -1291,3 +1291,18 @@ python3 tools/profile-ranks.py target/preview/strata-shell run/heap.0002.heap li
 ```
 
 Each sample belongs to one row. The unmatched row includes direct allocations and paths without a matching callee. Percentages use the selected owner's weight. The same option works with CPU samples and interval allocation bytes.
+
+### Overview caption and client damage
+
+Build the SHM damage client as above and build the compositor with Vulkan enabled. Use Weston 15 with its kiosk shell, development headers, headless GL backend and weston-screenshooter. Python 3 needs Pillow. Run from the repository root with a fresh results directory for each scale.
+
+```sh
+cargo build --locked --features vulkan --bin strata-shell
+for scale in 1 1.25 1.75; do
+    tools/profiling/run-picker-damage.sh target/debug/strata-shell "$build/damage-client" "$build/picker-$scale" "$scale"
+done
+```
+
+The wrapper starts a private Weston keyboard and debug screenshot interface in a temporary runtime directory. It maps F8 to overview and uses Tab to expose the selected title. The client accepts a lowercase `t` followed by a newline-terminated title, commits the metadata without attaching or damaging a buffer and acknowledges the round trip. A bare newline paints a client update.
+
+Each run saves the host PNGs, frame CSVs and logs for ordinary and forced full composition. The verifier requires new overview submissions at the requested scale, smaller stage redraws for all four updates, exact restoration of the long title, separate client and caption changes, and full-output RGB equality between the two runs. Stage area measures composition work. Swapchain image repair may cover more pixels.

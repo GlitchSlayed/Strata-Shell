@@ -505,3 +505,9 @@ Run the ignored `picker_caption` tests in a disposable desktop with private XDG 
 A preview press captures the window, not its position in the tile list. Retire the drag on XDG destruction or removal from the preview layout. Keep the matching release reserved for the shell so a replacement client cannot receive it. Recheck input ownership on release because a menu, lock screen, search or grid can take over before another scene refresh. Apply the same ownership check to hit testing, keyboard navigation, activation and close requests.
 
 The isolated `picker_capture_retires_on_destroy_and_modal_takeover` test routes pointer motion and button events through the compositor with live Wayland windows. It destroys the pressed window, creates a replacement before release, opens the grid during a second press and checks normal click activation. It invokes keyboard actions directly and checks the Wayland seat focus before and after activation.
+
+### ADR 058 — Repaint settled overview captions from retained raster differences
+
+Use the shell texture difference and the existing client preview damage tracker together when the overview is unobstructed. Require compatible snapshots on both sides of the change, including the same workspace, scale, panel, backdrop, preview bounds, ordered window trees and workspace peeks. Caption and badge changes can leave that geometry intact. A missing raster baseline, moving preview, changed layout or active scene transition keeps the full composition path. Backbuffer repair remains independent and can still require the entire image.
+
+The nested picker fixture compares physical RGB pixels with forced full recomposition after three title-only commits and a separate client pixel update. It exercises the GLES stage presented through a sampled Vulkan swapchain. It does not establish native Vulkan composition or scanout.
