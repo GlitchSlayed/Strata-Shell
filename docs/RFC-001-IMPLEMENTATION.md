@@ -459,3 +459,11 @@ RADV and Lavapipe both passed with synchronization validation. An overlap at 200
 The [validation script](RUNNING.md#vulkan-composition-check) exercises two sequences. The font-independent probe checks repeated tinted icons crossing a separate page. An explicit Vulkan test adds shaped glyphs from the same caption path used by the switcher. At each of five output scales, place, move and recolor the sprites. Compare readback with the unpacked sprites over an alternating premultiplied background. Outside actual coverage and after opaque writes the comparison is exact. A translucent source can differ by one UNORM8 step. In particular, a faint glyph can round up even if CPU integer division would leave a channel unchanged.
 
 RADV and Lavapipe each passed 30 frames (184,320 pixels), including ten moves with no image uploads. Placement records are still written on moves. This is offscreen coverage, not a claim that the live switcher already selects the new renderer.
+
+### ADR 052 — Fade indicators with foreground instance opacity
+
+The volume, microphone and brightness overlays already supply immutable RGBA buffers. For sampled nested Vulkan presentation, wrap a matching buffer as a single sprite page and apply the current opacity to the instance. A fade reuses the resident image. The render worker tracks the previous and current bounds so that removal restores the underlying scene. Apply display color adjustments after blending.
+
+Keep the indicator in the GLES target for screenshots and magnification. Use the existing GLES path when the page dimensions disagree, the presenter cannot stage it or the sampled client path is active. When a switcher and an indicator overlap, draw the switcher into the stage and keep the indicator above it.
+
+Use the nested `--bridge` probe for upload counts, exact blended pixels and partial repairs. The `--indicator` fixture drives a mock backlight through the private keyboard and compares the visible overlay and its removal against GLES at five scales. This fixture exercises the shared drawing path through brightness only.

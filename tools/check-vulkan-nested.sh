@@ -16,9 +16,9 @@ if [[ ${1:-} == --bridge ]]; then
 fi
 client=
 node=
-switcher=no
-if [[ ${1:-} == --switcher-lock && $# == 1 ]]; then
-    switcher=yes
+keyboard_test=no
+if [[ ( ${1:-} == --switcher-lock || ${1:-} == --indicator ) && $# == 1 ]]; then
+    keyboard_test=$1
     set -- --client-lock
 fi
 pixels=no
@@ -39,16 +39,16 @@ elif [[ ( ${1:-} == --client-pixels || ${1:-} == --client-scales || ${1:-} == --
 fi
 if (( $# )); then
     if [[ $# != 2 || $1 != --render-node || ! $2 =~ ^/dev/dri/renderD[0-9]+$ || ! -c $2 ]]; then
-        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors | --client-lock | --switcher-lock] [--render-node /dev/dri/renderD…]" >&2
+        echo "Usage: $0 [--bridge | --client-pixels | --client-scales | --client-cursors | --client-lock | --switcher-lock | --indicator] [--render-node /dev/dri/renderD…]" >&2
         exit 2
     fi
     node=$2
 fi
-if [[ ( $pixels == scales || $pixels == lock ) && $switcher == no && -z $node ]]; then
+if [[ ( $pixels == scales || $pixels == lock ) && $keyboard_test == no && -z $node ]]; then
     echo '--client-scales and --client-lock require --render-node /dev/dri/renderD…' >&2
     exit 2
 fi
-if [[ $switcher == no && ( -n $node || $pixels != no ) ]]; then
+if [[ $keyboard_test == no && ( -n $node || $pixels != no ) ]]; then
     client=${STRATA_SYNC_CLIENT_BIN:-${CARGO_TARGET_DIR:-target}/debug/examples/client-buffer-sync}
     [[ -x $client ]] || { echo 'Build the client-buffer-sync example first.' >&2; exit 2; }
 fi
@@ -70,14 +70,14 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DI
 export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 mkdir -p "$HOME" "$XDG_CONFIG_DIRS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 
-dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" "$pixels" "$switcher" <<'SESSION'
+dbus-run-session -- bash -s -- "$bin" "$bridge" "$client" "$node" "$pixels" "$keyboard_test" <<'SESSION'
 set -eu
 bin=$1
 bridge=$2
 client=$3
 node=$4
 pixels=$5
-switcher=$6
+keyboard_test=$6
 tmp=$XDG_RUNTIME_DIR
 strata=
 weston=
@@ -181,7 +181,7 @@ CAPTURE
     elif [[ $pixels == lock ]]; then
         modes+=(sampled:150:1.25 sampled:180:1.5 sampled:210:1.75 sampled:240:2.0)
     fi
-    if [[ $switcher == yes ]]; then
+    if [[ $keyboard_test != no ]]; then
         modes=({gles,sampled}:{120:1.0,150:1.25,180:1.5,210:1.75,240:2.0})
     fi
     for spec in "${modes[@]}"; do
@@ -200,7 +200,7 @@ CAPTURE
         if [[ $pixels == lock ]]; then
             printf '{"output_scale":%s,"import_clocks":false,"show_setup_hints":false,"shortcuts":{"screensaver":["F8","<Alt>F8"],"switch-windows":["<Alt>F7"],"screenshot":["F9","<Alt>F9"]}}\n' \
                 "$scale" >"$config/strata-shell/settings.json"
-            if [[ $switcher == yes && ${STRATA_TEST_NIGHT_LIGHT:-0} == 1 ]]; then
+            if [[ $keyboard_test != no && ${STRATA_TEST_NIGHT_LIGHT:-0} == 1 ]]; then
                 sed -i 's/^{/{"night_light":{"enabled":true,"kelvin":1700},/' "$config/strata-shell/settings.json"
             fi
             mkdir -m 700 "$config/Pictures"
@@ -210,6 +210,12 @@ CAPTURE
             launcher+=("PATH=$tmp/fixture:$PATH" "STRATA_TEST_LOCK_EVENTS=$config/locker.log"
                 "STRATA_TEST_LOCK_COMMANDS=$config/commands" "STRATA_TEST_LOCK_ALPHA=all")
             churn_args+=(--session-lock)
+        fi
+        if [[ $keyboard_test == --indicator ]]; then
+            fixture="$PWD/tools/profiling/fixtures"
+            test -x "$fixture/brightnessctl"
+            printf '42\n' >"$tmp/level"
+            launcher+=("PATH=$fixture:$tmp/fixture:$PATH")
         fi
         case "$mode" in
             blit) args+=(--vulkan-present);;
@@ -223,7 +229,9 @@ CAPTURE
         child=$!
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
-        if [[ $switcher == yes ]]; then
+        if [[ $keyboard_test == --indicator ]]; then
+            PATH="$fixture:$PATH" timeout 12s python3 -B tools/profiling/verify_indicator.py "$config" "$mode" "$units"
+        elif [[ $keyboard_test == --switcher-lock ]]; then
             GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo timeout 15s python3 -B \
                 tools/profiling/verify_switcher_lock.py "$config" "$mode" "$units"
         fi

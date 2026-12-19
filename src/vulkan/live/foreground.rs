@@ -5,7 +5,6 @@ use crate::{
     shell_ui::sprites::Page,
     vulkan::{atlas, quad::TEXTURE_STRIDE, vk},
 };
-use std::sync::Arc;
 
 pub(super) struct Foreground {
     frames: Frames,
@@ -29,17 +28,17 @@ impl Foreground {
 }
 
 impl Presentation {
-    pub(crate) fn stage_sprites(
+    pub(crate) fn stage_sprites<'a>(
         &mut self,
         size: smithay::utils::Size<i32, smithay::utils::Physical>,
-        pages: &[Arc<[Page]>; 2],
+        pages: impl Iterator<Item = &'a Page> + Clone,
+        alpha: u8,
     ) -> Result<bool, Error> {
-        if !self.sampled || self.client_active || pages.iter().all(|page| page.is_empty()) {
+        if !self.sampled || self.client_active || pages.clone().next().is_none() {
             return Ok(false);
         }
-        let iter = || pages.iter().flat_map(|pages| pages.iter());
-        let cap = atlas::capacity(iter())?;
-        if cap > 4 * 1024 * 1024 || iter().count() > 32 {
+        let cap = atlas::capacity(pages.clone())?;
+        if cap > 4 * 1024 * 1024 || pages.clone().count() > 32 {
             return Ok(false);
         }
         let prefix = self.expected.as_ref().map_or(0, Vec::len);
@@ -78,7 +77,8 @@ impl Presentation {
             &self.gpu,
             &self.device.0,
             extent,
-            iter(),
+            pages,
+            alpha,
             &mut state.bytes,
             prefix,
         )?;
@@ -159,8 +159,9 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
             }
         }
         glyphs.replace(caption);
-        let pages = [icons.pages(), glyphs.pages()];
-        if !presenter.stage_sprites(size, &pages)? {
+        let icons = icons.pages();
+        let ink_pages = glyphs.pages();
+        if !presenter.stage_sprites(size, icons.iter().chain(ink_pages.iter()), 255)? {
             return Err("sampled sprite route unavailable".into());
         }
         let uploaded = presenter.foreground.as_ref().unwrap().batch.uploaded;
@@ -242,6 +243,40 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
         presenter.submit(&[damage], None)?;
     }
     eprintln!("Verified combined Night Light and brightness on aged images and neutral reset");
+    // Exercise the same immutable indicator page throughout a fade.
+    let mut raster = crate::output_scale::Raster::new((8, 8), 1.);
+    raster.fill(255);
+    let patch = Region::new((154, 80).into(), (8, 8).into());
+    let page = Page::indicator(&raster.into_buffer(), patch).ok_or("invalid indicator page")?;
+    let start = presenter.partial_checks;
+    for (index, alpha) in [0, 1, 64, 127, 192, 255, 193, 128, 63, 0]
+        .into_iter()
+        .enumerate()
+    {
+        if !presenter.stage_sprites(size, std::iter::once(&page), alpha)? {
+            return Err("indicator route unavailable".into());
+        }
+        if presenter.foreground.as_ref().unwrap().batch.uploaded != if index == 0 { 256 } else { 0 }
+        {
+            return Err("unexpected indicator upload during fade".into());
+        }
+        let expected = presenter.expected.as_mut().unwrap();
+        for y in patch.loc.y..patch.loc.y + patch.size.h {
+            for x in patch.loc.x..patch.loc.x + patch.size.w {
+                let i = ((y * size.w + x) * 4) as usize;
+                for c in i..i + 4 {
+                    expected[c] =
+                        alpha + ((u16::from(base[c]) * u16::from(255 - alpha) + 127) / 255) as u8;
+                }
+            }
+        }
+        presenter.submit_sprites(&[patch], None)?;
+    }
+    presenter.submit(&[patch], None)?;
+    if presenter.partial_checks == start {
+        return Err("missing partial indicator repair".into());
+    }
+    eprintln!("Verified 10 indicator opacity frames with one upload and partial repair");
     let partial = aged - before;
     if partial == 0 || reused != 6 {
         return Err("missing partial repair or retained foreground".into());

@@ -222,19 +222,37 @@ impl Graphics {
     }
     /// Allocate and validate the complete batch before suppressing any GLES
     /// pixels. A deliberately unsupported layout follows the existing route.
-    pub(crate) fn stage_sprites(
+    pub(crate) fn stage_indicator(
         &mut self,
         _size: Size<i32, Physical>,
-        _pages: &[std::sync::Arc<[crate::shell_ui::sprites::Page]>; 2],
+        _scale: f64,
+        _display: &crate::osd::Display,
+        _alpha: u8,
+    ) -> Result<bool, Error> {
+        #[cfg(feature = "vulkan")]
+        if matches!(self, Self::Vulkan(_))
+            && let Some(page) = crate::shell_ui::sprites::Page::indicator(
+                &_display.buffer, _display.bounds(_size, _scale))
+        {
+            return self.stage_sprites(_size, std::iter::once(&page), _alpha);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn stage_sprites<'a>(
+        &mut self,
+        _size: Size<i32, Physical>,
+        _pages: impl Iterator<Item = &'a crate::shell_ui::sprites::Page> + Clone,
+        _alpha: u8,
     ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
-            return match presenter.stage_sprites(_size, _pages) {
+            return match presenter.stage_sprites(_size, _pages, _alpha) {
                 Ok(ready) => Ok(ready),
                 Err(error) if error.downcast_ref::<smithay::reexports::ash::vk::Result>()
                     == Some(&smithay::reexports::ash::vk::Result::ERROR_DEVICE_LOST) => Err(error),
                 Err(error) => {
-                    eprintln!("Vulkan switcher batch unavailable, using GLES: {error}");
+                    eprintln!("Vulkan foreground batch unavailable, using GLES: {error}");
                     Ok(false)
                 }
             };

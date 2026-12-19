@@ -952,7 +952,16 @@ impl Render {
             && position.is_none() && capture.is_none() && osd.is_none()
             && view.magnification == 1. && (!view.color.active() || adjustment.is_some())
             && self.stage.allows_direct_scanout(scene.mode)
-            && self.backend.stage_sprites(size, &scene.switcher_art)?;
+            && self.backend.stage_sprites(size, scene.switcher_art.iter().flat_map(|pages| pages.iter()), 255)?;
+        // Indicators sit above the completed stage, including any animated
+        // content. Capture and magnification need them in the GLES target.
+        let late_indicator = if let Some((display, alpha)) = osd
+            && capture.is_none() && view.magnification == 1.
+        {
+            self.backend.stage_indicator(size, scene.scale, display, alpha)?
+        } else {
+            false
+        };
         if had_foreground && !foreground {
             self.stage.restore_foreground(self.backend.renderer(), size)?;
         }
@@ -1021,7 +1030,9 @@ impl Render {
             } else {
                 self.stage.draw(gpu, &mut fb, size, speed, &blur.rounded)?;
             }
-            if let Some((d,alpha)) = osd { d.draw(gpu, &mut fb, size, scene.scale, alpha)?; }
+            if !late_indicator && let Some((d, alpha)) = osd {
+                d.draw(gpu, &mut fb, size, scene.scale, alpha)?;
+            }
         }
         if let Some(request) = capture {
             done.capture = Some(
@@ -1041,14 +1052,19 @@ impl Render {
         let output_done = trace_start.map(|_| Instant::now());
         let pixels = damage.pixels();
         self.finish_waiting()?;
-        if foreground {
+        if foreground || late_indicator {
             self.backend.submit_sprites(damage.as_slice(), adjustment)?;
+            if late_indicator && self.trace.is_some() && old_osd.is_none() {
+                eprintln!("Vulkan indicator foreground presented");
+            }
+        } else {
+            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip, adjustment)?;
+        }
+        if foreground {
             self.stage.foreground = Some(scene.switcher_art.clone());
             if !had_foreground && self.trace.is_some() {
                 eprintln!("Vulkan switcher foreground presented");
             }
-        } else {
-            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip, adjustment)?;
         }
         done.callback_clock = self.backend.submitted_clock();
         self.output_damage.presented(damage);
