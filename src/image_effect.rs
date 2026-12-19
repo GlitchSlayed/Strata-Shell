@@ -1,4 +1,4 @@
-//! Decode and upload image overlays on a shared GLES worker.
+//! Decode image overlays off-thread and upload on the consuming backend.
 use gdk_pixbuf::Pixbuf;
 use smithay::backend::{
     allocator::Fourcc,
@@ -12,10 +12,21 @@ use std::{
     sync::{Arc, Weak, mpsc},
 };
 
-struct Pixels {
-    original: [f32; 2],
-    size: (i32, i32),
-    bytes: Vec<u8>,
+#[cfg(feature = "vulkan")]
+#[derive(Clone)]
+pub(crate) struct Decoded(pub Arc<Pixels>);
+
+#[cfg(feature = "vulkan")]
+impl PartialEq for Decoded {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub(crate) struct Pixels {
+    pub original: [f32; 2],
+    pub size: (i32, i32),
+    pub bytes: Vec<u8>,
 }
 fn decode(path: &str) -> Option<Pixels> {
     if !std::path::Path::new(path).is_file() {
@@ -102,7 +113,7 @@ impl Pixels {
 }
 
 enum Transfer {
-    Uploaded(Overlay),
+    Uploaded(Overlay, Pixels),
     Local(Pixels),
 }
 enum Asset {
@@ -110,11 +121,16 @@ enum Asset {
         reply: mpsc::Receiver<Option<Transfer>>,
         _interest: Arc<()>,
     },
-    Ready(Overlay),
+    Ready {
+        overlay: Option<Overlay>,
+        #[cfg(feature = "vulkan")]
+        pixels: Decoded,
+    },
     Failed,
 }
 struct Request {
     path: String,
+    decode_only: bool,
     interest: Weak<()>,
     reply: mpsc::Sender<Option<Transfer>>,
 }
@@ -150,7 +166,14 @@ fn start_worker(
                 }
                 let result = decode(&request.path).and_then(|pixels| {
                     request.interest.upgrade()?;
-                    Some(transfer(pixels, gpu.as_mut()))
+                    Some(transfer(
+                        pixels,
+                        if request.decode_only {
+                            None
+                        } else {
+                            gpu.as_mut()
+                        },
+                    ))
                 });
                 if request.reply.send(result).is_ok() {
                     wake();
@@ -175,7 +198,7 @@ fn transfer(pixels: Pixels, gpu: Option<&mut GlesRenderer>) -> Transfer {
                 }),
                 Ok(ffi::NO_ERROR)
             ) {
-                return Transfer::Uploaded(overlay);
+                return Transfer::Uploaded(overlay, pixels);
             }
         }
     }
@@ -204,7 +227,7 @@ impl Images {
     /// Preserve textures already displayed so unlock can use them on its first frame.
     pub(crate) fn suspend(&mut self) {
         self.assets
-            .retain(|_, entry| matches!(entry.asset, Asset::Ready(_)));
+            .retain(|_, entry| matches!(entry.asset, Asset::Ready { .. }));
     }
 
     /// A disconnected output can release every texture without joining a busy decoder.
@@ -218,7 +241,7 @@ impl Images {
             .any(|entry| matches!(entry.asset, Asset::Loading { .. }))
     }
 
-    fn request(&mut self, renderer: &GlesRenderer, path: &str) -> Asset {
+    fn request(&mut self, renderer: &GlesRenderer, path: &str, decode_only: bool) -> Asset {
         if self.worker.is_none() {
             match start_worker(renderer, self.wake.clone()) {
                 Ok(worker) => self.worker = Some(worker),
@@ -232,6 +255,7 @@ impl Images {
         let interest = Arc::new(());
         let request = Request {
             path: path.to_owned(),
+            decode_only,
             interest: Arc::downgrade(&interest),
             reply: tx,
         };
@@ -251,11 +275,49 @@ impl Images {
         renderer: &mut GlesRenderer,
         paths: impl Iterator<Item = &'a str>,
     ) -> HashSet<String> {
+        self.update_assets(renderer, paths, false)
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub fn resolve_panel(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        panel: &mut crate::client_scene::PanelBlur,
+    ) {
+        use crate::effects::PanelEffect;
+        let paths = panel.effects.iter().filter_map(|stage| match stage {
+            PanelEffect::Image { config, .. } => Some(config.image_path.as_str()),
+            _ => None,
+        });
+        self.update_assets(renderer, paths, true);
+        for stage in &mut panel.effects {
+            if let PanelEffect::Image {
+                config, decoded, ..
+            } = stage
+            {
+                *decoded = match self
+                    .assets
+                    .get(&config.image_path)
+                    .map(|entry| &entry.asset)
+                {
+                    Some(Asset::Ready { pixels, .. }) => Some(pixels.clone()),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    fn update_assets<'a>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        paths: impl Iterator<Item = &'a str>,
+        decode_only: bool,
+    ) -> HashSet<String> {
         for path in paths {
             if let Some(entry) = self.assets.get_mut(path) {
                 entry.requested = true;
             } else {
-                let asset = self.request(renderer, path);
+                let asset = self.request(renderer, path, decode_only);
                 self.assets.insert(
                     path.to_owned(),
                     AssetEntry {
@@ -274,22 +336,44 @@ impl Images {
                 return false;
             }
             if let Asset::Loading { reply, .. } = &entry.asset {
-                let overlay = match reply.try_recv() {
-                    Ok(Some(Transfer::Uploaded(overlay))) => Some(overlay),
-                    Ok(Some(Transfer::Local(pixels))) => pixels.upload(renderer).ok(),
+                let (overlay, pixels) = match reply.try_recv() {
+                    Ok(Some(Transfer::Uploaded(overlay, pixels))) => (Some(overlay), pixels),
+                    Ok(Some(Transfer::Local(pixels))) => (None, pixels),
                     Err(mpsc::TryRecvError::Empty) => return true,
-                    _ => None,
-                };
-                entry.asset = match overlay {
-                    Some(overlay) => {
-                        changed.insert(path.clone());
-                        Asset::Ready(overlay)
-                    }
-                    None => {
+                    _ => {
                         eprintln!("Strata could not load blur image {path:?}");
-                        Asset::Failed
+                        entry.asset = Asset::Failed;
+                        return true;
                     }
                 };
+                let overlay = if decode_only {
+                    overlay
+                } else {
+                    overlay.or_else(|| pixels.upload(renderer).ok())
+                };
+                if !decode_only && overlay.is_none() {
+                    entry.asset = Asset::Failed;
+                    return true;
+                }
+                entry.asset = Asset::Ready {
+                    overlay,
+                    #[cfg(feature = "vulkan")]
+                    pixels: Decoded(Arc::new(pixels)),
+                };
+                changed.insert(path.clone());
+            }
+            #[cfg(feature = "vulkan")]
+            if !decode_only
+                && let Asset::Ready { overlay, pixels } = &mut entry.asset
+                && overlay.is_none()
+            {
+                // A temporary GLES route can consume an already decoded Vulkan asset.
+                *overlay = pixels.0.upload(renderer).ok();
+                if overlay.is_some() {
+                    changed.insert(path.clone());
+                } else {
+                    entry.asset = Asset::Failed;
+                }
             }
             true
         });
@@ -297,7 +381,7 @@ impl Images {
     }
     pub fn get(&self, path: &str) -> Option<&Overlay> {
         match &self.assets.get(path)?.asset {
-            Asset::Ready(overlay) => Some(overlay),
+            Asset::Ready { overlay, .. } => overlay.as_ref(),
             _ => None,
         }
     }
@@ -511,6 +595,7 @@ mod tests {
             .unwrap()
             .send(Request {
                 path: path.into(),
+                decode_only: false,
                 interest: Arc::downgrade(&interest),
                 reply,
             })
@@ -518,7 +603,7 @@ mod tests {
         awake
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let Some(Transfer::Uploaded(shared)) = result.try_recv().unwrap() else {
+        let Some(Transfer::Uploaded(shared, _)) = result.try_recv().unwrap() else {
             panic!("expected shared GPU upload")
         };
         for overlay in [shared, local] {

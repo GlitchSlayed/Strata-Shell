@@ -627,7 +627,7 @@ impl Render {
         // at their next deadline, including after a skipped presentation.
         self.animate = fading;
         self.animation_deadline = deadline;
-        self.retained = (fading || deadline.is_some()).then_some((desktop, size));
+        self.retained = (fading || deadline.is_some() || self.images.loading()).then_some((desktop, size));
     }
 
     fn discard_desktop(&mut self) {
@@ -717,6 +717,14 @@ impl Render {
     ) -> Result<Done, Error> {
         let trace_start = self.trace.as_ref().map(|_| Instant::now());
         let scene = &desktop.scene;
+        #[cfg(feature = "vulkan")]
+        if !self.force_full_composition && let Some(client) = &mut desktop.sampled_client {
+            if let Some(panel) = &mut client.blur {
+                self.images.resolve_panel(self.backend.renderer(), panel);
+            } else {
+                self.images.clear();
+            }
+        }
         #[cfg(feature = "vulkan")]
         let wave_deadline = self.panel_waves.advance(
             desktop.sampled_client.as_mut().and_then(|client| client.blur.as_mut()),

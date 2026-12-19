@@ -9,8 +9,10 @@ uniform vec2 texture_size;
 vec4 tile_sample(vec2 uv) {
     // Wrap the four neighbors explicitly so non-power-of-two tiles work on GLES 2.
     vec2 pixel = uv * texture_size - 0.5;
-    vec2 a = (mod(floor(pixel), texture_size) + 0.5) / texture_size;
-    vec2 b = (mod(floor(pixel) + 1.0, texture_size) + 0.5) / texture_size;
+    // Wrap texel centers. A rounded reciprocal in mod(index, size) can
+    // otherwise send an exact multiple to the far edge of the tile.
+    vec2 a = fract((floor(pixel) + 0.5) / texture_size);
+    vec2 b = fract((floor(pixel) + 1.5) / texture_size);
     vec2 weight = fract(pixel);
     return mix(mix(texture2D(overlay_image, a), texture2D(overlay_image, vec2(b.x, a.y)), weight.x),
                mix(texture2D(overlay_image, vec2(a.x, b.y)), texture2D(overlay_image, b), weight.x), weight.y);

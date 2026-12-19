@@ -271,6 +271,13 @@ impl ClientCache {
                     }
                 }
             }
+            if let Err(error) = self.band.as_mut().unwrap().update_overlays(gpu, device, family, panel) {
+                if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) {
+                    return Err(error);
+                }
+                eprintln!("Vulkan panel overlay unavailable, using GLES: {error}");
+                return Ok(None);
+            }
         }
         let draw = ClientDraw {
             scene,
@@ -511,9 +518,8 @@ impl ClientCache {
             self.blur.clone_from(&scene.blur);
         }
         // A failed submission or flip must never publish new cache contents.
-        if let Some(band) = &mut self.band {
-            band.valid = scene.blur.is_some();
-            band.wave_ready = scene.blur.as_ref().is_some_and(|p| p.first_wave().is_some());
+        if let (Some(band), Some(panel)) = (&mut self.band, &scene.blur) {
+            band.presented(panel);
         }
         self.layer_stamps = next;
     }

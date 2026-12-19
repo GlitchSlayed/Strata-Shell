@@ -585,3 +585,9 @@ Use one pyramid per output sized to the deepest request. Allocate an additional 
 Use the shared wave phase and resize easing on the render thread. Limit wave updates to 30 Hz, schedule the earlier of the next wave tick and indicator hold expiry, and retain output-cadence fades. Stop the wave timer when motion is disabled or settled and clear it on lock and disconnect. Retained frames use the existing presentation path without advancing dispatch callbacks.
 
 Wave displacement can address distant pixels. Allocate full-height intermediates for these profiles and conservatively invalidate the input on desktop damage. Preserve the input to the first wave in a separate GPU image until the desktop or filter configuration changes. Phase-only updates start with the first wave and replay subsequent stages, including the final panel silhouette. Publish cache validity after successful presentation. The additional full-height image increases memory usage for wave profiles.
+
+### ADR 071 — Resolve panel image overlays on the presentation worker
+
+The image worker decodes each requested path once and can return bounded, premultiplied RGBA pixels without a GLES upload. Keep the desktop snapshot while requests are pending so the asset wake can refresh an idle panel. Use the decoded allocation's identity in the filter cache. A missing or pending image passes through its input. A GLES fallback can upload the retained pixels without decoding again.
+
+Cache one Vulkan image per path and decoded generation in the panel band. Record pending transfers before sampling and retire staging after presentation. Original dimensions determine logical tile spacing even when decoding reduces the texture to 512 pixels on its longest edge. Stretch and width-fit mappings use the full output size. Wrap tile neighbors independently and use texel centers in GLES to avoid reciprocal rounding seams on non-power-of-two tiles.

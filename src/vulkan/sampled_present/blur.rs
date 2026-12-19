@@ -3,9 +3,11 @@ use super::{
 };
 use crate::client_scene::PanelBlur;
 
+mod overlay;
 mod pyramid;
 
 pub(in crate::vulkan) struct Band {
+    overlays: overlay::Overlays,
     pyramid: Option<pyramid::Pyramid>,
     wave: Option<(Source, Pipeline)>,
     pub(in crate::vulkan) wave_ready: bool,
@@ -50,6 +52,7 @@ impl Band {
         let format = vk::Format::R8G8B8A8_UNORM;
         let raw = Source::attachment(gpu, device, size, format)?;
         Ok(Self {
+            overlays: Default::default(),
             valid: false,
             wave_ready: false,
             wave: if panel.first_wave().is_some() {
@@ -74,6 +77,22 @@ impl Band {
             horizontal: Source::attachment(gpu, device, size, format)?,
             raw,
         })
+    }
+
+    pub(in crate::vulkan) fn update_overlays(
+        &mut self,
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        panel: &PanelBlur,
+    ) -> Result<(), Error> {
+        self.overlays.update(gpu, device, family, panel)
+    }
+
+    pub(in crate::vulkan) fn presented(&mut self, panel: &PanelBlur) {
+        self.overlays.presented();
+        self.valid = true;
+        self.wave_ready = panel.first_wave().is_some();
     }
 
     pub(super) fn result(&self, panel: &PanelBlur) -> vk::DescriptorSet {
@@ -124,6 +143,25 @@ impl Band {
             let (record, rest) = remaining.split_at_mut(stage_bytes(stage));
             remaining = rest;
             let (params, control) = match stage {
+                PanelEffect::Image {
+                    config,
+                    scale,
+                    decoded: Some(image),
+                } => (
+                    [
+                        image.0.original[0],
+                        image.0.original[1],
+                        panel.output_height as f32,
+                        *scale,
+                    ],
+                    [
+                        9.,
+                        config.blend * config.opacity_factor,
+                        config.blend_mode as f32,
+                        config.image_mode as f32,
+                    ],
+                ),
+                PanelEffect::Image { decoded: None, .. } => ([0.; 4], [10., 0., 0., 0.]),
                 PanelEffect::Wave(p) => {
                     let &(phase, extent) = motion.next().unwrap();
                     let radii = if i + 1 == panel.effects.len() {
@@ -244,6 +282,7 @@ impl Band {
         let start = offset - bytes(panel);
         let clip = vk::Rect2D::default().extent(self.extent());
         // Preserve the input to the first wave across animation ticks.
+        self.overlays.prepare(cmd);
         let first = panel.first_wave();
         let image = |index| {
             if first == Some(index) {
@@ -325,11 +364,14 @@ impl Band {
             panel_clip.extent.height = heights[i + 1] as u32;
             render(device, cmd, output, || {
                 let pipeline = if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
-                    &self.wave.as_ref().unwrap().1
+                    let pipeline = &self.wave.as_ref().unwrap().1;
+                    pipeline.bind_source(cmd, input.set);
+                    pipeline
                 } else {
+                    self.effect
+                        .bind_sources(cmd, &[input.set, self.overlays.descriptor(stage, input)]);
                     &self.effect
                 };
-                pipeline.bind_source(cmd, input.set);
                 pipeline.draw(
                     cmd,
                     self.extent(),

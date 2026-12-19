@@ -150,7 +150,7 @@ impl Pipeline {
     }
 
     pub fn panel_effect(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {
-        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/panel_effect.spv")), &[layout], [0, 1, 2], Blend::Replace)
+        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/panel_effect.spv")), &[layout, layout], [0, 1, 2], Blend::Replace)
     }
 
     pub fn wave(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {

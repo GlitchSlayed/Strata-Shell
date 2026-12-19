@@ -271,6 +271,8 @@ pub(crate) struct PanelKawase {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum PanelEffect {
+    #[cfg(feature = "vulkan")]
+    Image { config: crate::pipeline::Image, scale: f32, decoded: Option<crate::image_effect::Decoded> },
     Wave(crate::pipeline::Wave),
     Kawase(PanelKawase),
     Noise(crate::pipeline::Noise),
@@ -305,6 +307,8 @@ pub(crate) fn panel_filter(config: &Config, scale: f32) -> Option<(BlurMethod, f
                             if p.corners_bottom { radius } else { 0. }],
                 })
             }
+            #[cfg(feature = "vulkan")]
+            Stage::Image(p) => PanelEffect::Image { config: p.clone(), scale, decoded: None },
             Stage::Wave(p) => PanelEffect::Wave(p.clone()),
             Stage::Noise(p) => PanelEffect::Noise(p.clone()),
             Stage::Derivative(p) => PanelEffect::Derivative(p.clone()),

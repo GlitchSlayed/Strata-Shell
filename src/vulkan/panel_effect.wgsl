@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale,derivative,corner-mask,noise}.
+// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale,derivative,corner-mask,noise,image}.
 // Match the existing effect names and value-based saturation convention.
 struct Vertex {
     @builtin(position) position: vec4<f32>,
@@ -8,7 +8,8 @@ struct Vertex {
     @location(2) @interpolate(flat) control: vec4<f32>,
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var layer_sampler: sampler;
+@group(1) @binding(0) var overlay: texture_2d<f32>;
+@group(1) @binding(1) var overlay_sampler: sampler;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, @location(0) shape: vec4<f32>,
@@ -114,8 +115,44 @@ fn edge_response(at: vec2<i32>, center: vec3<f32>, operation: i32, height: i32) 
     return -4.0 * center + up + down + right + left;
 }
 
+// Repeat the four linear neighbors independently across non-power-of-two
+// tile boundaries. Original dimensions set the logical tile period.
+fn tiled(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(overlay));
+    let pixel = uv * vec2<f32>(size) - 0.5;
+    let a = (vec2<i32>(floor(pixel)) + size) % size;
+    let b = (a + 1) % size;
+    let weight = fract(pixel);
+    let top = mix(textureLoad(overlay, a, 0), textureLoad(overlay, vec2<i32>(b.x, a.y), 0), weight.x);
+    let bottom = mix(textureLoad(overlay, vec2<i32>(a.x, b.y), 0), textureLoad(overlay, b, 0), weight.x);
+    return mix(top, bottom, weight.y);
+}
+
+fn overlay_color(input: Vertex, base: vec4<f32>) -> vec4<f32> {
+    let mode = i32(input.control.w);
+    let output_size = vec2<f32>(input.shape.x, input.params.z);
+    var uv = input.position.xy / output_size;
+    var layer: vec4<f32>;
+    if mode == 0 {
+        layer = tiled(input.position.xy / input.params.w / input.params.xy);
+    } else {
+        if mode == 2 {
+            let fitted = output_size.x * input.params.y / input.params.x;
+            uv.y = (uv.y - 0.5) * output_size.y / fitted + 0.5;
+            if uv.y < 0.0 || uv.y > 1.0 { return base; }
+        }
+        layer = textureSampleLevel(overlay, overlay_sampler, uv, 0.0);
+    }
+    if base.a <= 0.0 || layer.a <= 0.0 { return base; }
+    let rgb = base.rgb / base.a;
+    let result = blend(rgb, layer.rgb / layer.a, i32(input.control.z));
+    return vec4<f32>(saturate(mix(rgb, result, input.control.y * layer.a) * base.a), base.a);
+}
+
 fn apply_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
     let op = i32(input.control.x);
+    if op == 10 { return c; }
+    if op == 9 { return overlay_color(input, c); }
     if op == 8 {
         // BMS noise is anchored to the full bottom-origin framebuffer.
         let xy = vec2<f32>(input.position.x, input.params.y - input.position.y);
