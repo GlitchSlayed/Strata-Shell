@@ -499,3 +499,9 @@ The synchronized render-node fixture checks both rotating images, including a tr
 Each overview root owns a title and app ID entity. XDG metadata events update its paint and accessibility subscription. The next picker refresh consumes the latest value once and keeps the existing preview layers when geometry, membership and style are unchanged. Destroying a toplevel retires its subscription even when an old preview still references the window.
 
 Run the ignored `picker_caption` tests in a disposable desktop with private XDG directories, a private session bus, dbus-daemon and gdbus. They exercise XDG updates, sibling isolation, destruction and replacement, and two D-Bus banner replacements while checking retained panel and preview layout identity. These checks cover model updates and layout reuse, not GPU damage or presentation.
+
+### ADR 057 — Cancel overview capture when its target disappears
+
+A preview press captures the window, not its position in the tile list. Retire the drag on XDG destruction or removal from the preview layout. Keep the matching release reserved for the shell so a replacement client cannot receive it. Recheck input ownership on release because a menu, lock screen, search or grid can take over before another scene refresh. Apply the same ownership check to hit testing, keyboard navigation, activation and close requests.
+
+The isolated `picker_capture_retires_on_destroy_and_modal_takeover` test routes pointer motion and button events through the compositor with live Wayland windows. It destroys the pressed window, creates a replacement before release, opens the grid during a second press and checks normal click activation. It invokes keyboard actions directly and checks the Wayland seat focus before and after activation.

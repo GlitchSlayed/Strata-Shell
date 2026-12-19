@@ -883,6 +883,9 @@ impl Smallvil {
                 .map(|g| g.size);
             if let Some(s) = size {
                 self.drop_preview((s.w, s.h), (p.x, p.y));
+            } else {
+                self.shell.preview_drag = None;
+                self.shell.invalidate_overlay();
             }
             self.switcher_button = None;
             return;

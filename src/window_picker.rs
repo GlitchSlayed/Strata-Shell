@@ -278,7 +278,28 @@ fn layout(
 }
 
 impl Smallvil {
+    fn picker_accepts_input(&self) -> bool {
+        let shell = &self.shell;
+        !self.lock.active
+            && shell.overview
+            && !shell.grid_open
+            && shell.query.is_empty()
+            && !shell.calendar_open
+            && !shell.quick_open
+            && shell.layout_chooser.is_none()
+            && shell.run_dialog.is_none()
+            && shell.window_menu.is_none()
+            && shell.app_menu.is_none()
+            && shell.switcher.is_none()
+            && shell.capture_ui.is_none()
+            && shell.power_menu.is_none()
+    }
+
     pub fn refresh_picker(&mut self, size: (i32, i32)) {
+        if self.shell.preview_drag.is_some() && !self.picker_accepts_input() {
+            self.shell.preview_drag = None;
+            self.shell.invalidate_overlay();
+        }
         if !(self.shell.overview && !self.shell.grid_open && self.shell.query.is_empty()) {
             self.shell.picker_cache.closing = None;
             self.shell.picker_cache.captions.clear();
@@ -416,12 +437,20 @@ impl Smallvil {
                 .iter()
                 .position(|t| Some(&t.window) == previous)
                 .unwrap_or_else(|| self.shell.tile_selection.min(tiles.len().saturating_sub(1)));
+            if self.shell.preview_drag.as_ref().is_some_and(|drag| {
+                !tiles.iter().any(|tile| tile.window == drag.window)
+            }) {
+                self.shell.preview_drag = None;
+            }
             self.shell.tiles = tiles;
             self.shell.invalidate_overlay();
         }
     }
 
     pub fn step_picker(&mut self, key: u32, shift: bool) {
+        if !self.picker_accepts_input() {
+            return;
+        }
         use smithay::input::keyboard::keysyms;
         let shell = &mut self.shell;
         let count = shell.tiles.len();
@@ -465,11 +494,7 @@ impl Smallvil {
     }
 
     pub fn picker_hit(&self, point: (i32, i32)) -> Option<(usize, bool)> {
-        if !self.shell.overview
-            || self.shell.calendar_open
-            || self.shell.grid_open
-            || !self.shell.query.is_empty()
-        {
+        if !self.picker_accepts_input() {
             return None;
         }
         let style = self.shell.theme.window_picker;
@@ -492,6 +517,9 @@ impl Smallvil {
             .map(|i| (i, false))
     }
     pub fn close_tile(&mut self, index: usize) {
+        if !self.picker_accepts_input() {
+            return;
+        }
         if let Some(tile) = self.shell.tiles.get(index)
             && tile.can_close()
             && let Some(top) = tile.window.toplevel()
@@ -501,7 +529,10 @@ impl Smallvil {
         }
     }
     pub fn choose_tile(&mut self, index: usize) {
-        if let Some(tile) = self.shell.tiles.get(index) {
+        if !self.picker_accepts_input() {
+            return;
+        }
+        if let Some(tile) = self.shell.tiles.get(index).filter(|t| t.window.alive()) {
             let window = tile.window.clone();
             self.activate_selected_window(&window);
             self.shell.overview = false;
@@ -530,7 +561,7 @@ impl Smallvil {
         };
         drag.point = point;
         self.shell.invalidate_overlay();
-        if !drag.window.alive() {
+        if !self.picker_accepts_input() || !drag.window.alive() {
             return;
         }
         if !drag.moved() {

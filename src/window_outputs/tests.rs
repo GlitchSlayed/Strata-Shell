@@ -947,3 +947,81 @@ fn picker_caption_and_panel_layout_survive_banner_replacement() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires an isolated desktop test session"]
+fn picker_capture_retires_on_destroy_and_modal_takeover() {
+    use smithay::{
+        backend::input::{ButtonState, InputEvent, InputTime},
+        input::keyboard::keysyms,
+    };
+
+    with_desktop(|state, [primary, _], sample| {
+        sample(state, None);
+        let first = state.space.elements().next().unwrap().clone();
+        sample(state, Some(Request::IndependentWindow));
+        state.shell_output = Some(primary.clone());
+        state.shell.overview = true;
+        let size = (800, 600);
+        state.refresh_picker(size);
+        let press = |state: &mut Smallvil| {
+            let tile = state.shell.tiles.iter().find(|t| t.window != first).unwrap();
+            let r = tile.rect;
+            let target = tile.window.clone();
+            let x = r.loc.x + r.size.w / 2;
+            let y = r.loc.y + r.size.h / 2;
+            state.process_input_event::<input::Backend>(
+                &primary,
+                InputEvent::PointerMotionAbsolute {
+                    event: input::Position(x as f64 / 800., y as f64 / 600.),
+                },
+            );
+            assert_eq!(state.shell.tiles[state.shell.tile_selection].window, target);
+            state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+            assert_eq!(state.shell.preview_drag.as_ref().unwrap().window, target);
+        };
+        press(state);
+        sample(state, Some(Request::DestroyIndependent));
+        assert!(state.shell.preview_drag.is_none());
+        sample(state, Some(Request::IndependentWindow));
+        state.refresh_picker(size);
+        state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+        assert!(state.shell.overview);
+        assert!(state.switcher_button.is_none());
+        press(state);
+        state.shell.grid_open = true;
+        // Input can arrive before the next scene refresh.
+        let selection = state.shell.tile_selection;
+        state.step_picker(keysyms::KEY_Tab, false);
+        assert_eq!(state.shell.tile_selection, selection);
+        state.choose_tile(selection);
+        assert!(state.shell.overview);
+        state.close_tile(selection);
+        assert!(state.shell.picker_cache.closing.is_none());
+        state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+        assert!(state.shell.overview && state.shell.grid_open);
+        assert!(state.shell.preview_drag.is_none());
+        state.shell.grid_open = false;
+        state.refresh_picker(size);
+        let keyboard = state.seat.get_keyboard().unwrap();
+        let before = keyboard.current_focus();
+        state.step_picker(keysyms::KEY_Tab, false);
+        assert_eq!(state.shell.tiles[state.shell.tile_selection].window, first);
+        assert_eq!(keyboard.current_focus(), before);
+        sample(state, Some(Request::DestroyIndependent));
+        state.refresh_picker(size);
+        assert_eq!(state.shell.tiles[state.shell.tile_selection].window, first);
+        state.choose_tile(state.shell.tile_selection);
+        assert!(!state.shell.overview);
+        assert_eq!(keyboard.current_focus().as_ref(), Some(first.toplevel().unwrap().wl_surface()));
+
+        sample(state, Some(Request::IndependentWindow));
+        state.shell.overview = true;
+        state.refresh_picker(size);
+        press(state);
+        let target = state.shell.preview_drag.as_ref().unwrap().window.clone();
+        state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+        assert!(!state.shell.overview);
+        assert_eq!(keyboard.current_focus().as_ref(), Some(target.toplevel().unwrap().wl_surface()));
+    });
+}

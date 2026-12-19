@@ -184,6 +184,11 @@ impl XdgShellHandler for Smallvil {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.shell.picker_cache.retire(&surface);
+        if self.shell.preview_drag.as_ref().is_some_and(|drag| drag.window.toplevel() == Some(&surface)) {
+            // Keep the button paired so its release cannot reach a replacement client.
+            self.shell.preview_drag = None;
+            self.shell.invalidate_overlay();
+        }
         let was_focused = self.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref()
             == Some(surface.wl_surface());
         if let Some(window) = self.find_toplevel(&surface) {
