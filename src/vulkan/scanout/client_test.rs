@@ -104,7 +104,7 @@ fn verify_output(
                 pass.clear([0., 0., 0., 1.].into(), &[whole])?;
                 drop(pass.finish()?);
             }
-            output.submit(&mut renderer, slot, true, &[whole], false, None)?;
+            output.submit(&mut renderer, slot, true, &[whole], false, false, None)?;
             output.slots[slot].map(0, 0, width, height, |map| {
                 for y in 0..height as usize {
                     let row = y * map.stride() as usize;

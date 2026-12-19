@@ -297,11 +297,34 @@ impl Graphics {
         }
         Ok(result)
     }
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn stage_sprites<'a>(
+        &mut self,
+        size: smithay::utils::Size<i32, smithay::utils::Physical>,
+        pages: impl Iterator<Item = &'a crate::shell_ui::sprites::Page> + Clone,
+        alpha: u8,
+    ) -> Result<bool, Error> {
+        if self.size() == size && let Composition::Vulkan(output) = &mut self.composition {
+            return output.stage_sprites(pages, alpha);
+        }
+        Ok(false)
+    }
+
     pub(crate) fn submit(
         &mut self,
         dirty: &[Region],
         defer: bool,
         color: Option<crate::output_color::OutputColor>,
+    ) -> Result<Duration, Error> {
+        self.submit_stage(dirty, defer, color, false)
+    }
+
+    pub(crate) fn submit_stage(
+        &mut self,
+        dirty: &[Region],
+        defer: bool,
+        color: Option<crate::output_color::OutputColor>,
+        sprites: bool,
     ) -> Result<Duration, Error> {
         debug_assert!(self.submitted.is_none());
         let slot = self.scanout.next;
@@ -322,7 +345,7 @@ impl Graphics {
             .history
             .repair(&damage, self.populated[slot].then_some(2), whole);
         let start = self.trace.enabled().then(Instant::now);
-        let acquire = self.transfer_frame(slot, whole, repair.as_slice(), color)?;
+        let acquire = self.transfer_frame(slot, whole, repair.as_slice(), color, sprites)?;
         let transferred = start.map(|_| Instant::now());
         let hint = self.scanout.submit_composited(acquire.as_ref(), &damage)?;
         self.submitted = Some(Submitted {
@@ -343,13 +366,14 @@ impl Graphics {
         whole: Region,
         repair: &[Region],
         _color: Option<crate::output_color::OutputColor>,
+        _sprites: bool,
     ) -> Result<Option<std::os::fd::OwnedFd>, Error> {
         let pass_fence = self.scanout.output.heads.iter()
             .all(|head| head.props.contains_key("IN_FENCE_FD"));
         let (stage, transfer) = match &mut self.composition {
             #[cfg(feature = "vulkan")]
             Composition::Vulkan(output) => return output.submit(
-                &mut self.renderer, slot, self.populated[slot], repair, pass_fence, _color,
+                &mut self.renderer, slot, self.populated[slot], repair, pass_fence, _sprites, _color,
             ),
             Composition::Gles { stage, transfer } => (stage, transfer),
         };

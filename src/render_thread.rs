@@ -1104,7 +1104,7 @@ impl Render {
         let pixels = damage.pixels();
         self.finish_waiting()?;
         if foreground || late_indicator {
-            self.backend.submit_sprites(damage.as_slice(), adjustment)?;
+            done.cost.flip_wait = self.backend.submit_sprites(damage.as_slice(), defer_flip, adjustment)?;
             if late_indicator && self.trace.is_some() && !self.indicator_presented {
                 eprintln!("Vulkan indicator foreground presented");
             }

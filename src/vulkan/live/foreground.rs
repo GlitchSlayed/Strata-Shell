@@ -1,38 +1,5 @@
-//! A transient, bounded upload ring for foreground sprites in the nested
-//! sampled presenter. Descriptor ownership lasts until the submit fence.
-use super::{Error, Frames, Presentation};
-use crate::{
-    shell_ui::sprites::Page,
-    vulkan::{atlas, quad::TEXTURE_STRIDE, vk},
-};
-
-pub(super) struct Foreground {
-    frames: Frames,
-    batch: atlas::Batch,
-    bytes: Vec<u8>,
-    prefix: usize,
-    limit: usize,
-    pub submitted: bool,
-}
-
-impl Foreground {
-    pub fn begin(
-        &mut self,
-        staging_only: bool,
-    ) -> Result<(&mut crate::vulkan::frames::Slot, &atlas::Batch), Error> {
-        let slot = if staging_only {
-            self.frames.staging()?
-        } else {
-            self.frames.begin()?
-        };
-        let range = self.prefix..self.batch.end;
-        slot.mapped()?
-            .get_mut(range.clone())
-            .ok_or("missing atlas upload range")?
-            .copy_from_slice(&self.bytes[range]);
-        Ok((slot, &self.batch))
-    }
-}
+use super::{Error, Foreground, Presentation};
+use crate::shell_ui::sprites::Page;
 
 impl Presentation {
     pub(crate) fn stage_sprites<'a>(
@@ -41,57 +8,19 @@ impl Presentation {
         pages: impl Iterator<Item = &'a Page> + Clone,
         alpha: u8,
     ) -> Result<bool, Error> {
-        if !self.sampled || pages.clone().next().is_none() {
+        if !self.sampled {
             return Ok(false);
         }
-        let cap = atlas::capacity(pages.clone())?;
-        if cap > 4 * 1024 * 1024 || pages.clone().count() > 32 {
-            return Ok(false);
-        }
-        let prefix = self.expected.as_ref().map_or(0, Vec::len);
-        let limit = prefix
-            .checked_add(cap)
-            .and_then(|total| total.checked_add(TEXTURE_STRIDE + super::COLOR_BYTES))
-            .ok_or("foreground upload overflow")?;
-        let mut state = match self
-            .foreground
-            .take()
-            .filter(|old| old.submitted && old.prefix == prefix && old.limit >= limit)
-        {
-            Some(previous) => previous,
-            None => {
-                let d = &self.device.0;
-                let frames = if self.expected.is_some() {
-                    Frames::for_readback(&self.gpu, d, self.family, limit)?
-                } else {
-                    Frames::new(&self.gpu, d, self.family, limit)?
-                };
-                Foreground {
-                    frames,
-                    batch: Default::default(),
-                    bytes: vec![0; limit],
-                    prefix,
-                    limit,
-                    submitted: false,
-                }
-            }
-        };
-        let extent = vk::Extent2D {
-            width: u32::try_from(size.w)?,
-            height: u32::try_from(size.h)?,
-        };
-        state.batch = state.batch.stage(
+        Foreground::stage(
+            &mut self.foreground,
             &self.gpu,
             &self.device.0,
-            extent,
+            self.family,
+            self.expected.as_ref().map_or(0, Vec::len),
+            size,
             pages,
             alpha,
-            &mut state.bytes,
-            prefix,
-        )?;
-        state.submitted = false;
-        self.foreground = Some(state);
-        Ok(true)
+        )
     }
 }
 

@@ -26,7 +26,7 @@ use smithay::{
 use std::fs::File;
 
 mod foreground;
-use foreground::Foreground;
+use super::foreground::Foreground;
 
 // Field order keeps the physical device's instance alive through device and surface destruction.
 pub(crate) struct Presentation {

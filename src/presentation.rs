@@ -232,7 +232,7 @@ impl Graphics {
         _alpha: u8,
     ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
-        if matches!(self, Self::Vulkan(_))
+        if matches!(self, Self::Vulkan(_) | Self::Kms(_))
             && let Some(page) = crate::shell_ui::sprites::Page::indicator(
                 &_display.buffer, _display.bounds(_size, _scale))
         {
@@ -248,8 +248,13 @@ impl Graphics {
         _alpha: u8,
     ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
-        if let Self::Vulkan(presenter) = self {
-            return match presenter.stage_sprites(_size, _pages, _alpha) {
+        {
+            let staged = match self {
+                Self::Vulkan(presenter) => presenter.stage_sprites(_size, _pages, _alpha),
+                Self::Kms(native) => native.stage_sprites(_size, _pages, _alpha),
+                Self::Nested(_) => return Ok(false),
+            };
+            return match staged {
                 Ok(ready) => Ok(ready),
                 Err(error) if error.downcast_ref::<smithay::reexports::ash::vk::Result>()
                     == Some(&smithay::reexports::ash::vk::Result::ERROR_DEVICE_LOST) => Err(error),
@@ -259,6 +264,7 @@ impl Graphics {
                 }
             };
         }
+        #[cfg(not(feature = "vulkan"))]
         Ok(false)
     }
 
@@ -274,10 +280,15 @@ impl Graphics {
         None
     }
 
-    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>], _color: Option<OutputColor>) -> Result<(), Error> {
+    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>], _defer: bool, _color: Option<OutputColor>) -> Result<std::time::Duration, Error> {
         #[cfg(feature = "vulkan")]
-        if let Self::Vulkan(presenter) = self {
-            return presenter.submit_sprites(_dirty, _color);
+        match self {
+            Self::Vulkan(presenter) => {
+                presenter.submit_sprites(_dirty, _color)?;
+                return Ok(std::time::Duration::ZERO);
+            }
+            Self::Kms(native) => return native.submit_stage(_dirty, _defer, _color, true),
+            Self::Nested(_) => {}
         }
         Err("foreground requires a sampled Vulkan presenter".into())
     }

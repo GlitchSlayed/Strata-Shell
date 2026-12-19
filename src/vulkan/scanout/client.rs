@@ -72,6 +72,7 @@ impl NativeOutput {
             pair.family,
             slot,
             Some(&layers),
+            None,
             color,
             preserved,
             repair.as_slice(),

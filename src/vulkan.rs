@@ -17,6 +17,7 @@ pub(crate) use dmabuf::{verify_detached_clients, verify_timeline_client};
 #[cfg(test)]
 mod explicit;
 mod frames;
+mod foreground;
 mod live;
 pub(crate) use live::Presentation;
 mod modifiers;
