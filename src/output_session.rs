@@ -563,18 +563,36 @@ pub fn init_output(
                 && scene.osd.is_some() && state.shell.panel_hidden
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
-            let eligible = if (allow_scanout || allow_sample) && fullscreen
-                && (scene.shell_layer_empty || indicator_only) && !state.capture.recording()
+            // A flat panel is already an immutable premultiplied raster.
+            // Backdrop filters and shader gradients still need the scene pass.
+            let panel_only = allow_sample && primary && !fullscreen
+                && state.shell.panel_only() && !scene.panel_hidden
+                && !scene.panel_blur_visible() && scene.weather.is_none()
+                && !matches!(scene.panel_surface, crate::config::PanelSurface::Gradient(_))
+                && !state.shell.recording && state.shell.power_menu.is_none();
+            let eligible = if (allow_scanout || allow_sample)
+                && (fullscreen || panel_only || (allow_sample && !primary))
+                && scene.tiling == Default::default()
+                && (scene.shell_layer_empty || indicator_only || panel_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && scene.cycle_border.is_none() && scene.focus_border.is_none()
             {
                 scene.windows.first()
             } else { None };
-            let direct = eligible.filter(|_| scene.shell_layer_empty && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
+            let direct = eligible.filter(|_| fullscreen && scene.shell_layer_empty && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
             let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
+                if !fullscreen {
+                    let panel = if panel_only {
+                        let raster = buffer.as_ref()?.memory().size();
+                        Some((smithay::utils::Rectangle::from_size((raster.w, raster.h).into()), scene.revision))
+                    } else { None };
+                    return scene.clients.as_ref()?.sampled_stack(
+                        &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
+                    );
+                }
                 // Match the normal desktop scene: a sole fullscreen stack
                 // omits wallpaper and clears to black beneath its surfaces.
                 let black = scene.fullscreen_backdrop && scene.windows.len() == 1

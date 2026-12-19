@@ -446,7 +446,7 @@ fn verify_native(gpu: &PhysicalDevice, renderer: &mut GlesRenderer) -> Result<()
     let mut raster = crate::output_scale::Raster::new((8, 8), 1.);
     raster.fill(255);
     let patch = Region::new((23, 37).into(), (8, 8).into());
-    let page = crate::shell_ui::sprites::Page::indicator(&raster.into_buffer(), patch)
+    let page = crate::shell_ui::sprites::Page::raster(&raster.into_buffer(), patch)
         .ok_or("invalid native indicator page")?;
     for (step, alpha) in [255u8, 160, 80, 40, 120, 200, 0, 0].into_iter().enumerate() {
         let index = step % 2;

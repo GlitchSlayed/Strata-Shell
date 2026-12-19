@@ -517,6 +517,7 @@ struct Render {
     transitions: Transitions,
     last_popup_footprint: Option<crate::output_damage::Region>,
     indicator_presented: bool,
+    opaque_panel_revision: Option<u64>,
     last_osd: Option<(Instant, u8, crate::output_damage::Region)>,
     output_damage: crate::output_damage::DamageHistory,
     osd_deadline: Option<Instant>,
@@ -567,6 +568,7 @@ impl Render {
             transitions: Default::default(),
             last_popup_footprint: None,
             indicator_presented: false,
+            opaque_panel_revision: None,
             last_osd: None,
             output_damage: Default::default(),
             osd_deadline: None,
@@ -621,6 +623,7 @@ impl Render {
         self.lens = Default::default();
         self.osd_deadline = None;
         self.last_osd = None;
+        self.opaque_panel_revision = None;
         self.indicator_presented = false;
         self.output_damage = Default::default();
         self.animate = false;
@@ -726,6 +729,7 @@ impl Render {
                     self.animate = false;
                     self.osd_deadline = None;
                     self.last_osd = None;
+                    self.opaque_panel_revision = None;
                     self.indicator_presented = false;
                     if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
                         let submitted = matches!(result, crate::kms::native::Direct::Flipped(..));
@@ -757,15 +761,16 @@ impl Render {
             && (match &self.backend {
                 crate::presentation::Graphics::Vulkan(presenter) =>
                     presenter.client_unchanged(client, desktop.view.color),
-                crate::presentation::Graphics::Kms(native) => indicator_frame.is_some_and(
-                    |(_, _, bounds)| native.holds_indicator(client, bounds, desktop.view.color)),
+                crate::presentation::Graphics::Kms(native) => client.panel.map(|p| p.0).or(indicator_frame.map(|f| f.2))
+                    .is_some_and(|bounds| native.holds_indicator(client, bounds, desktop.view.color)),
                 _ => false,
             })
         {
             let mut done = Done::default();
             if track_windows {
-                done.windows = scene.windows.first().map(|(window, _)|
-                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+                done.windows = Some(crate::frame_callbacks::visibility::PresentedWindows::Sampled(
+                    client.layers.iter().map(|layer| layer.surface.clone()).collect(),
+                ));
             }
             self.record_skipped(origin, scene.mode, scene.scale, trace_start, trace_start, trace_start, &[], Default::default());
             if indicator.is_some() {
@@ -777,15 +782,28 @@ impl Render {
         if !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
-            && (match indicator {
-                Some((display, alpha)) => self.backend.stage_indicator(size, scene.scale, display, alpha)?,
-                None => true,
+            && (match (indicator, client.panel, desktop.buffer.as_ref()) {
+                (Some((display, alpha)), None, _) =>
+                    self.backend.stage_indicator(size, scene.scale, display, alpha)?,
+                (None, Some((bounds, revision)), Some(buffer)) => {
+                    // The last successful submission already proved opacity
+                    // for this immutable revision. Do not rescan on client damage.
+                    (!client.needs_opaque_panel || self.opaque_panel_revision == Some(revision)
+                        || buffer.memory().chunks_exact(4).all(|p| p[3] == 255))
+                        && self.backend.stage_panel(size, buffer, bounds)?
+                }
+                (None, None, _) => true,
+                _ => false,
             })
             && let Some(presented) = self.backend.present_client(client,
-                indicator_frame.map(|(_, _, bounds)| bounds), size, desktop.view.color)?
+                client.panel.map(|p| p.0).or(indicator_frame.map(|(_, _, bounds)| bounds)), size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
-            let route = if indicator.is_some() {
+            let route = if client.panel.is_some() {
+                "vulkan-panel-stack"
+            } else if scene.windows.len() > 1 {
+                "vulkan-window-stack"
+            } else if indicator.is_some() {
                 "vulkan-fullscreen-indicator"
             } else if client.backdrop == SampledBackdrop::Letterboxed {
                 "vulkan-fullscreen-letterbox"
@@ -812,14 +830,16 @@ impl Render {
             let was_indicator = self.indicator_presented;
             self.discard_desktop();
             self.last_osd = indicator_frame;
+            self.opaque_panel_revision = client.needs_opaque_panel.then_some(scene.revision);
             self.prepared_clients = Default::default();
             if let Some(blur) = &mut self.blur { blur.clear_previews(); }
             let mut done = Done::default();
             done.cost.flip_wait = presented.flip_wait;
             done.callback_clock = self.backend.submitted_clock();
             if track_windows {
-                done.windows = scene.windows.first().map(|(window, _)|
-                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+                done.windows = Some(crate::frame_callbacks::visibility::PresentedWindows::Sampled(
+                    client.layers.iter().map(|layer| layer.surface.clone()).collect(),
+                ));
             }
             if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
                 if let Err(error) = trace.record(origin, route,
@@ -852,6 +872,7 @@ impl Render {
                 self.output_damage = Default::default();
             }
         }
+        self.opaque_panel_revision = None;
         let done = self.compose_desktop(&mut desktop, size, origin, track_windows, defer_flip, trace_start)?;
         self.retained = Some((desktop, size));
         Ok(done)

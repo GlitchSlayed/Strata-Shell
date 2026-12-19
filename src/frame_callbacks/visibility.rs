@@ -8,6 +8,8 @@ use smithay::{
 pub(crate) enum PresentedWindows {
     // One opaque fullscreen window, via KMS scanout or a nested Vulkan draw.
     Fullscreen(Window),
+    #[cfg(feature = "vulkan")]
+    Sampled(Vec<Id>),
     Composited {
         desktop: RenderElementStates,
         previews: RenderElementStates,
@@ -61,6 +63,10 @@ impl SnapshotCallbacks {
         for entry in self.windows {
             let visible = match presented {
                 Some(PresentedWindows::Fullscreen(front)) => front == &entry.window,
+                #[cfg(feature = "vulkan")]
+                Some(PresentedWindows::Sampled(surfaces)) => {
+                    entry.members.iter().any(|id| surfaces.contains(id))
+                }
                 Some(PresentedWindows::Composited { desktop, previews }) => {
                     entry.members.iter().any(|id| {
                         desktop.element_was_presented(id.clone())

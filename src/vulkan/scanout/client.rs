@@ -66,14 +66,7 @@ impl NativeOutput {
         let Some(mut draw) = self.clients.prepare(gpu, device, pair.family, scene)? else {
             return Ok(None);
         };
-        let (mut damage, next) = self.clients.changes(scene);
-        // A stationary indicator can fade over unchanged client pixels.
-        // The replacing flip publishes these bounds for the next repair.
-        for area in self.client_indicator.into_iter().chain(indicator) {
-            if let Some(visible) = area.intersection(Region::from_size(self.size)) {
-                damage.add(visible);
-            }
-        }
+        let (mut damage, next) = self.clients.changes(scene, self.client_indicator, indicator);
         // A gain change affects both alternating slots, but leaves retained
         // client texels valid. The next flip carries this damage into history.
         if color != self.client_color {

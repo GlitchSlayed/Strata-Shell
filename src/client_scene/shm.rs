@@ -180,6 +180,8 @@ pub(crate) struct SampledScene {
     pub output_size: Size<i32, Physical>,
     pub backdrop: SampledBackdrop,
     pub layers: Vec<SampledLayer>,
+    pub panel: Option<(Rectangle<i32, Physical>, u64)>,
+    pub needs_opaque_panel: bool,
 }
 
 /// Application-declared coverage is snapshot state, not texture state. Only
@@ -233,6 +235,28 @@ fn sampleable_layout(layout: &Dmabuf) -> bool {
 }
 
 impl ClientScene {
+    /// Walk the same front-to-back stack as GLES, including each window's
+    /// popups. Retain the original trees for fallback on any failed import.
+    pub(crate) fn sampled_stack(
+        &self,
+        windows: &[crate::window_switcher::SavedWindow],
+        logical: Size<i32, Logical>,
+        pixels: Size<i32, Physical>,
+        scale: f64,
+        allow_black: bool,
+        panel: Option<(Rectangle<i32, Physical>, u64)>,
+    ) -> Option<SampledScene> {
+        if windows.is_empty() || windows.iter().any(|(w, _)| !self.0.contains_key(w)) {
+            return None;
+        }
+        let trees = windows.iter().flat_map(|(window, location)| {
+            let content = &self.0[window];
+            let origin = (*location - content.geometry_origin).to_physical_precise_round(scale);
+            content.trees(scale).map(move |(offset, tree)| (origin + offset, tree))
+        });
+        SampledScene::capture_trees(None, trees, logical, pixels, scale, allow_black, panel)
+    }
+
     pub(crate) fn fullscreen_sampled(
         &self,
         window: &Window,
@@ -247,7 +271,7 @@ impl ClientScene {
         // popup offset, just as PreparedClients::elements does for GLES.
         let origin = (location - content.geometry_origin).to_physical_precise_round(scale);
         SampledScene::capture_trees(
-            window.toplevel()?.wl_surface(),
+            Some(window.toplevel()?.wl_surface()),
             content
                 .trees(scale)
                 .map(|(offset, tree)| (origin + offset, tree)),
@@ -255,6 +279,7 @@ impl ClientScene {
             pixels,
             scale,
             allow_black,
+            None,
         )
     }
 }
@@ -277,22 +302,24 @@ impl SampledScene {
         scale: f64,
     ) -> Option<Self> {
         Self::capture_trees(
-            root,
+            Some(root),
             std::iter::once(((0, 0).into(), tree)),
             logical,
             pixels,
             scale,
             false,
+            None,
         )
     }
 
     fn capture_trees<'a>(
-        root: &WlSurface,
+        root: Option<&WlSurface>,
         trees: impl Iterator<Item = (Point<i32, Physical>, &'a SurfaceTreeSnapshot)>,
         logical: Size<i32, Logical>,
         pixels: Size<i32, Physical>,
         scale: f64,
         allow_black: bool,
+        panel: Option<(Rectangle<i32, Physical>, u64)>,
     ) -> Option<Self> {
         if logical != pixels.to_f64().to_logical(scale).to_i32_ceil() {
             return None;
@@ -311,7 +338,7 @@ impl SampledScene {
                 .map(move |((surface, rect), view)| (surface, rect, view, offset))
         });
         for (surface, rect, view, offset) in visible {
-            let primary = surface == root;
+            let primary = Some(surface) == root;
             let mut bounds = physical_bounds(rect.loc, rect.size, scale);
             bounds.loc += offset;
             if !primary && (bounds.is_empty() || !coverage.visible(bounds.to_f64())) {
@@ -358,7 +385,7 @@ impl SampledScene {
             // crop may sample outside the promised region. Full raster sampling
             // is safe at any scale because our samplers clamp to the edge.
             let opaque = opaque
-                || (primary
+                || ((primary || root.is_none())
                     && !matches!(storage, LayerStorage::Solid(_))
                     && (source == Rectangle::from_size(view.dimensions.to_f64())
                         || aligned_source(source, view.transform, bounds).is_some())
@@ -390,14 +417,42 @@ impl SampledScene {
                 bounds,
             };
             layers.push(layer);
+            if root.is_none() && covers && !coverage.visible(output.to_f64()) {
+                // A union of opaque tiles hides wallpaper too. The sample
+                // pipeline needs a full first draw even for a tiled output.
+                backdrop = Some(if bounds.contains_rect(output) {
+                    SampledBackdrop::Replaced
+                } else {
+                    SampledBackdrop::Blended
+                });
+                break;
+            }
             if primary && backdrop == Some(SampledBackdrop::Replaced) {
                 break;
             }
             // A smaller or translucent root can leave subsurfaces visible below it.
         }
+        if root.is_none() && allow_black && !layers.is_empty() {
+            backdrop.get_or_insert(SampledBackdrop::Blended);
+        }
+        let needs_opaque_panel = backdrop.is_none();
+        if needs_opaque_panel {
+            // A maximized window may stop exactly at the panel. Verify the
+            // panel texels on the worker before relying on that coverage.
+            if layers.is_empty() {
+                return None;
+            }
+            coverage.add(panel?.0);
+            if coverage.visible(output.to_f64()) {
+                return None;
+            }
+            backdrop = Some(SampledBackdrop::Blended);
+        }
         layers.reverse();
         Some(Self {
             output_size: pixels,
+            panel,
+            needs_opaque_panel,
             backdrop: backdrop?,
             layers,
         })

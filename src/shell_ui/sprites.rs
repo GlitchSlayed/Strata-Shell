@@ -90,10 +90,10 @@ fn area(bounds: Rect) -> i64 {
 }
 
 impl Page {
-    /// An already packed indicator needs no raster copy. Its damage is
+    /// A complete panel or indicator needs no raster copy. Its damage is
     /// tracked by the render worker, outside the retained placement diff.
     #[cfg(feature = "vulkan")]
-    pub(crate) fn indicator(buffer: &MemoryRenderBuffer, destination: Rect) -> Option<Self> {
+    pub(crate) fn raster(buffer: &MemoryRenderBuffer, destination: Rect) -> Option<Self> {
         let size = buffer.memory().size();
         if (size.w, size.h) != (destination.size.w, destination.size.h) {
             return None;

@@ -232,12 +232,25 @@ impl Graphics {
     ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
         if matches!(self, Self::Vulkan(_) | Self::Kms(_))
-            && let Some(page) = crate::shell_ui::sprites::Page::indicator(
+            && let Some(page) = crate::shell_ui::sprites::Page::raster(
                 &_display.buffer, _display.bounds(_size, _scale))
         {
             return self.stage_sprites(_size, std::iter::once(&page), _alpha);
         }
         Ok(false)
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn stage_panel(
+        &mut self,
+        size: Size<i32, Physical>,
+        buffer: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
+        bounds: crate::output_damage::Region,
+    ) -> Result<bool, Error> {
+        let Some(page) = crate::shell_ui::sprites::Page::raster(buffer, bounds) else {
+            return Ok(false);
+        };
+        self.stage_sprites(size, std::iter::once(&page), 255)
     }
 
     /// One submission owns both layers. Never replace an already staged
@@ -252,7 +265,7 @@ impl Graphics {
         let pages = art.iter().flat_map(|pages| pages.iter());
         #[cfg(feature = "vulkan")]
         if let Some((display, alpha)) = _indicator {
-            let Some(mut page) = crate::shell_ui::sprites::Page::indicator(
+            let Some(mut page) = crate::shell_ui::sprites::Page::raster(
                 &display.buffer, display.bounds(size, _scale))
             else { return Ok(false) };
             page.opacity = alpha;

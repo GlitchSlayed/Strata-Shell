@@ -86,7 +86,7 @@ fn verify_output(
     let patch = Region::new((edge(30), edge(23)).into(), (8, 8).into());
     let mut raster = crate::output_scale::Raster::new((8, 8), 1.);
     raster.fill(255);
-    let page = crate::shell_ui::sprites::Page::indicator(&raster.into_buffer(), patch).unwrap();
+    let page = crate::shell_ui::sprites::Page::raster(&raster.into_buffer(), patch).unwrap();
     let mut before_last = Some(before_last);
     for (frame, scene) in scenes
         .into_iter()

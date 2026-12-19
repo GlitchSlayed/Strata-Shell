@@ -517,3 +517,11 @@ The nested picker fixture compares physical RGB pixels with forced full recompos
 Stage the indicator as the last page of the switcher batch when both are visible. Page opacity modulates the instance data independently of global opacity. The indicator can animate without forcing a switcher route change. Only the switcher pages remain in the retained stage description. The indicator still uses its own previous and current bounds. If the combined upload cannot fit, restore the switcher to GLES before presenting the indicator separately. Capture, magnification and scene motion retain their existing composition rules.
 
 The private backlight fixture delays a level response until the switcher is open. The offscreen fixture fades a single page on a placement-only move and checks the independent premultiplied reference without uploading new texels.
+
+### ADR 060 — Compose covered desktop stacks and flat panels in Vulkan
+
+Walk the projected desktop front to back, preserving popup and subsurface order and rounding each tree origin independently. Stop importing once opaque coverage hides the rest of the output. Reverse the retained layers for painting. A single opaque backing can replace the output directly. When multiple tiles jointly cover it, initialize with black before drawing them. Use visible black only where the regular scene also omits wallpaper. If a panel completes the coverage proof, the worker verifies every alpha byte before trusting that raster revision.
+
+The flat panel is a device-pixel foreground page. A changed revision damages the old and new bounds. With an unchanged panel, replay the page only inside the backing image repairs. Publish the panel stamp alongside client layer stamps after successful presentation. Track sampled surface IDs for callback delivery, including on unchanged frames, so an occluded window does not inherit another window's completion.
+
+Direct scanout remains restricted to eligible fullscreen windows. Uncovered wallpaper, panel blur or gradients, active borders, unsupported imports and exhausted layer budgets use the existing composition path. The sampled path avoids GLES scene composition but panel rasterization still runs on the CPU.

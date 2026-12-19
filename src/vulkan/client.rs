@@ -126,6 +126,7 @@ fn fullscreen_shm_staging_is_bounded_and_checked() {
 pub(super) struct ClientCache {
     shm: Option<ShmUpload>,
     layer_stamps: Vec<LayerStamp>,
+    panel: Option<(Region, u64)>,
     pub upload: Upload,
 }
 
@@ -378,12 +379,28 @@ impl ClientCache {
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        !self.layer_stamps.is_empty()
+        !self.layer_stamps.is_empty() && self.panel == scene.panel
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
-    pub fn changes(&self, scene: &SampledScene) -> (DamageSet, Vec<LayerStamp>) {
-        scene.changes(&self.layer_stamps, Region::from_size(scene.output_size))
+    pub fn changes(
+        &self,
+        scene: &SampledScene,
+        previous: Option<Region>,
+        foreground: Option<Region>,
+    ) -> (DamageSet, Vec<LayerStamp>) {
+        let output = Region::from_size(scene.output_size);
+        let (mut damage, next) = scene.changes(&self.layer_stamps, output);
+        // A stationary indicator may fade. A matching panel revision is
+        // immutable and only needs replay inside existing repair scissors.
+        if scene.panel.is_none() || self.panel != scene.panel || previous != foreground {
+            for area in previous.into_iter().chain(foreground) {
+                if let Some(visible) = area.intersection(output) {
+                    damage.add(visible);
+                }
+            }
+        }
+        (damage, next)
     }
 
     pub fn presented(&mut self, scene: &SampledScene, next: Vec<LayerStamp>) {
@@ -399,6 +416,7 @@ impl ClientCache {
                 texture.previous = Some(index);
             }
         }
+        self.panel = scene.panel;
         self.layer_stamps = next;
     }
 }

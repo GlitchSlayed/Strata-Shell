@@ -505,12 +505,7 @@ impl Presentation {
         else {
             return Ok(false);
         };
-        let (mut changed, next) = output.clients.changes(scene);
-        for area in self.client_indicator.into_iter().chain(indicator) {
-            if let Some(visible) = area.intersection(Region::from_size(size)) {
-                changed.add(visible);
-            }
-        }
+        let (changed, next) = output.clients.changes(scene, self.client_indicator, indicator);
         if indicator.is_none() {
             self.foreground = None;
         } else if self.foreground.as_ref().is_none_or(|state| state.submitted) {

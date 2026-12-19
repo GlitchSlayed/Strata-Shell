@@ -183,7 +183,7 @@ pub(super) fn verify(presenter: &mut Presentation) -> Result<(), Error> {
     let mut raster = crate::output_scale::Raster::new((8, 8), 1.);
     raster.fill(255);
     let patch = Region::new((154, 80).into(), (8, 8).into());
-    let page = Page::indicator(&raster.into_buffer(), patch).ok_or("invalid indicator page")?;
+    let page = Page::raster(&raster.into_buffer(), patch).ok_or("invalid indicator page")?;
     let start = presenter.partial_checks;
     for (index, alpha) in [0, 1, 64, 127, 192, 255, 193, 128, 63, 0]
         .into_iter()
