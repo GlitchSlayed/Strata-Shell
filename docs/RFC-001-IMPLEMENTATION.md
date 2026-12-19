@@ -591,3 +591,9 @@ Wave displacement can address distant pixels. Allocate full-height intermediates
 The image worker decodes each requested path once and can return bounded, premultiplied RGBA pixels without a GLES upload. Keep the desktop snapshot while requests are pending so the asset wake can refresh an idle panel. Use the decoded allocation's identity in the filter cache. A missing or pending image passes through its input. A GLES fallback can upload the retained pixels without decoding again.
 
 Cache one Vulkan image per path and decoded generation in the panel band. Record pending transfers before sampling and retire staging after presentation. Original dimensions determine logical tile spacing even when decoding reduces the texture to 512 pixels on its longest edge. Stretch and width-fit mappings use the full output size. Wrap tile neighbors independently and use texel centers in GLES to avoid reciprocal rounding seams on non-power-of-two tiles.
+
+### ADR 072 — Render ordered panel refraction on Vulkan
+
+Expand a positive glass blur radius into an undithered Dual Kawase pass immediately before the lens. Preserve the preblur and profile edge mask at zero effect opacity. The lens uses top-left device pixels for the panel boundary and full output coordinates for zoom, mirrored sampling, dispersion and glow. Apply the panel silhouette only on the last stage.
+
+Allocate the lens pipeline only for profiles that use it. Allow three additional 48-byte instance slots per configured stage for the 128-byte lens record following a maximum-depth preblur. Zoom and displacement can read distant rows, so these profiles use full-height intermediate images and invalidate cached backdrop content on desktop damage. This trades memory and bandwidth for conservative repair.

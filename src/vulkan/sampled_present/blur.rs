@@ -9,6 +9,7 @@ mod pyramid;
 pub(in crate::vulkan) struct Band {
     overlays: overlay::Overlays,
     pyramid: Option<pyramid::Pyramid>,
+    glass: Option<Pipeline>,
     wave: Option<(Source, Pipeline)>,
     pub(in crate::vulkan) wave_ready: bool,
     pub(in crate::vulkan) valid: bool,
@@ -33,6 +34,7 @@ impl Band {
         panel: &PanelBlur,
     ) -> bool {
         self.extent() == size
+            && self.glass.is_some() == panel.has_refraction()
             && self.wave.is_some() == panel.first_wave().is_some()
             && self.gaussian.is_some() == panel.pyramid().is_none()
             && match (&self.pyramid, levels) {
@@ -54,6 +56,7 @@ impl Band {
         Ok(Self {
             overlays: Default::default(),
             valid: false,
+            glass: panel.has_refraction().then(|| Pipeline::refraction(device, format, raw.layout)).transpose()?,
             wave_ready: false,
             wave: if panel.first_wave().is_some() {
                 Some((
@@ -162,6 +165,25 @@ impl Band {
                     ],
                 ),
                 PanelEffect::Image { decoded: None, .. } => ([0.; 4], [10., 0., 0., 0.]),
+                PanelEffect::Refraction(p, scale) => {
+                    let width = self.extent().width as f32;
+                    let height = panel.height as f32;
+                    let limit = (width.min(height) * 0.5).max(1.);
+                    let edge = |v: f32| (v * scale).min(limit);
+                    let mask = if i + 1 == panel.effects.len() { panel.radii } else { [0.; 2] };
+                    let flag = |v: bool| if v { 1. } else { 0. };
+                    super::super::quad::pack(record, [
+                        [width, height, mask[0], mask[1]],
+                        [edge(p.corner_radius), flag(p.corners_top), flag(p.corners_bottom), *scale],
+                        [edge(p.edge_size), p.rim_width, edge(p.reach), p.falloff],
+                        [p.strength, p.refraction_style, p.rgb_fringing, p.backdrop_zoom],
+                        [p.gloss, (p.fresnel_angle + 90.).to_radians(), p.fresnel_width, flag(p.fresnel_two_sided)],
+                        [p.specular_strength, p.edge_shadow, p.edge_glow, p.shadow],
+                        p.tint_color,
+                        [p.tint, p.opacity_factor, p.texture_repeat as f32, 0.],
+                    ]);
+                    continue;
+                }
                 PanelEffect::Wave(p) => {
                     let &(phase, extent) = motion.next().unwrap();
                     let radii = if i + 1 == panel.effects.len() {
@@ -367,6 +389,10 @@ impl Band {
                     let pipeline = &self.wave.as_ref().unwrap().1;
                     pipeline.bind_source(cmd, input.set);
                     pipeline
+                } else if matches!(stage, crate::effects::PanelEffect::Refraction(..)) {
+                    let pipeline = self.glass.as_ref().unwrap();
+                    pipeline.bind_source(cmd, input.set);
+                    pipeline
                 } else {
                     self.effect
                         .bind_sources(cmd, &[input.set, self.overlays.descriptor(stage, input)]);
@@ -391,6 +417,7 @@ fn base_passes(panel: &PanelBlur) -> usize {
 
 fn stage_bytes(stage: &crate::effects::PanelEffect) -> usize {
     match stage {
+        crate::effects::PanelEffect::Refraction(..) => 128,
         crate::effects::PanelEffect::Wave(_) => 64,
         crate::effects::PanelEffect::Kawase(p) => (2 * p.levels).max(1) * TEXTURE_STRIDE,
         _ => TEXTURE_STRIDE,

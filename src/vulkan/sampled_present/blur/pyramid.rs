@@ -119,6 +119,7 @@ impl Pyramid {
             };
             if dst == 0
                 && let Some(p) = stage
+                && p.brightness >= 0.
             {
                 params = [p.brightness, p.opacity, p.radii[0], p.radii[1]];
                 height = panel.height as f32;

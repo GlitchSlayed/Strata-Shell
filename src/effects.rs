@@ -273,6 +273,7 @@ pub(crate) struct PanelKawase {
 pub(crate) enum PanelEffect {
     #[cfg(feature = "vulkan")]
     Image { config: crate::pipeline::Image, scale: f32, decoded: Option<crate::image_effect::Decoded> },
+    Refraction(crate::pipeline::Refraction, f32),
     Wave(crate::pipeline::Wave),
     Kawase(PanelKawase),
     Noise(crate::pipeline::Noise),
@@ -309,6 +310,16 @@ pub(crate) fn panel_filter(config: &Config, scale: f32) -> Option<(BlurMethod, f
             }
             #[cfg(feature = "vulkan")]
             Stage::Image(p) => PanelEffect::Image { config: p.clone(), scale, decoded: None },
+            Stage::Refraction(p) => {
+                if p.blur_radius > 0. {
+                    let (levels, blend) = crate::kawase::configuration(p.blur_radius * scale);
+                    // Negative brightness selects the plain, undithered return pass.
+                    stages.push(PanelEffect::Kawase(PanelKawase {
+                        levels, blend, brightness: -1., opacity: 1., radii: [0.; 2],
+                    }));
+                }
+                PanelEffect::Refraction(p.clone(), scale)
+            }
             Stage::Wave(p) => PanelEffect::Wave(p.clone()),
             Stage::Noise(p) => PanelEffect::Noise(p.clone()),
             Stage::Derivative(p) => PanelEffect::Derivative(p.clone()),
@@ -336,7 +347,8 @@ pub(crate) fn panel_filter(config: &Config, scale: f32) -> Option<(BlurMethod, f
             Stage::Upscale(p) => PanelEffect::Scale {
                 factor: p.factor, mode: None, opacity: p.opacity_factor, compact: false,
             },
-            _ => return None,
+            #[cfg(not(feature = "vulkan"))]
+            Stage::Image(_) => return None,
         };
         stages.push(pass);
     }

@@ -185,6 +185,10 @@ pub(crate) struct PanelBlur {
 }
 
 impl PanelBlur {
+    pub fn has_refraction(&self) -> bool {
+        self.effects.iter().any(|stage| matches!(stage, crate::effects::PanelEffect::Refraction(..)))
+    }
+
     pub fn first_wave(&self) -> Option<usize> {
         self.effects.iter().position(|stage| matches!(stage, crate::effects::PanelEffect::Wave(_)))
     }
@@ -228,7 +232,7 @@ impl PanelBlur {
     // and fractional blends can instead depend on a distant output row.
     pub fn local_halo(&self) -> Option<i32> {
         // A displaced sample can reach anywhere on the desktop.
-        if self.first_wave().is_some() { return None; }
+        if self.has_refraction() || self.first_wave().is_some() { return None; }
         let mut halo = 0;
         for stage in &self.effects {
             if let crate::effects::PanelEffect::Kawase(p) = stage {
@@ -249,7 +253,7 @@ impl PanelBlur {
         let mut rows = self.height;
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
-            if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
+            if matches!(stage, crate::effects::PanelEffect::Wave(_) | crate::effects::PanelEffect::Refraction(..)) {
                 rows = self.output_height;
             } else if let crate::effects::PanelEffect::Kawase(p) = stage {
                 rows = (rows + Self::pyramid_halo(p.levels)).min(self.output_height);
@@ -398,7 +402,8 @@ impl ClientScene {
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
     // Reserve a background, two filter passes, effects and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT);
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
+        + 3 * crate::effects::PANEL_EFFECT_LIMIT; // 128-byte glass pass after each optional preblur
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())

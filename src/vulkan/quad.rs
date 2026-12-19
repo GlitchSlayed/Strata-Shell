@@ -153,6 +153,11 @@ impl Pipeline {
         Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/panel_effect.spv")), &[layout, layout], [0, 1, 2], Blend::Replace)
     }
 
+    pub fn refraction(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {
+        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/refraction.spv")),
+            &[layout], [0, 1, 2, 3, 4, 5, 6, 7], Blend::Replace)
+    }
+
     pub fn wave(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {
         Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/wave.spv")),
             &[layout], [0, 1, 2, 3], Blend::Replace)
