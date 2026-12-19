@@ -567,7 +567,7 @@ pub fn init_output(
                 && state.shell.panel_only_except_indicator() && !scene.panel_hidden
                 && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
             let needs_filter = panel_only && scene.blur_enabled && scene.panel_blur_visible();
-            let panel_filter = needs_filter.then(|| crate::effects::panel_gaussian(&scene.config, scale as f32)).flatten();
+            let panel_filter = needs_filter.then(|| crate::effects::panel_filter(&scene.config, scale as f32)).flatten();
             let panel_only = panel_only && (!needs_filter || panel_filter.is_some());
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
@@ -608,9 +608,9 @@ pub fn init_output(
                                 bottom: edge == crate::config::GradientEdge::Bottom,
                                 color: scene.theme.panel_gradient_color,
                             });
-                        } else if let Some((radius, effects)) = panel_filter {
+                        } else if let Some((method, radius, effects)) = panel_filter {
                             stack.blur = Some(crate::client_scene::PanelBlur {
-                                height, radii, radius: radius * scale as f32, effects, output_height: size.h,
+                                height, radii, method, radius, effects, output_height: size.h,
                             });
                         }
                     }

@@ -52,8 +52,8 @@ impl Wallpaper {
         let crop = crate::wallpaper::crop(extent, key.logical);
         let sample = Sample {
             bounds: vk::Rect2D::default().extent(vk::Extent2D {
-                width: key.viewport.0 as u32,
-                height: key.viewport.1 as u32,
+                width: key.destination.0.max(key.viewport.0) as u32,
+                height: key.destination.1.max(key.viewport.1) as u32,
             }),
             origin: [
                 (crop.loc.x / w as f64) as f32,

@@ -20,7 +20,7 @@ pub struct Kawase {
     fractional: Vec<Option<GlesTexture>>,
 }
 
-fn configuration(radius: f32) -> (usize, f32) {
+pub(crate) fn configuration(radius: f32) -> (usize, f32) {
     let variance = (radius / 4.).powi(2);
     if variance <= 1.5 {
         return (1, variance / 1.5);

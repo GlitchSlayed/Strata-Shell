@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale,derivative,corner-mask}.
+// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale,derivative,corner-mask,noise}.
 // Match the existing effect names and value-based saturation convention.
 struct Vertex {
     @builtin(position) position: vec4<f32>,
@@ -132,6 +132,13 @@ fn mask_coverage(position: vec2<f32>, shape: vec4<f32>) -> f32 {
 
 fn apply_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
     let op = i32(input.control.x);
+    if op == 8 {
+        // BMS noise is anchored to the full bottom-origin framebuffer.
+        let xy = vec2<f32>(input.position.x, input.params.y - input.position.y);
+        let r = fract(tan(distance(xy * 1.618033988749895, xy) * 24.0) * xy.x);
+        let weight = input.control.y * (1.0 - select(0.0, r, r == r));
+        return vec4<f32>(mix(c.rgb, vec3<f32>(input.params.x * c.a), weight), c.a);
+    }
     if op == 7 {
         return c * mask_coverage(input.position.xy, input.params);
     }

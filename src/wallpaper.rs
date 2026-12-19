@@ -159,6 +159,7 @@ pub(crate) struct Background {
     pub selection: Selection,
     pub light: bool,
     pub viewport: (i32, i32),
+    pub destination: (i32, i32),
     pub logical: (i32, i32),
 }
 

@@ -715,6 +715,12 @@ impl Render {
                     selection: scene.wallpaper.clone(),
                     light: scene.config.light,
                     viewport: size.into(),
+                    // Match TextureRenderElement's physical edges before clipping
+                    // the rounded logical workspace to the actual output.
+                    destination: (
+                        crate::output_scale::px(scene.logical.0, scene.scale),
+                        crate::output_scale::px(scene.logical.1, scene.scale),
+                    ),
                     logical: scene.logical,
                 });
             }

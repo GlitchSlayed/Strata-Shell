@@ -3,7 +3,10 @@ use super::{
 };
 use crate::client_scene::PanelBlur;
 
+mod pyramid;
+
 pub(in crate::vulkan) struct Band {
+    pyramid: Option<pyramid::Pyramid>,
     pub(in crate::vulkan) valid: bool,
     // The vertical pass overwrites the raw scene after its last read.
     raw: Source,
@@ -19,10 +22,25 @@ impl Band {
         self.raw.extent
     }
 
+    pub(in crate::vulkan) fn matches(
+        &self,
+        size: vk::Extent2D,
+        levels: usize,
+        height: i32,
+    ) -> bool {
+        self.extent() == size
+            && self
+                .pyramid
+                .as_ref()
+                .map_or(levels == 0, |p| p.matches(levels, height))
+    }
+
     pub(in crate::vulkan) fn new(
         gpu: &PhysicalDevice,
         device: &Device,
         size: vk::Extent2D,
+        levels: usize,
+        height: i32,
     ) -> Result<Self, Error> {
         let format = vk::Format::R8G8B8A8_UNORM;
         let raw = Source::attachment(gpu, device, size, format)?;
@@ -31,7 +49,14 @@ impl Band {
             texture: Pipeline::sampled(device, format, raw.layout, Blend::Over)?,
             solid: Pipeline::solid(device, format)?,
             effect: Pipeline::panel_effect(device, format, raw.layout)?,
-            filter: Pipeline::gaussian(device, format, raw.layout, Blend::Replace)?,
+            pyramid: (levels > 0)
+                .then(|| pyramid::Pyramid::new(gpu, device, size, levels, height))
+                .transpose()?,
+            filter: if levels > 0 {
+                Pipeline::kawase(device, format, raw.layout)?
+            } else {
+                Pipeline::gaussian(device, format, raw.layout, Blend::Replace)?
+            },
             horizontal: Source::attachment(gpu, device, size, format)?,
             raw,
         })
@@ -41,10 +66,10 @@ impl Band {
         self.images(panel.effects.len()).0.set
     }
 
-    // After the vertical pass the raw attachment holds the filtered panel.
+    // Gaussian ends in raw, Kawase preserves raw for its fractional blend.
     // Every subsequent stage exchanges the two image roles.
     fn images(&self, index: usize) -> (&Source, &Source) {
-        if index % 2 == 0 {
+        if index % 2 == usize::from(self.pyramid.is_some()) {
             (&self.raw, &self.horizontal)
         } else {
             (&self.horizontal, &self.raw)
@@ -64,10 +89,14 @@ impl Band {
     }
 
     pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur, heights: &[i32]) {
-        let (horizontal, rest) = records.split_at_mut(TEXTURE_STRIDE);
-        let (vertical, stages) = rest.split_at_mut(TEXTURE_STRIDE);
-        pack(horizontal, self.extent(), panel, None);
-        pack(vertical, self.extent(), panel, Some(heights[0]));
+        let (base, stages) = records.split_at_mut(base_passes(panel) * TEXTURE_STRIDE);
+        if let Some(pyramid) = &self.pyramid {
+            pyramid.pack(base, panel, heights[0]);
+        } else {
+            let (horizontal, vertical) = base.split_at_mut(TEXTURE_STRIDE);
+            pack(horizontal, self.extent(), panel, None);
+            pack(vertical, self.extent(), panel, Some(heights[0]));
+        }
         for (i, (record, stage)) in stages
             .chunks_exact_mut(TEXTURE_STRIDE)
             .zip(panel.effects.iter())
@@ -75,6 +104,10 @@ impl Band {
         {
             use crate::effects::PanelEffect;
             let (params, control) = match stage {
+                PanelEffect::Noise(p) => (
+                    [p.lightness, panel.output_height as f32, 0., 0.],
+                    [8., p.noise * p.opacity_factor, 0., 0.],
+                ),
                 PanelEffect::Derivative(p) => (
                     [p.operation as f32, panel.output_height as f32, 0., 0.],
                     [6., p.opacity_factor, 0., 0.],
@@ -171,22 +204,35 @@ impl Band {
                 );
             }
         });
-        render(device, cmd, &self.horizontal, || {
-            self.filter.bind_source(cmd, self.raw.set);
-            self.filter
-                .draw(cmd, self.extent(), clip, buffer, start as u64, 1);
-        });
-        render(device, cmd, &self.raw, || {
-            self.filter.bind_source(cmd, self.horizontal.set);
-            self.filter.draw(
+        if let Some(pyramid) = &self.pyramid {
+            pyramid.record(
+                device,
                 cmd,
-                self.extent(),
-                clip,
+                &self.filter,
+                &self.raw,
+                &self.horizontal,
                 buffer,
-                (start + TEXTURE_STRIDE) as u64,
-                1,
+                start,
             );
-        });
+        } else {
+            render(device, cmd, &self.horizontal, || {
+                self.filter.bind_source(cmd, self.raw.set);
+                self.filter
+                    .draw(cmd, self.extent(), clip, buffer, start as u64, 1);
+            });
+            render(device, cmd, &self.raw, || {
+                self.filter.bind_source(cmd, self.horizontal.set);
+                self.filter.draw(
+                    cmd,
+                    self.extent(),
+                    clip,
+                    buffer,
+                    (start + TEXTURE_STRIDE) as u64,
+                    1,
+                );
+            });
+        }
+        let base = base_passes(panel);
         for i in 0..panel.effects.len() {
             let (input, output) = self.images(i);
             let mut panel_clip = clip;
@@ -198,7 +244,7 @@ impl Band {
                     self.extent(),
                     panel_clip,
                     buffer,
-                    (start + (i + 2) * TEXTURE_STRIDE) as u64,
+                    (start + (i + base) * TEXTURE_STRIDE) as u64,
                     1,
                 );
             });
@@ -206,8 +252,12 @@ impl Band {
     }
 }
 
+fn base_passes(panel: &PanelBlur) -> usize {
+    panel.pyramid().map_or(2, |(levels, _)| 2 * levels)
+}
+
 pub(super) fn bytes(panel: &PanelBlur) -> usize {
-    (2 + panel.effects.len()) * TEXTURE_STRIDE
+    (base_passes(panel) + panel.effects.len()) * TEXTURE_STRIDE
 }
 
 fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, rows: Option<i32>) {

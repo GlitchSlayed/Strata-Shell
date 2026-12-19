@@ -5,7 +5,7 @@ fn main() {
 
 #[cfg(feature = "vulkan")]
 fn main() {
-    for name in ["solid", "texture", "rounded", "panel_gradient", "gaussian", "panel_effect"] {
+    for name in ["solid", "texture", "rounded", "panel_gradient", "gaussian", "kawase", "panel_effect"] {
         compile(name);
     }
 }

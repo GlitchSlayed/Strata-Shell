@@ -153,6 +153,11 @@ impl Pipeline {
         Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/panel_effect.spv")), &[layout], [0, 1, 2], Blend::Replace)
     }
 
+    pub fn kawase(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {
+        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/kawase.spv")),
+            &[layout, layout], [0, 1, 2], Blend::Replace)
+    }
+
     pub fn gaussian(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout, blend: Blend) -> Result<Self, Error> {
         Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/gaussian.spv")), &[layout], [0, 1, 2], blend)
     }
@@ -291,13 +296,17 @@ impl Pipeline {
     }
 
     pub fn bind_source(&self, cmd: vk::CommandBuffer, source: vk::DescriptorSet) {
+        self.bind_sources(cmd, &[source]);
+    }
+
+    pub fn bind_sources(&self, cmd: vk::CommandBuffer, sources: &[vk::DescriptorSet]) {
         unsafe {
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
                 self.layout,
                 0,
-                &[source],
+                sources,
                 &[],
             );
         }

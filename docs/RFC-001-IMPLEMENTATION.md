@@ -567,3 +567,9 @@ For a full-opacity pair, walk backward from the visible panel to resolve each pa
 Each derivative expands the damage footprint by one device pixel. The centered difference and Laplacian request an additional input row below their output. The forward difference reads upward and rightward, accounting for the inverted GLES texture axis. The first two operations zero incomplete neighborhoods. The Laplacian clamps missing neighbors to the edge texel. Explicit texel-center clamping also corrects opposite-edge sampling on GLES intermediates with repeat wrapping.
 
 A profile corner stage applies its own scaled top and bottom radii at its position in the chain. Its bounds stay at the panel height even when a subsequent filter needs more rows. The final panel silhouette remains independent of this mask.
+
+### ADR 068 — Cache a Dual Kawase panel pyramid and anchor noise to output pixels
+
+Use the GLES radius-to-variance calculation for the base Dual Kawase method. Allocate the upper strip at each rounded-up half resolution and derive sampling coordinates from the full level extents. Include a conservative six coarsest-level texels of support in allocation and damage. Keep the unfiltered parent readable for the first fractional return pass, then reuse earlier levels after their last read. A single-level pyramid blends against the raw strip. Zero radius uses the zero-offset Gaussian path. Ordered Dual Kawase effect stages with their own brightness, masks and opacity still require ordinary composition.
+
+Noise uses bottom-origin output pixel centers so its pattern remains stationary across partial repairs. The wallpaper destination follows the rounded physical workspace edges before viewport clipping, matching Smithay at fractional scales. The decoded canvas continues to use the actual viewport size.

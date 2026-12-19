@@ -253,13 +253,15 @@ impl ClientCache {
             }
         }
         if let Some(panel) = &scene.blur {
+            let levels = panel.pyramid().map_or(0, |(count, _)| count);
+            if levels > crate::client_scene::PanelBlur::MAX_LEVELS { return Ok(None); }
             let size = vk::Extent2D {
                 width: scene.output_size.w as u32,
                 height: (panel.height + panel.local_halo().unwrap_or(scene.output_size.h)
-                    + panel.radius.ceil() as i32 + 1).min(scene.output_size.h) as u32,
+                    + panel.footprint().ceil() as i32 + 1).min(scene.output_size.h) as u32,
             };
-            if self.band.as_ref().is_none_or(|band| band.extent() != size) {
-                match Band::new(gpu, device, size) {
+            if self.band.as_ref().is_none_or(|band| !band.matches(size, levels, panel.output_height)) {
+                match Band::new(gpu, device, size, levels, panel.output_height) {
                     Ok(band) => self.band = Some(band),
                     Err(error) if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) =>
                         return Err(error),
@@ -463,7 +465,7 @@ impl ClientCache {
                     damage.add(Region::from_size((scene.output_size.w, panel.height).into()));
                     break;
                 };
-                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius + extra as f32) {
+                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.footprint() + extra as f32) {
                     invalidate = true;
                     damage.add(Region::new((x, y).into(), (w, h).into()));
                 }

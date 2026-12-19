@@ -175,6 +175,7 @@ fn partial_coverage_requires_an_explicit_fullscreen_clear() {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PanelBlur {
+    pub method: crate::config::BlurMethod,
     pub effects: Vec<crate::effects::PanelEffect>,
     pub output_height: i32,
     pub height: i32,
@@ -183,6 +184,23 @@ pub(crate) struct PanelBlur {
 }
 
 impl PanelBlur {
+    pub const MAX_LEVELS: usize = 16;
+
+    pub fn pyramid(&self) -> Option<(usize, f32)> {
+        (self.method == crate::config::BlurMethod::DualKawase && self.radius > 0.)
+            .then(|| crate::kawase::configuration(self.radius))
+    }
+
+    // Each downsample reads one adjacent texel plus linear interpolation.
+    // The return path reads half a texel plus interpolation at each level.
+    // Bound their combined support in output pixels, including odd extents.
+    pub fn footprint(&self) -> f32 {
+        match self.pyramid() {
+            Some((levels, _)) => (6 * (1 << levels.min(Self::MAX_LEVELS))) as f32,
+            None => self.radius,
+        }
+    }
+
     // A compact pair moves each pixel within its block. Standalone scaling
     // and fractional blends can instead depend on a distant output row.
     pub fn local_halo(&self) -> Option<i32> {
@@ -349,7 +367,7 @@ impl ClientScene {
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
     // Reserve a background, two filter passes, effects and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + 2 * crate::effects::PANEL_EFFECT_LIMIT;
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * (PanelBlur::MAX_LEVELS + crate::effects::PANEL_EFFECT_LIMIT);
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())
