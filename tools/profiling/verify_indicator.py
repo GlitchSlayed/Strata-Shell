@@ -51,6 +51,29 @@ def screenshot(root, profile):
     raise RuntimeError("Missing indicator screenshot")
 
 
+def live_client():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk
+
+    window = Gtk.Window(title="Indicator backdrop")
+    provider = Gtk.CssProvider()
+    Gtk.StyleContext.add_provider_for_display(
+        window.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    window.fullscreen()
+    window.present()
+
+    def paint(color, duration):
+        provider.load_from_data(f"window {{ background: {color}; }}".encode())
+        window.queue_draw()
+        loop = GLib.MainLoop()
+        GLib.timeout_add(duration, loop.quit)
+        loop.run()
+
+    paint("#2070c0", 1800)
+    return paint
+
+
 def main(profile, mode, units):
     root = Path(os.environ["XDG_RUNTIME_DIR"])
     fixture = Path(__file__).parent / "fixtures/brightnessctl"
@@ -58,7 +81,9 @@ def main(profile, mode, units):
             or not (root / "input.pipe").is_fifo()
             or not fixture.samefile(shutil.which("brightnessctl"))):
         raise RuntimeError("Indicator checks require the private Weston seat and mock backlight")
-    time.sleep(1.5)
+    paint = live_client() if os.environ.get("STRATA_TEST_INDICATOR_CLIENT") == "1" else None
+    if not paint:
+        time.sleep(1.5)
     baseline = capture(root)
     start = len(submitted(profile))
     advance(root, 47)
@@ -73,6 +98,20 @@ def main(profile, mode, units):
     expected = (left, top, left + width, top + height)
     if bounds != expected:
         raise RuntimeError(f"Expected indicator at {expected}, observed {bounds}")
+    samples = [("initial", visible)]
+    if paint:
+        paint("#e04020", 300)
+        changed = capture(root)
+        if baseline.getchannel("R").getextrema() != (32, 32):
+            raise RuntimeError(f"Missing fullscreen client {baseline.getextrema()}")
+        background = changed.getpixel((0, 0))
+        if background[0] != 224:
+            raise RuntimeError(f"Client redraw missing {background}")
+        baseline = Image.new("RGB", changed.size, background)
+        if ImageChops.difference(changed, baseline).getbbox() != expected:
+            raise RuntimeError("Indicator lost during client redraw")
+        samples.append(("redraw", changed))
+        visible = changed
     advance(root, 52)
     time.sleep(0.25)
     updated = capture(root)
@@ -93,7 +132,7 @@ def main(profile, mode, units):
             profile / "desktop.log").read_text():
         raise RuntimeError("Missing Vulkan indicator")
     peak = 0
-    for label, image in (("initial", visible), ("replacement", updated), ("saved", saved)):
+    for label, image in samples + [("replacement", updated), ("saved", saved)]:
         reference = root / f"indicator-{label}-{units}.png"
         if mode == "gles":
             image.save(reference)
@@ -102,7 +141,11 @@ def main(profile, mode, units):
             peak = max(peak, *(high for _, high in delta.getextrema()))
             if peak > 1:
                 raise RuntimeError(f"{label} differs from GLES at {delta.getbbox()} {delta.getextrema()}")
+    before_fade = (profile / "desktop.log").read_text().count("Vulkan indicator foreground presented")
     time.sleep(1.45)
+    if mode == "sampled" and (profile / "desktop.log").read_text().count(
+            "Vulkan indicator foreground presented") <= before_fade:
+        raise RuntimeError("Vulkan indicator did not resume after screenshot")
     if ImageChops.difference(capture(root), baseline).getbbox():
         raise RuntimeError("Indicator left stale pixels")
     area = str(width * height)

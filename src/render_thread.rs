@@ -507,6 +507,7 @@ struct Render {
     lens: crate::magnifier::Lens,
     transitions: Transitions,
     last_popup_footprint: Option<crate::output_damage::Region>,
+    indicator_presented: bool,
     last_osd: Option<(Instant, u8, crate::output_damage::Region)>,
     output_damage: crate::output_damage::DamageHistory,
     osd_deadline: Option<Instant>,
@@ -556,6 +557,7 @@ impl Render {
             lens: Default::default(),
             transitions: Default::default(),
             last_popup_footprint: None,
+            indicator_presented: false,
             last_osd: None,
             output_damage: Default::default(),
             osd_deadline: None,
@@ -610,6 +612,7 @@ impl Render {
         self.lens = Default::default();
         self.osd_deadline = None;
         self.last_osd = None;
+        self.indicator_presented = false;
         self.output_damage = Default::default();
         self.animate = false;
         self.stage = Default::default();
@@ -1054,12 +1057,13 @@ impl Render {
         self.finish_waiting()?;
         if foreground || late_indicator {
             self.backend.submit_sprites(damage.as_slice(), adjustment)?;
-            if late_indicator && self.trace.is_some() && old_osd.is_none() {
+            if late_indicator && self.trace.is_some() && !self.indicator_presented {
                 eprintln!("Vulkan indicator foreground presented");
             }
         } else {
             done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip, adjustment)?;
         }
+        self.indicator_presented = late_indicator;
         if foreground {
             self.stage.foreground = Some(scene.switcher_art.clone());
             if !had_foreground && self.trace.is_some() {

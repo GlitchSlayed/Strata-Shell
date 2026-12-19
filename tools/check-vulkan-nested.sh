@@ -230,7 +230,7 @@ CAPTURE
         wait_for_socket "$child" "$log"
         printf 'export WAYLAND_DISPLAY=%s\n' "$WAYLAND_DISPLAY" >"$tmp/app.env"
         if [[ $keyboard_test == --indicator ]]; then
-            PATH="$fixture:$PATH" timeout 12s python3 -B tools/profiling/verify_indicator.py "$config" "$mode" "$units"
+            GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo PATH="$fixture:$PATH" timeout 12s python3 -B tools/profiling/verify_indicator.py "$config" "$mode" "$units"
         elif [[ $keyboard_test == --switcher-lock ]]; then
             GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo timeout 15s python3 -B \
                 tools/profiling/verify_switcher_lock.py "$config" "$mode" "$units"
