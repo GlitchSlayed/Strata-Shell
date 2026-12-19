@@ -557,32 +557,33 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
-            // An indicator can be composited over sampled client layers, never
-            // over a direct scanout candidate or an unrelated shell surface.
-            let indicator_only = allow_sample
-                && scene.osd.is_some() && state.shell.panel_hidden
-                && state.shell.panel_only_except_indicator()
-                && state.shell.focus.panel.is_none() && !state.shell.recording;
-            let panel_only = allow_sample && primary && !fullscreen
-                && state.shell.sampled_panel_only() && !scene.panel_hidden
+            // Fullscreen describes the live stack. A direct cycle can put a
+            // floating candidate over that fullscreen root in the snapshot.
+            // Sample the whole projected stack and keep it off direct scanout.
+            let cycling = state.shell.switcher.as_ref().is_some_and(|sw| sw.direct.is_some());
+            let sample_stack = allow_sample && (!fullscreen || cycling);
+            let simple_shell = allow_sample && state.shell.sampled_panel_only()
                 && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
+            let hidden_overlay = simple_shell && scene.panel_hidden && state.shell.focus.panel.is_none()
+                && (scene.osd.is_some() || cycling);
+            let panel_only = simple_shell && primary && !fullscreen && !scene.panel_hidden;
             let needs_filter = panel_only && scene.blur_enabled && scene.panel_blur_visible();
             let panel_filter = needs_filter.then(|| crate::effects::panel_filter(&scene.config, scale as f32)).flatten();
             let panel_only = panel_only && (!needs_filter || panel_filter.is_some());
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
                 && scene.tiling == Default::default()
-                && (scene.shell_layer_empty || indicator_only || panel_only) && !state.capture.recording()
+                && (scene.shell_layer_empty || hidden_overlay || panel_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && ((scene.cycle_border.is_none() && scene.focus_border.is_none())
-                    || (allow_sample && !fullscreen));
-            let direct = scene.windows.first().filter(|_| eligible && fullscreen && scene.shell_layer_empty
+                    || sample_stack);
+            let direct = scene.windows.first().filter(|_| eligible && fullscreen && !cycling && scene.shell_layer_empty
                 && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
             let sampled_client = (eligible && allow_sample).then_some(()).and_then(|_| {
-                if !fullscreen {
+                if sample_stack {
                     let panel = if panel_only {
                         let raster = buffer.as_ref()?.memory().size();
                         Some((smithay::utils::Rectangle::from_size((raster.w, raster.h).into()), scene.revision))

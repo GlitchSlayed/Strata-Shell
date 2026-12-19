@@ -619,3 +619,9 @@ Compare the outline and scale with the last presented values. Repair the old and
 ### ADR 076 — Sample direct window-cycle previews
 
 Direct cycling reorders the captured desktop without a popup. Allow this on sampled non-fullscreen desktops while keeping snapshot reuse disabled throughout selection. Resolve the cycle outline before the ordinary focus outline in both renderers. Use the square accent outline and configured cycle width during selection, then damage both old and new outline bounds on cancel or accept. Popup switchers and fullscreen previews retain their previous paths.
+
+### ADR 077 — Compose fullscreen cycle previews from the projected stack
+
+Fullscreen eligibility describes the live front window. The cycle snapshot can temporarily raise a floating, maximized or fullscreen candidate above it. Block direct scanout during direct cycling and sample the complete projected stack with its original black or wallpaper backing. Keep the panel hidden until the live selection changes. After cancellation the ordinary fullscreen path can resume.
+
+A window can briefly report empty geometry while mapping. Skip empty outlines and repair the full visible extent of thin windows before constructing any inset rectangle. This avoids negative Smithay sizes during damage calculation.

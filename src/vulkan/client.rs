@@ -132,6 +132,36 @@ fn fullscreen_shm_staging_is_bounded_and_checked() {
     }
 }
 
+fn damage_outline(damage: &mut DamageSet, output: Region, outer: Region, inset: i32) {
+    // A newly mapped window can still have empty geometry. Smithay sizes
+    // must be nonnegative even when the inner rectangle would be discarded.
+    if outer.is_empty() { return; }
+    let Some(visible) = outer.intersection(output) else { return };
+    if outer.size.w.min(outer.size.h) <= 2 * inset {
+        damage.add(visible);
+        return;
+    }
+    let inner = Region::new(
+        (outer.loc.x + inset, outer.loc.y + inset).into(),
+        (outer.size.w - 2 * inset, outer.size.h - 2 * inset).into(),
+    );
+    for edge in visible.subtract_rect(inner) { damage.add(edge); }
+}
+
+#[test]
+fn outline_damage_handles_empty_and_thin_windows_before_insetting() {
+    let output = Region::from_size((100, 80).into());
+    let mut damage = DamageSet::default();
+    damage_outline(&mut damage, output, Region::default(), 20);
+    assert_eq!(damage.pixels(), 0);
+    let narrow = Region::new((-3, 5).into(), (8, 60).into());
+    damage_outline(&mut damage, output, narrow, 20);
+    assert_eq!(damage.pixels(), 5 * 60);
+    let mut damage = DamageSet::default();
+    damage_outline(&mut damage, output, output, 5);
+    assert_eq!(damage.pixels(), 100 * 80 - 90 * 70);
+}
+
 #[derive(Default)]
 pub(super) struct ClientCache {
     shm: Option<ShmUpload>,
@@ -496,15 +526,7 @@ impl ClientCache {
                 let (x, y, w, h) = crate::output_scale::rect(outline.bounds, scale);
                 let width = outline.stroke.unwrap().1;
                 let inset = ((width + outline.radius) * scale as f32).ceil() as i32 + 1;
-                let outer = Region::new((x, y).into(), (w, h).into());
-                let inner = Region::new((x + inset, y + inset).into(), (w - 2 * inset, h - 2 * inset).into());
-                if let Some(visible) = outer.intersection(output) {
-                    if inner.is_empty() {
-                        damage.add(visible);
-                    } else {
-                        for edge in visible.subtract_rect(inner) { damage.add(edge); }
-                    }
-                }
+                damage_outline(&mut damage, output, Region::new((x, y).into(), (w, h).into()), inset);
             }
         }
         let panel_changed = self.blur != scene.blur || self.gradient != scene.gradient || self.panel != scene.panel;
