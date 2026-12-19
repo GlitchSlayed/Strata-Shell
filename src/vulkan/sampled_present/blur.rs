@@ -75,6 +75,19 @@ impl Band {
         {
             use crate::effects::PanelEffect;
             let (params, control) = match stage {
+                PanelEffect::Derivative(p) => (
+                    [p.operation as f32, panel.output_height as f32, 0., 0.],
+                    [6., p.opacity_factor, 0., 0.],
+                ),
+                PanelEffect::Corner(radii) => (
+                    [
+                        self.extent().width as f32,
+                        panel.height as f32,
+                        radii[0],
+                        radii[1],
+                    ],
+                    [7., 0., 0., 0.],
+                ),
                 PanelEffect::Scale {
                     factor,
                     mode,

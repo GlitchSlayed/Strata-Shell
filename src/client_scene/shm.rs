@@ -188,7 +188,9 @@ impl PanelBlur {
     pub fn local_halo(&self) -> Option<i32> {
         let mut halo = 0;
         for stage in &self.effects {
-            if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
+            if matches!(stage, crate::effects::PanelEffect::Derivative(_)) {
+                halo += 1;
+            } else if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
                 if !compact { return None; }
                 if mode.is_some() { halo += factor - 1; }
             }
@@ -202,7 +204,10 @@ impl PanelBlur {
         let mut rows = self.height;
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
-            if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
+            if let crate::effects::PanelEffect::Derivative(p) = stage {
+                // The forward difference only samples above and to the right.
+                if p.operation != 0 { rows = (rows + 1).min(self.output_height); }
+            } else if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
                 rows = if !compact {
                     self.output_height
                 } else if mode.is_none() {

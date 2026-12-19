@@ -213,6 +213,8 @@ fn pipeline(config: &Config, target: BlurTarget) -> Pipeline<'_> {
 // pixelize stage expands to the same two passes as the GLES pipeline.
 #[derive(Clone, PartialEq)]
 pub(crate) enum PanelEffect {
+    Derivative(crate::pipeline::Derivative),
+    Corner([f32; 2]),
     Color(crate::pipeline::Color),
     Luminosity(crate::pipeline::Luminosity),
     RgbToHsl(f32),
@@ -222,7 +224,7 @@ pub(crate) enum PanelEffect {
 
 pub(crate) const PANEL_EFFECT_LIMIT: usize = 32;
 
-pub(crate) fn panel_gaussian(config: &Config) -> Option<(f32, Vec<PanelEffect>)> {
+pub(crate) fn panel_gaussian(config: &Config, scale: f32) -> Option<(f32, Vec<PanelEffect>)> {
     use crate::pipeline::Stage;
     let pipe = pipeline(config, BlurTarget::Panel);
     if pipe.method != BlurMethod::Gaussian || pipe.stages.len() > PANEL_EFFECT_LIMIT {
@@ -231,6 +233,14 @@ pub(crate) fn panel_gaussian(config: &Config) -> Option<(f32, Vec<PanelEffect>)>
     let mut stages = Vec::new();
     for stage in pipe.active() {
         let pass = match stage {
+            Stage::Derivative(p) => PanelEffect::Derivative(p.clone()),
+            Stage::Corner(p) => {
+                let radius = if p.straight_corners { 0. } else { p.radius * scale };
+                PanelEffect::Corner([
+                    if p.corners_top { radius } else { 0. },
+                    if p.corners_bottom { radius } else { 0. },
+                ])
+            }
             Stage::Color(p) => PanelEffect::Color(p.clone()),
             Stage::Luminosity(p) => PanelEffect::Luminosity(p.clone()),
             Stage::RgbToHsl(p) => PanelEffect::RgbToHsl(p.opacity_factor),

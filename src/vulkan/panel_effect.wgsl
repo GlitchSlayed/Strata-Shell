@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale}.
+// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale,derivative,corner-mask}.
 // Match the existing effect names and value-based saturation convention.
 struct Vertex {
     @builtin(position) position: vec4<f32>,
@@ -92,8 +92,54 @@ fn scaled(pixel: vec2<i32>, p: vec4<f32>, down: bool) -> vec4<f32> {
     return sum / total;
 }
 
-fn color_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
+// The GLES texture's positive y points up. Test the real output boundary,
+// since the intermediate strip can end just below the last required row.
+fn edge_response(at: vec2<i32>, center: vec3<f32>, operation: i32, height: i32) -> vec3<f32> {
+    let last = vec2<i32>(i32(textureDimensions(image).x) - 1, height - 1);
+    let dx = vec2<i32>(1, 0);
+    let dy = vec2<i32>(0, 1);
+    let zero = vec2<i32>(0);
+    let up = textureLoad(image, max(at - dy, zero), 0).rgb;
+    let right = textureLoad(image, min(at + dx, last), 0).rgb;
+    let missing = at.y == 0 || at.x == last.x;
+    if operation == 0 {
+        return select(up - center + right - center, vec3<f32>(0.0), missing);
+    }
+    let down = textureLoad(image, min(at + dy, last), 0).rgb;
+    let left = textureLoad(image, max(at - dx, zero), 0).rgb;
+    if operation == 1 {
+        return select((up - down + right - left) * 0.5, vec3<f32>(0.0),
+                      missing || at.y == last.y || at.x == 0);
+    }
+    return -4.0 * center + up + down + right + left;
+}
+
+// The profile mask is independent of the final panel silhouette. Preserve
+// the original panel bounds even when a later pass needs additional rows.
+fn mask_coverage(position: vec2<f32>, shape: vec4<f32>) -> f32 {
+    let half_size = 0.5 * shape.xy;
+    let point = position - half_size;
+    let radius = min(select(shape.w, shape.z, point.y < 0.0), min(half_size.x, half_size.y));
+    let q = abs(point) - half_size + radius;
+    let outside = max(q, vec2<f32>(0.0));
+    let len = length(outside);
+    let distance = len + min(max(q.x, q.y), 0.0) - radius;
+    let axis = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let normal = select(axis, outside / max(len, 0.0001), len > 0.0001);
+    let width = max(dot(abs(normal * sign(point)), vec2<f32>(1.0)), 0.0001);
+    return 1.0 - smoothstep(-0.5 * width, 0.5 * width, distance);
+}
+
+fn apply_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
     let op = i32(input.control.x);
+    if op == 7 {
+        return c * mask_coverage(input.position.xy, input.params);
+    }
+    if op == 6 {
+        let response = edge_response(vec2<i32>(input.position.xy), c.rgb,
+                                     i32(input.params.x), i32(input.params.y));
+        return vec4<f32>(saturate(mix(c.rgb, response, input.control.y)), c.a);
+    }
     if op == 4 || op == 5 {
         let value = scaled(vec2<i32>(input.position.xy), input.params, op == 4);
         return mix(c, value, input.control.y);
@@ -118,7 +164,7 @@ fn color_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
 @fragment
 fn fragment(input: Vertex) -> @location(0) vec4<f32> {
     let c = textureLoad(image, vec2<i32>(input.position.xy), 0);
-    let value = color_effect(input, c);
+    let value = apply_effect(input, c);
     let half_size = 0.5 * input.shape.xy;
     let radius = select(input.shape.w, input.shape.z, input.position.y < half_size.y);
     let q = abs(input.position.xy - half_size) - half_size + radius;

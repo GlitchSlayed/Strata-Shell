@@ -561,3 +561,9 @@ Alternate the two strip images after the vertical pass. Store each intermediate 
 Pixelization expands into downscale and upscale passes. Preserve the GLES lower-left block origin, partial edge blocks, sampling weights and per-pass opacity. Use integer division in Vulkan and pixel centers in GLES to keep exact block boundaries stable on drivers that approximate division with a reciprocal. This can correct a one-pixel shift at block edges in existing GLES profiles.
 
 For a full-opacity pair, walk backward from the visible panel to resolve each pass's required rows. Store the reduced rows at the top of the temporary image. Expand client damage and the Gaussian input strip by at most one block minus one pixel per pair. Standalone scales and fractional mixes can read distant desktop rows. They conservatively use full-height intermediates and invalidate the panel on any desktop damage. Profiles still allow 32 configured stages, with room for 64 scale passes.
+
+### ADR 067 — Track derivative neighbors and profile masks in panel effects
+
+Each derivative expands the damage footprint by one device pixel. The centered difference and Laplacian request an additional input row below their output. The forward difference reads upward and rightward, accounting for the inverted GLES texture axis. The first two operations zero incomplete neighborhoods. The Laplacian clamps missing neighbors to the edge texel. Explicit texel-center clamping also corrects opposite-edge sampling on GLES intermediates with repeat wrapping.
+
+A profile corner stage applies its own scaled top and bottom radii at its position in the chain. Its bounds stay at the panel height even when a subsequent filter needs more rows. The final panel silhouette remains independent of this mask.

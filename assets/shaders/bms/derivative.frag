@@ -25,7 +25,11 @@ uniform float height;
 uniform float opacity_factor;
 
 vec4 get_texture_at_position(vec2 pixel) {
-    return bms_texture2D(tex, (pixel + vec2(0.5)) / vec2(width, height));
+    // Keep Laplacian neighbors on texel centers even when the intermediate
+    // sampler wraps at normalized coordinates 0 and 1.
+    vec2 size = vec2(width, height);
+    vec2 at = clamp(pixel, vec2(0.0), size - 1.0);
+    return bms_texture2D(tex, (at + vec2(0.5)) / size);
 }
 
 vec4 try_get_texture_at_position(vec2 position, inout int count) {
