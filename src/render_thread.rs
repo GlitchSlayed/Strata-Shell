@@ -427,7 +427,7 @@ impl Worker {
                     let wake = if render.animate {
                         Some(period.saturating_sub(frame_start.elapsed()))
                     } else {
-                        render.osd_deadline.map(|t| t.saturating_duration_since(Instant::now()))
+                        render.animation_deadline.map(|t| t.saturating_duration_since(Instant::now()))
                     };
                     let wake = match render.trial.as_ref().and_then(display_modes::Trial::deadline) {
                         Some(deadline) => {let until=deadline.saturating_duration_since(Instant::now()); Some(wake.map_or(until,|w|w.min(until)))},
@@ -463,7 +463,7 @@ impl Worker {
                             request.finish(valid);
                             // Sustained imports must still service the independent animation clock.
                             if !(render.animate && frame_start.elapsed() >= period
-                                || render.osd_deadline.is_some_and(|t| Instant::now() >= t)) {
+                                || render.animation_deadline.is_some_and(|t| Instant::now() >= t)) {
                                 continue;
                             }
                             FrameOrigin::Animation
@@ -507,6 +507,8 @@ struct Render {
     gpu_trace: Option<Box<crate::gpu_trace::GpuTrace>>,
     prepared_clients: crate::client_scene::PreparedClients,
     retained: Option<(Box<Desktop>, Size<i32, Physical>)>,
+    #[cfg(feature = "vulkan")]
+    panel_waves: crate::effects::PanelWaves,
     animate: bool,
     stage: crate::scene_motion::Stage,
     backend: crate::presentation::Graphics,
@@ -520,7 +522,7 @@ struct Render {
     opaque_panel_revision: Option<u64>,
     last_osd: Option<(Instant, u8, crate::output_damage::Region)>,
     output_damage: crate::output_damage::DamageHistory,
-    osd_deadline: Option<Instant>,
+    animation_deadline: Option<Instant>,
     last: Option<(Option<u64>, Size<i32, Physical>)>,
     view: Option<OutputView>,
 }
@@ -556,6 +558,8 @@ impl Render {
             images: crate::image_effect::Images::new(wake_assets),
             retained: None,
             prepared_clients: Default::default(),
+            #[cfg(feature = "vulkan")]
+            panel_waves: Default::default(),
             animate: false,
             stage: Default::default(),
             trace,
@@ -571,7 +575,7 @@ impl Render {
             opaque_panel_revision: None,
             last_osd: None,
             output_damage: Default::default(),
-            osd_deadline: None,
+            animation_deadline: None,
             last: None,
             view: None,
         }, software_renderer))
@@ -609,19 +613,29 @@ impl Render {
         if self.backend.window_size() != size {
             self.release_client_elements();
             self.prepared_clients = Default::default();
-            self.osd_deadline = None;
+            self.animation_deadline = None;
             self.animate = false;
             return Ok(());
         }
         self.draw_desktop(desktop, size, origin, false, false)?;
         Ok(())
     }
+    #[cfg(feature = "vulkan")]
+    fn retain_sampled(&mut self, desktop: Box<Desktop>, size: Size<i32, Physical>,
+        fading: bool, deadline: Option<Instant>) {
+        // Indicator fades run at output cadence. Waves and holds only wake
+        // at their next deadline, including after a skipped presentation.
+        self.animate = fading;
+        self.animation_deadline = deadline;
+        self.retained = (fading || deadline.is_some()).then_some((desktop, size));
+    }
+
     fn discard_desktop(&mut self) {
         self.retained = None;
         self.overlay_texture = Default::default();
         self.banner_underlay_texture = Default::default();
         self.lens = Default::default();
-        self.osd_deadline = None;
+        self.animation_deadline = None;
         self.last_osd = None;
         self.opaque_panel_revision = None;
         self.indicator_presented = false;
@@ -650,6 +664,10 @@ impl Render {
                     native.set_adaptive_sync(request.adaptive_sync);
                 }
             }
+        }
+        #[cfg(feature = "vulkan")]
+        if !matches!(&request.content, Content::Desktop(_)) {
+            self.panel_waves = Default::default();
         }
         let desktop = match request.content {
             Content::Offline => {
@@ -699,6 +717,11 @@ impl Render {
     ) -> Result<Done, Error> {
         let trace_start = self.trace.as_ref().map(|_| Instant::now());
         let scene = &desktop.scene;
+        #[cfg(feature = "vulkan")]
+        let wave_deadline = self.panel_waves.advance(
+            desktop.sampled_client.as_mut().and_then(|client| client.blur.as_mut()),
+            size.w, scene.animations_enabled, Instant::now(),
+        );
         #[cfg(feature = "vulkan")]
         if let Some(client) = &mut desktop.sampled_client
             && client.backdrop == crate::client_scene::SampledBackdrop::Wallpaper
@@ -753,7 +776,7 @@ impl Render {
                             crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
                     }
                     self.animate = false;
-                    self.osd_deadline = None;
+                    self.animation_deadline = None;
                     self.last_osd = None;
                     self.opaque_panel_revision = None;
                     self.indicator_presented = false;
@@ -778,6 +801,15 @@ impl Render {
         let indicator_frame = indicator.map(|(display, alpha)| {
             (display.started, alpha, display.bounds(size, scene.scale))
         });
+        #[cfg(feature = "vulkan")]
+        let hold = indicator.and_then(|(display, alpha)| {
+            let deadline = display.hold_until();
+            (alpha == 255 && deadline > Instant::now()).then_some(deadline)
+        });
+        #[cfg(feature = "vulkan")]
+        let fading = indicator.is_some() && hold.is_none();
+        #[cfg(feature = "vulkan")]
+        let deadline = hold.into_iter().chain(wave_deadline).min();
         // Dispatch can publish identical snapshots during the hold. Keep
         // the fade deadline and the latest snapshot without a redundant flip.
         #[cfg(feature = "vulkan")]
@@ -799,9 +831,7 @@ impl Render {
                 ));
             }
             self.record_skipped(origin, scene.mode, scene.scale, trace_start, trace_start, trace_start, &[], Default::default());
-            if indicator.is_some() {
-                self.retained = Some((desktop, size));
-            }
+            self.retain_sampled(desktop, size, fading, deadline);
             return Ok(done);
         }
         #[cfg(feature = "vulkan")]
@@ -874,16 +904,13 @@ impl Render {
                     self.stop_trace();
                 }
             }
-            if let Some((display, alpha)) = indicator {
+            if indicator.is_some() {
                 if self.trace.is_some() && !was_indicator {
                     eprintln!("Vulkan indicator foreground presented");
                 }
                 self.indicator_presented = true;
-                let hold = display.hold_until();
-                self.osd_deadline = (alpha == 255 && hold > Instant::now()).then_some(hold);
-                self.animate = self.osd_deadline.is_none();
-                self.retained = Some((desktop, size));
             }
+            self.retain_sampled(desktop, size, fading, deadline);
             return Ok(done);
         }
         if let crate::presentation::Graphics::Kms(native) = &mut self.backend {
@@ -982,7 +1009,7 @@ impl Render {
         let osd_frame = osd.map(|(d, alpha)| (d.started, alpha, d.bounds(size, scene.scale)));
         let osd_changed = self.last_osd != osd_frame;
         self.last_osd = osd_frame;
-        self.osd_deadline = osd.and_then(|(display, alpha)| {
+        self.animation_deadline = osd.and_then(|(display, alpha)| {
             let hold = display.hold_until();
             (alpha == 255 && hold > now).then_some(hold)
         });
@@ -990,7 +1017,7 @@ impl Render {
             || self.transitions.active()
             || desktop.motion.is_some_and(|m| m.moving(now))
             || blur.animating(scene);
-        self.animate = scene_animating || (osd.is_some() && self.osd_deadline.is_none());
+        self.animate = scene_animating || (osd.is_some() && self.animation_deadline.is_none());
         let scene_done = trace_start.map(|_| Instant::now());
         let transition = self.transitions.frame(scene.config.animation_speed);
         let popup_footprint = transition.footprint(scene.scale, rect);

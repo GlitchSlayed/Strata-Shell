@@ -155,6 +155,55 @@ impl WaveMotion {
         old != (self.phase, self.extent)
     }
 }
+#[cfg(feature = "vulkan")]
+#[derive(Default)]
+pub(crate) struct PanelWaves {
+    last_tick: Option<std::time::Instant>,
+    waves: Vec<(crate::pipeline::Wave, WaveMotion)>,
+}
+
+#[cfg(feature = "vulkan")]
+impl PanelWaves {
+    pub fn advance(&mut self, panel: Option<&mut crate::client_scene::PanelBlur>, width: i32,
+        animate: bool, now: std::time::Instant) -> Option<std::time::Instant> {
+        let Some(panel) = panel.filter(|p| p.first_wave().is_some()) else {
+            self.waves.clear();
+            self.last_tick = None;
+            return None;
+        };
+        let period = std::time::Duration::from_secs_f64(1. / 30.);
+        let delta = self.last_tick.map_or(std::time::Duration::ZERO, |last| now.saturating_duration_since(last));
+        let tick = self.last_tick.is_none() || delta >= period;
+        if tick { self.last_tick = Some(now); }
+        panel.motion.clear();
+        let mut active = false;
+        for stage in &panel.effects {
+            let PanelEffect::Wave(p) = stage else { continue };
+            let index = panel.motion.len();
+            if index == self.waves.len() {
+                self.waves.push((p.clone(), WaveMotion::default()));
+            }
+            let (config, motion) = &mut self.waves[index];
+            if config != p {
+                *config = p.clone();
+                *motion = WaveMotion::default();
+            }
+            motion.advance(p, (0, 0, width, panel.height), if tick { delta.as_secs_f32() } else { 0. }, animate);
+            panel.motion.push((motion.phase, motion.extent));
+            active |= p.flow_animation_enabled && p.flow_speed_factor != 0.
+                || motion.extent != motion.to && motion.progress < 1.;
+        }
+        self.waves.truncate(panel.motion.len());
+        if animate && active {
+            Some(self.last_tick.unwrap() + period)
+        } else {
+            // Resuming after reduced motion must not advance by the idle interval.
+            self.last_tick = None;
+            None
+        }
+    }
+}
+
 struct Filtered {
     folder_surface: bool,
     owner: Option<BlurTarget>,
@@ -222,6 +271,7 @@ pub(crate) struct PanelKawase {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum PanelEffect {
+    Wave(crate::pipeline::Wave),
     Kawase(PanelKawase),
     Noise(crate::pipeline::Noise),
     Derivative(crate::pipeline::Derivative),
@@ -255,6 +305,7 @@ pub(crate) fn panel_filter(config: &Config, scale: f32) -> Option<(BlurMethod, f
                             if p.corners_bottom { radius } else { 0. }],
                 })
             }
+            Stage::Wave(p) => PanelEffect::Wave(p.clone()),
             Stage::Noise(p) => PanelEffect::Noise(p.clone()),
             Stage::Derivative(p) => PanelEffect::Derivative(p.clone()),
             Stage::Corner(p) => {
@@ -1387,6 +1438,29 @@ impl Blur {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn panel_wave_deadline_pauses_and_resumes_without_jumping() {
+        use std::time::{Duration, Instant};
+        let mut clock = PanelWaves::default();
+        let mut panel = crate::client_scene::PanelBlur {
+            motion: Vec::new(), method: BlurMethod::Gaussian, radius: 8.,
+            output_height: 800, height: 40, radii: [0.; 2],
+            effects: vec![PanelEffect::Wave(Default::default())],
+        };
+        let now = Instant::now();
+        let next = clock.advance(Some(&mut panel), 1280, true, now).unwrap();
+        assert_eq!(panel.motion, [(0., 1280.)]);
+        assert_eq!(clock.advance(Some(&mut panel), 1280, true, now + Duration::from_millis(5)), Some(next));
+        clock.advance(Some(&mut panel), 1280, true, next);
+        let phase = panel.motion[0].0;
+        assert!(phase > 0.);
+        assert_eq!(clock.advance(Some(&mut panel), 1280, false, next), None);
+        assert!(clock.advance(Some(&mut panel), 1280, true, next + Duration::from_secs(60)).is_some());
+        assert_eq!(panel.motion[0].0, phase);
+        assert_eq!(clock.advance(None, 1280, true, next), None);
+    }
+
     #[test]
     #[ignore = "requires an EGL device with a GLES renderer"]
     fn output_changes_preserve_programs_and_replace_only_changed_targets() {

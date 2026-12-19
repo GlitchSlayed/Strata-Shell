@@ -138,7 +138,7 @@ impl Render {
         self.output_damage = Default::default();
         self.retained = None;
         self.animate = false;
-        self.osd_deadline = None;
+        self.animation_deadline = None;
         Ok(())
     }
     pub(super) fn expire_mode(&mut self) {

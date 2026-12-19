@@ -457,7 +457,7 @@ impl ClientCache {
         // panel text and indicator fades can reuse the last filtered image.
         if let Some(panel) = &scene.blur {
             let bounds = (0, 0, scene.output_size.w, panel.height);
-            let mut invalidate = self.blur.as_ref() != Some(panel);
+            let mut invalidate = self.blur.as_ref().is_none_or(|old| !old.same_filter(panel));
             let halo = panel.local_halo();
             for &dirty in damage.clone().as_slice() {
                 let Some(extra) = halo else {
@@ -470,8 +470,9 @@ impl ClientCache {
                     damage.add(Region::new((x, y).into(), (w, h).into()));
                 }
             }
-            if invalidate && let Some(band) = &mut self.band {
-                band.valid = false;
+            if let Some(band) = &mut self.band {
+                if invalidate { band.wave_ready = false; }
+                if invalidate || self.blur.as_ref() != Some(panel) { band.valid = false; }
             }
         } else {
             self.band = None;
@@ -512,6 +513,7 @@ impl ClientCache {
         // A failed submission or flip must never publish new cache contents.
         if let Some(band) = &mut self.band {
             band.valid = scene.blur.is_some();
+            band.wave_ready = scene.blur.as_ref().is_some_and(|p| p.first_wave().is_some());
         }
         self.layer_stamps = next;
     }

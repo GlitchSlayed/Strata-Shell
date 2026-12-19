@@ -175,6 +175,7 @@ fn partial_coverage_requires_an_explicit_fullscreen_clear() {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PanelBlur {
+    pub motion: Vec<(f32, f32)>,
     pub method: crate::config::BlurMethod,
     pub effects: Vec<crate::effects::PanelEffect>,
     pub output_height: i32,
@@ -184,6 +185,15 @@ pub(crate) struct PanelBlur {
 }
 
 impl PanelBlur {
+    pub fn first_wave(&self) -> Option<usize> {
+        self.effects.iter().position(|stage| matches!(stage, crate::effects::PanelEffect::Wave(_)))
+    }
+
+    pub fn same_filter(&self, other: &Self) -> bool {
+        self.method == other.method && self.radius == other.radius && self.height == other.height
+            && self.output_height == other.output_height && self.radii == other.radii && self.effects == other.effects
+    }
+
     pub const MAX_LEVELS: usize = 16;
 
     pub fn pyramid(&self) -> Option<(usize, f32)> {
@@ -217,6 +227,8 @@ impl PanelBlur {
     // A compact pair moves each pixel within its block. Standalone scaling
     // and fractional blends can instead depend on a distant output row.
     pub fn local_halo(&self) -> Option<i32> {
+        // A displaced sample can reach anywhere on the desktop.
+        if self.first_wave().is_some() { return None; }
         let mut halo = 0;
         for stage in &self.effects {
             if let crate::effects::PanelEffect::Kawase(p) = stage {
@@ -237,7 +249,9 @@ impl PanelBlur {
         let mut rows = self.height;
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
-            if let crate::effects::PanelEffect::Kawase(p) = stage {
+            if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
+                rows = self.output_height;
+            } else if let crate::effects::PanelEffect::Kawase(p) = stage {
                 rows = (rows + Self::pyramid_halo(p.levels)).min(self.output_height);
             } else if let crate::effects::PanelEffect::Derivative(p) = stage {
                 // The forward difference only samples above and to the right.

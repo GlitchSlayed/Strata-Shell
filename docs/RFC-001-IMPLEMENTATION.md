@@ -579,3 +579,9 @@ Noise uses bottom-origin output pixel centers so its pattern remains stationary 
 A panel can apply ordered Dual Kawase stages after either base filter. Extract each stage's scaled radius, fractional blend, brightness, opacity and corner radii. Walk backward through the stages to include the combined sampling footprint in the strip and damage calculation. Reserve space for the configured pass limit, including a single output pass for zero-radius effects.
 
 Use one pyramid per output sized to the deepest request. Allocate an additional parent-sized image only for depths that need a fractional return pass. Preserve the current input until the last upsample resolves brightness and opacity, adds the profile dither and applies the profile mask. Exchange the two strip images once per completed stage. The independent panel silhouette is applied at the end.
+
+### ADR 070 — Advance panel waves on the output worker
+
+Use the shared wave phase and resize easing on the render thread. Limit wave updates to 30 Hz, schedule the earlier of the next wave tick and indicator hold expiry, and retain output-cadence fades. Stop the wave timer when motion is disabled or settled and clear it on lock and disconnect. Retained frames use the existing presentation path without advancing dispatch callbacks.
+
+Wave displacement can address distant pixels. Allocate full-height intermediates for these profiles and conservatively invalidate the input on desktop damage. Preserve the input to the first wave in a separate GPU image until the desktop or filter configuration changes. Phase-only updates start with the first wave and replay subsequent stages, including the final panel silhouette. Publish cache validity after successful presentation. The additional full-height image increases memory usage for wave profiles.

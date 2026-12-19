@@ -7,6 +7,8 @@ mod pyramid;
 
 pub(in crate::vulkan) struct Band {
     pyramid: Option<pyramid::Pyramid>,
+    wave: Option<(Source, Pipeline)>,
+    pub(in crate::vulkan) wave_ready: bool,
     pub(in crate::vulkan) valid: bool,
     // The vertical pass overwrites the raw scene after its last read.
     raw: Source,
@@ -29,6 +31,7 @@ impl Band {
         panel: &PanelBlur,
     ) -> bool {
         self.extent() == size
+            && self.wave.is_some() == panel.first_wave().is_some()
             && self.gaussian.is_some() == panel.pyramid().is_none()
             && match (&self.pyramid, levels) {
                 (Some(p), Some(count)) => p.matches(count, panel),
@@ -48,6 +51,15 @@ impl Band {
         let raw = Source::attachment(gpu, device, size, format)?;
         Ok(Self {
             valid: false,
+            wave_ready: false,
+            wave: if panel.first_wave().is_some() {
+                Some((
+                    Source::attachment(gpu, device, size, format)?,
+                    Pipeline::wave(device, format, raw.layout)?,
+                ))
+            } else {
+                None
+            },
             texture: Pipeline::sampled(device, format, raw.layout, Blend::Over)?,
             solid: Pipeline::solid(device, format)?,
             effect: Pipeline::panel_effect(device, format, raw.layout)?,
@@ -106,11 +118,40 @@ impl Band {
             pack(vertical, self.extent(), panel, Some(heights[0]));
         }
         let mut remaining = stages;
+        let mut motion = panel.motion.iter();
         for (i, stage) in panel.effects.iter().enumerate() {
             use crate::effects::PanelEffect;
             let (record, rest) = remaining.split_at_mut(stage_bytes(stage));
             remaining = rest;
             let (params, control) = match stage {
+                PanelEffect::Wave(p) => {
+                    let &(phase, extent) = motion.next().unwrap();
+                    let radii = if i + 1 == panel.effects.len() {
+                        panel.radii
+                    } else {
+                        [0.; 2]
+                    };
+                    super::super::quad::pack(
+                        record,
+                        [
+                            [
+                                self.extent().width as f32,
+                                panel.height as f32,
+                                radii[0],
+                                radii[1],
+                            ],
+                            [
+                                p.frequency / 100.,
+                                p.amplitude / 100.,
+                                p.octaves as f32,
+                                p.vapor_octaves as f32,
+                            ],
+                            [p.vapor_speed, p.zoom, p.grain / 100., p.dispersion / 100.],
+                            [p.saturation, p.brightness, phase, extent],
+                        ],
+                    );
+                    continue;
+                }
                 PanelEffect::Kawase(p) => {
                     self.pyramid.as_ref().unwrap().pack(
                         record,
@@ -202,58 +243,72 @@ impl Band {
     ) {
         let start = offset - bytes(panel);
         let clip = vk::Rect2D::default().extent(self.extent());
-        // Keep the original viewport so clipped windows sample the same texels.
-        render(device, cmd, &self.raw, || {
-            for (i, layer) in desktop.iter().enumerate() {
-                let pipeline = if let Some(source) = layer.source() {
-                    self.texture.bind_source(cmd, source.set);
-                    &self.texture
-                } else {
-                    &self.solid
-                };
-                pipeline.draw(
-                    cmd,
-                    output,
-                    clip,
-                    buffer,
-                    (offset + i * TEXTURE_STRIDE) as u64,
-                    1,
-                );
+        // Preserve the input to the first wave across animation ticks.
+        let first = panel.first_wave();
+        let image = |index| {
+            if first == Some(index) {
+                &self.wave.as_ref().unwrap().0
+            } else {
+                self.images(index).0
             }
-        });
-        if let Some((count, _)) = panel.pyramid() {
-            self.pyramid.as_ref().unwrap().record(
-                device,
-                cmd,
-                count,
-                &self.raw,
-                &self.horizontal,
-                buffer,
-                start,
-            );
-        } else {
-            let filter = self.gaussian.as_ref().unwrap();
-            render(device, cmd, &self.horizontal, || {
-                filter.bind_source(cmd, self.raw.set);
-                filter.draw(cmd, self.extent(), clip, buffer, start as u64, 1);
-            });
+        };
+        if !self.wave_ready {
+            // Keep the original viewport so clipped windows sample the same texels.
             render(device, cmd, &self.raw, || {
-                filter.bind_source(cmd, self.horizontal.set);
-                filter.draw(
-                    cmd,
-                    self.extent(),
-                    clip,
-                    buffer,
-                    (start + TEXTURE_STRIDE) as u64,
-                    1,
-                );
+                for (i, layer) in desktop.iter().enumerate() {
+                    let pipeline = if let Some(source) = layer.source() {
+                        self.texture.bind_source(cmd, source.set);
+                        &self.texture
+                    } else {
+                        &self.solid
+                    };
+                    pipeline.draw(
+                        cmd,
+                        output,
+                        clip,
+                        buffer,
+                        (offset + i * TEXTURE_STRIDE) as u64,
+                        1,
+                    );
+                }
             });
+            if let Some((count, _)) = panel.pyramid() {
+                self.pyramid.as_ref().unwrap().record(
+                    device,
+                    cmd,
+                    count,
+                    &self.raw,
+                    image(0),
+                    buffer,
+                    start,
+                );
+            } else {
+                let filter = self.gaussian.as_ref().unwrap();
+                render(device, cmd, &self.horizontal, || {
+                    filter.bind_source(cmd, self.raw.set);
+                    filter.draw(cmd, self.extent(), clip, buffer, start as u64, 1);
+                });
+                render(device, cmd, image(0), || {
+                    filter.bind_source(cmd, self.horizontal.set);
+                    filter.draw(
+                        cmd,
+                        self.extent(),
+                        clip,
+                        buffer,
+                        (start + TEXTURE_STRIDE) as u64,
+                        1,
+                    );
+                });
+            }
         }
         let mut cursor = start + base_passes(panel) * TEXTURE_STRIDE;
         for (i, stage) in panel.effects.iter().enumerate() {
-            let (input, output) = self.images(i);
+            let (input, output) = (image(i), image(i + 1));
             let stage_offset = cursor;
             cursor += stage_bytes(stage);
+            if self.wave_ready && first.is_some_and(|first| i < first) {
+                continue;
+            }
             if let crate::effects::PanelEffect::Kawase(p) = stage {
                 self.pyramid.as_ref().unwrap().record(
                     device,
@@ -269,8 +324,13 @@ impl Band {
             let mut panel_clip = clip;
             panel_clip.extent.height = heights[i + 1] as u32;
             render(device, cmd, output, || {
-                self.effect.bind_source(cmd, input.set);
-                self.effect.draw(
+                let pipeline = if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
+                    &self.wave.as_ref().unwrap().1
+                } else {
+                    &self.effect
+                };
+                pipeline.bind_source(cmd, input.set);
+                pipeline.draw(
                     cmd,
                     self.extent(),
                     panel_clip,
@@ -289,6 +349,7 @@ fn base_passes(panel: &PanelBlur) -> usize {
 
 fn stage_bytes(stage: &crate::effects::PanelEffect) -> usize {
     match stage {
+        crate::effects::PanelEffect::Wave(_) => 64,
         crate::effects::PanelEffect::Kawase(p) => (2 * p.levels).max(1) * TEXTURE_STRIDE,
         _ => TEXTURE_STRIDE,
     }
