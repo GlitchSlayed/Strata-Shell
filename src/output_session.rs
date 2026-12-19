@@ -564,7 +564,7 @@ pub fn init_output(
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
             let panel_only = allow_sample && primary && !fullscreen
-                && state.shell.panel_only_except_indicator() && !scene.panel_hidden
+                && state.shell.sampled_panel_only() && !scene.panel_hidden
                 && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
             let needs_filter = panel_only && scene.blur_enabled && scene.panel_blur_visible();
             let panel_filter = needs_filter.then(|| crate::effects::panel_filter(&scene.config, scale as f32)).flatten();
@@ -574,7 +574,8 @@ pub fn init_output(
                 && scene.tiling == Default::default()
                 && (scene.shell_layer_empty || indicator_only || panel_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
-                && scene.cycle_border.is_none() && (scene.focus_border.is_none() || (allow_sample && !fullscreen));
+                && ((scene.cycle_border.is_none() && scene.focus_border.is_none())
+                    || (allow_sample && !fullscreen));
             let direct = scene.windows.first().filter(|_| eligible && fullscreen && scene.shell_layer_empty
                 && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
@@ -589,7 +590,7 @@ pub fn init_output(
                     let mut stack = scene.clients.as_ref()?.sampled_stack(
                         &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
                     )?;
-                    stack.focus = scene.focus_border.map(|area| (crate::tile_preview::focus_outline(&scene, area), scale));
+                    stack.focus = crate::tile_preview::window_outline(&scene).map(|outline| (outline, scale));
                     if panel.is_some() {
                         use crate::config::PanelSurface;
                         let height = crate::output_scale::px(32, scale).min(size.h);

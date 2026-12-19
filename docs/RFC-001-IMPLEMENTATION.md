@@ -615,3 +615,7 @@ Snap the GLES 1:1 refraction pass to pixel centers before evaluating the lens. W
 Resolve the active window outline from the same logical bounds, accent or custom color, corner setting and width on both renderers. Preserve the full window geometry at output seams. Pack one rounded instance outside the filter input list and draw after panel effects and before foreground sprites. Keep direct scanout and fullscreen sampling ineligible while a focus outline is present.
 
 Compare the outline and scale with the last presented values. Repair the old and new edge strips including rounded corners and antialiasing. Add these after backdrop invalidation so a focus-only change can reuse the filtered desktop. Cycle previews and tiling assistance retain their existing composition paths.
+
+### ADR 076 — Sample direct window-cycle previews
+
+Direct cycling reorders the captured desktop without a popup. Allow this on sampled non-fullscreen desktops while keeping snapshot reuse disabled throughout selection. Resolve the cycle outline before the ordinary focus outline in both renderers. Use the square accent outline and configured cycle width during selection, then damage both old and new outline bounds on cancel or accept. Popup switchers and fullscreen previews retain their previous paths.

@@ -345,18 +345,26 @@ impl Shell {
     }
 
     pub(crate) fn panel_only_except_indicator(&self) -> bool {
-        !self.overview && !self.quick_open && !self.calendar_open && self.banner().is_none() && self.reusable_except_indicator()
+        self.switcher.is_none() && self.sampled_panel_only()
+    }
+
+    // Direct cycling reorders the captured desktop and adds an outline,
+    // without a switcher popup. Never reuse the previous window snapshot.
+    pub(crate) fn sampled_panel_only(&self) -> bool {
+        !self.overview && !self.quick_open && !self.calendar_open && self.banner().is_none()
+            && self.switcher.as_ref().is_none_or(|sw| sw.direct.is_some())
+            && self.no_active_manipulation()
     }
 
     /// Overview layout and panel popovers publish their changes with the shell raster.
     /// Active manipulations still take the full scene path while their targets settle.
     pub fn can_reuse_scene_snapshot(&self) -> bool {
-        self.osd.is_none() && self.reusable_except_indicator()
+        self.osd.is_none() && self.switcher.is_none() && self.no_active_manipulation()
     }
 
-    fn reusable_except_indicator(&self) -> bool {
+    fn no_active_manipulation(&self) -> bool {
         self.preview_drag.is_none() && self.grid_press.is_none() && self.folder_edit.is_none()
-            && self.run_dialog.is_none() && self.switcher.is_none() && self.window_menu.is_none()
+            && self.run_dialog.is_none() && self.window_menu.is_none()
             && self.app_menu.is_none() && self.layout_chooser.is_none() && self.capture_ui.is_none()
             && !self.screen_keyboard.visible && self.tiling_preview == Default::default()
     }

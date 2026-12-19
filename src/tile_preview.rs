@@ -15,18 +15,27 @@ use smithay::{
 };
 use std::time::Instant;
 type Error = Box<dyn std::error::Error>;
-pub(crate) fn focus_outline(s: &Scene, area: Area) -> crate::shell_ui::rounded::Rounded {
+pub(crate) fn window_outline(s: &Scene) -> Option<crate::shell_ui::rounded::Rounded> {
+    if let Some(area) = s.cycle_border {
+        return Some(crate::shell_ui::rounded::Rounded {
+            bounds: (area.loc.x, area.loc.y, area.size.w, area.size.h),
+            radius: 0.,
+            fill: [0; 4],
+            stroke: Some((s.theme.accent, s.theme.switcher.cycle_border_width.clamp(1., 16.))),
+        });
+    }
+    let area = s.focus_border?;
     let options = &s.config.tiling;
     let mut color = s.theme.accent;
     if options.custom_border {
         color[..3].copy_from_slice(&options.border_color);
     }
-    crate::shell_ui::rounded::Rounded {
+    Some(crate::shell_ui::rounded::Rounded {
         bounds: (area.loc.x, area.loc.y, area.size.w, area.size.h),
         radius: if options.round_border { 10. } else { 0. },
         fill: [0; 4],
         stroke: Some((color, options.border_width.max(1) as f32)),
-    }
+    })
 }
 
 pub struct Overlay {
@@ -206,14 +215,11 @@ impl Overlay {
             )?;
             Ok(())
         };
-        if let Some(cycle) = self.cycle {
-            let width = s.theme.switcher.cycle_border_width.clamp(1., 16.);
-            paint(cycle, accent, 1., width, 0., false)?;
-        }
-        if let Some(focus) = self.focus {
-            let outline = focus_outline(s, focus);
+        if let Some(outline) = window_outline(s) {
+            let (x, y, w, h) = outline.bounds;
+            let area = Area::new((x, y).into(), (w, h).into());
             let (color, width) = outline.stroke.unwrap();
-            paint(focus, color.map(|c| f32::from(c) / 255.), 1., width, outline.radius, false)?;
+            paint(area, color.map(|c| f32::from(c) / 255.), 1., width, outline.radius, false)?;
         }
         for &r in &self.preview.zones {
             paint(r, [0.48, 0.48, 0.48, 0.26], 1., 0., 6., false)?;
