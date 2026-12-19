@@ -255,7 +255,8 @@ impl ClientCache {
         if let Some(panel) = &scene.blur {
             let size = vk::Extent2D {
                 width: scene.output_size.w as u32,
-                height: (panel.height + panel.radius.ceil() as i32 + 1).min(scene.output_size.h) as u32,
+                height: (panel.height + panel.local_halo().unwrap_or(scene.output_size.h)
+                    + panel.radius.ceil() as i32 + 1).min(scene.output_size.h) as u32,
             };
             if self.band.as_ref().is_none_or(|band| band.extent() != size) {
                 match Band::new(gpu, device, size) {
@@ -455,8 +456,14 @@ impl ClientCache {
         if let Some(panel) = &scene.blur {
             let bounds = (0, 0, scene.output_size.w, panel.height);
             let mut invalidate = self.blur.as_ref() != Some(panel);
+            let halo = panel.local_halo();
             for &dirty in damage.clone().as_slice() {
-                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius) {
+                let Some(extra) = halo else {
+                    invalidate = true;
+                    damage.add(Region::from_size((scene.output_size.w, panel.height).into()));
+                    break;
+                };
+                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius + extra as f32) {
                     invalidate = true;
                     damage.add(Region::new((x, y).into(), (w, h).into()));
                 }

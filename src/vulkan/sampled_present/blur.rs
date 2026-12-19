@@ -42,7 +42,7 @@ impl Band {
     }
 
     // After the vertical pass the raw attachment holds the filtered panel.
-    // Every subsequent pointwise stage exchanges the two image roles.
+    // Every subsequent stage exchanges the two image roles.
     fn images(&self, index: usize) -> (&Source, &Source) {
         if index % 2 == 0 {
             (&self.raw, &self.horizontal)
@@ -63,11 +63,11 @@ impl Band {
         }
     }
 
-    pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur) {
+    pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur, heights: &[i32]) {
         let (horizontal, rest) = records.split_at_mut(TEXTURE_STRIDE);
         let (vertical, stages) = rest.split_at_mut(TEXTURE_STRIDE);
-        pack(horizontal, self.extent(), panel, false);
-        pack(vertical, self.extent(), panel, true);
+        pack(horizontal, self.extent(), panel, None);
+        pack(vertical, self.extent(), panel, Some(heights[0]));
         for (i, (record, stage)) in stages
             .chunks_exact_mut(TEXTURE_STRIDE)
             .zip(panel.effects.iter())
@@ -75,6 +75,20 @@ impl Band {
         {
             use crate::effects::PanelEffect;
             let (params, control) = match stage {
+                PanelEffect::Scale {
+                    factor,
+                    mode,
+                    opacity,
+                    compact,
+                } => (
+                    [
+                        *factor as f32,
+                        mode.unwrap_or_default() as f32,
+                        panel.output_height as f32,
+                        f32::from(*compact),
+                    ],
+                    [if mode.is_some() { 4. } else { 5. }, *opacity, 0., 0.],
+                ),
                 PanelEffect::Color(p) => (
                     p.color,
                     [0., p.color[3] * p.opacity_factor, p.blend_mode as f32, 0.],
@@ -101,7 +115,7 @@ impl Band {
                 [
                     [
                         self.extent().width as f32,
-                        panel.height as f32,
+                        heights[i + 1] as f32,
                         radii[0],
                         radii[1],
                     ],
@@ -121,6 +135,7 @@ impl Band {
         offset: usize,
         desktop: &[Client<'_>],
         panel: &PanelBlur,
+        heights: &[i32],
     ) {
         let start = offset - bytes(panel);
         let clip = vk::Rect2D::default().extent(self.extent());
@@ -159,9 +174,10 @@ impl Band {
                 1,
             );
         });
-        let panel_clip = self.sample(panel).bounds;
         for i in 0..panel.effects.len() {
             let (input, output) = self.images(i);
+            let mut panel_clip = clip;
+            panel_clip.extent.height = heights[i + 1] as u32;
             render(device, cmd, output, || {
                 self.effect.bind_source(cmd, input.set);
                 self.effect.draw(
@@ -181,9 +197,10 @@ pub(super) fn bytes(panel: &PanelBlur) -> usize {
     (2 + panel.effects.len()) * TEXTURE_STRIDE
 }
 
-fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, vertical: bool) {
+fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, rows: Option<i32>) {
     let step = panel.radius / 12.;
-    let h = panel.height as f32;
+    let vertical = rows.is_some();
+    let h = rows.unwrap_or(output.height as i32) as f32;
     let (bottom, radii, axis) = if vertical {
         (
             2. * h / output.height as f32 - 1.,

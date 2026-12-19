@@ -209,14 +209,15 @@ fn pipeline(config: &Config, target: BlurTarget) -> Pipeline<'_> {
     }
 }
 
-// Pointwise stages preserve the Gaussian dependency footprint. Reject the
-// entire chain if any stage requires another texture or a wider input region.
+// Extract the ordered passes before calculating the input footprint. A
+// pixelize stage expands to the same two passes as the GLES pipeline.
 #[derive(Clone, PartialEq)]
 pub(crate) enum PanelEffect {
     Color(crate::pipeline::Color),
     Luminosity(crate::pipeline::Luminosity),
     RgbToHsl(f32),
     HslToRgb(f32),
+    Scale { factor: i32, mode: Option<i32>, opacity: f32, compact: bool },
 }
 
 pub(crate) const PANEL_EFFECT_LIMIT: usize = 32;
@@ -227,13 +228,30 @@ pub(crate) fn panel_gaussian(config: &Config) -> Option<(f32, Vec<PanelEffect>)>
     if pipe.method != BlurMethod::Gaussian || pipe.stages.len() > PANEL_EFFECT_LIMIT {
         return None;
     }
-    let stages = pipe.active().map(|stage| Some(match stage {
-        Stage::Color(p) => PanelEffect::Color(p.clone()),
-        Stage::Luminosity(p) => PanelEffect::Luminosity(p.clone()),
-        Stage::RgbToHsl(p) => PanelEffect::RgbToHsl(p.opacity_factor),
-        Stage::HslToRgb(p) => PanelEffect::HslToRgb(p.opacity_factor),
-        _ => return None,
-    })).collect::<Option<Vec<_>>>()?;
+    let mut stages = Vec::new();
+    for stage in pipe.active() {
+        let pass = match stage {
+            Stage::Color(p) => PanelEffect::Color(p.clone()),
+            Stage::Luminosity(p) => PanelEffect::Luminosity(p.clone()),
+            Stage::RgbToHsl(p) => PanelEffect::RgbToHsl(p.opacity_factor),
+            Stage::HslToRgb(p) => PanelEffect::HslToRgb(p.opacity_factor),
+            Stage::Pixelize(p) => {
+                let compact = p.opacity_factor == 1.;
+                stages.push(PanelEffect::Scale {
+                    factor: p.factor, mode: Some(p.downsampling_mode), opacity: p.opacity_factor, compact,
+                });
+                PanelEffect::Scale { factor: p.factor, mode: None, opacity: p.opacity_factor, compact }
+            }
+            Stage::Downscale(p) => PanelEffect::Scale {
+                factor: p.divider, mode: Some(p.downsampling_mode), opacity: p.opacity_factor, compact: false,
+            },
+            Stage::Upscale(p) => PanelEffect::Scale {
+                factor: p.factor, mode: None, opacity: p.opacity_factor, compact: false,
+            },
+            _ => return None,
+        };
+        stages.push(pass);
+    }
     Some((pipe.radius, stages))
 }
 

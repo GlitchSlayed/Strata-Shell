@@ -176,9 +176,45 @@ fn partial_coverage_requires_an_explicit_fullscreen_clear() {
 #[derive(Clone, PartialEq)]
 pub(crate) struct PanelBlur {
     pub effects: Vec<crate::effects::PanelEffect>,
+    pub output_height: i32,
     pub height: i32,
     pub radius: f32,
     pub radii: [f32; 2],
+}
+
+impl PanelBlur {
+    // A compact pair moves each pixel within its block. Standalone scaling
+    // and fractional blends can instead depend on a distant output row.
+    pub fn local_halo(&self) -> Option<i32> {
+        let mut halo = 0;
+        for stage in &self.effects {
+            if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
+                if !compact { return None; }
+                if mode.is_some() { halo += factor - 1; }
+            }
+        }
+        Some(halo)
+    }
+
+    // Resolve dependencies backwards in GLES bottom-origin pixel coordinates.
+    // Entry zero is the Gaussian output, followed by each stage's output.
+    pub fn pass_heights(&self) -> Vec<i32> {
+        let mut rows = self.height;
+        let mut heights = vec![rows; self.effects.len() + 1];
+        for (i, stage) in self.effects.iter().enumerate().rev() {
+            if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
+                rows = if !compact {
+                    self.output_height
+                } else if mode.is_none() {
+                    (self.output_height - 1) / factor - (self.output_height - rows) / factor + 1
+                } else {
+                    self.output_height - ((self.output_height - 1) / factor + 1 - rows) * factor
+                };
+            }
+            heights[i] = rows;
+        }
+        heights
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -308,7 +344,7 @@ impl ClientScene {
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
     // Reserve a background, two filter passes, effects and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + crate::effects::PANEL_EFFECT_LIMIT;
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + 2 * crate::effects::PANEL_EFFECT_LIMIT;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())

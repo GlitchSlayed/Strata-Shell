@@ -23,7 +23,9 @@ vec4 sample_pixel(vec2 pos) {
     return texture2D(tex, (clamp(pos, vec2(0.0), size - 1.0) + 0.5) / size);
 }
 vec4 scaled(vec2 pixel) {
-    return sample_pixel(floor(pixel / float(factor)));
+    // Use pixel centers so reciprocal rounding cannot move an exact block
+    // boundary into its left or lower neighbor on GLES drivers.
+    return sample_pixel(floor((pixel + 0.5) / float(factor)));
 }
 void main() {
     vec2 pixel = clamp(floor(v_coords * size), vec2(0.0), size - 1.0);

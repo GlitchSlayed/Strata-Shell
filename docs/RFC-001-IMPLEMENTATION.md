@@ -555,3 +555,9 @@ Invalidate the cache from visible desktop damage reaching the panel, wallpaper c
 Extract active color, luminosity, RGB-to-HSL and HSL-to-RGB stages in profile order. Each stage reads one texel per output pixel, so the existing Gaussian damage footprint still applies. An unsupported active stage sends the entire profile through ordinary composition. Changes in stage order or parameters invalidate the cached result.
 
 Alternate the two strip images after the vertical pass. Store each intermediate in RGBA8 to preserve the existing stage boundaries, apply corner coverage only on the last pass and sample the final image according to pass count. Reserve one instance per stage up to the configuration limit of 32. The shader follows the bundled BMS blend modes and color conversion conventions.
+
+### ADR 066 — Resolve spatial dependencies for panel scaling
+
+Pixelization expands into downscale and upscale passes. Preserve the GLES lower-left block origin, partial edge blocks, sampling weights and per-pass opacity. Use integer division in Vulkan and pixel centers in GLES to keep exact block boundaries stable on drivers that approximate division with a reciprocal. This can correct a one-pixel shift at block edges in existing GLES profiles.
+
+For a full-opacity pair, walk backward from the visible panel to resolve each pass's required rows. Store the reduced rows at the top of the temporary image. Expand client damage and the Gaussian input strip by at most one block minus one pixel per pair. Standalone scales and fractional mixes can read distant desktop rows. They conservatively use full-height intermediates and invalidate the panel on any desktop damage. Profiles still allow 32 configured stages, with room for 64 scale passes.

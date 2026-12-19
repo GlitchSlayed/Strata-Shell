@@ -610,7 +610,7 @@ pub fn init_output(
                             });
                         } else if let Some((radius, effects)) = panel_filter {
                             stack.blur = Some(crate::client_scene::PanelBlur {
-                                height, radii, radius: radius * scale as f32, effects,
+                                height, radii, radius: radius * scale as f32, effects, output_height: size.h,
                             });
                         }
                     }

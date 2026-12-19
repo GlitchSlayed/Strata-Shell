@@ -325,8 +325,9 @@ impl Sampled {
                 return Err("atlas overlaps a client or background instance".into());
             }
         }
+        let heights = filter.map(|(_, _, panel)| panel.pass_heights()).unwrap_or_default();
         if let Some((_, band, panel)) = filter {
-            band.pack(&mut data[filter_offset..offset], panel);
+            band.pack(&mut data[filter_offset..offset], panel, &heights);
         }
         for (record, layer) in data[offset..].chunks_exact_mut(TEXTURE_STRIDE).zip(layers) {
             layer.pack(record, extent);
@@ -352,7 +353,7 @@ impl Sampled {
             batch.prepare(cmd, staging);
         }
         if let Some((desktop, band, panel)) = filter {
-            band.record(device, cmd, extent, slot.staging, offset, desktop, panel);
+            band.record(device, cmd, extent, slot.staging, offset, desktop, panel, &heights);
         }
         unsafe {
             device.cmd_pipeline_barrier2(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb}.
+// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb,downscale,upscale}.
 // Match the existing effect names and value-based saturation convention.
 struct Vertex {
     @builtin(position) position: vec4<f32>,
@@ -59,9 +59,45 @@ fn blend(a: vec3<f32>, b: vec3<f32>, mode: i32) -> vec3<f32> {
     }
 }
 
-@fragment
-fn fragment(input: Vertex) -> @location(0) vec4<f32> {
-    let c = textureLoad(image, vec2<i32>(input.position.xy), 0);
+// The original shaders anchor blocks at the lower left. Compact reductions
+// store the highest block row at y=0, including a partial block at the top.
+fn scaled(pixel: vec2<i32>, p: vec4<f32>, down: bool) -> vec4<f32> {
+    let factor = i32(p.x);
+    let mode = i32(p.y);
+    let height = i32(p.z);
+    let top = height - 1;
+    let reduced_top = select(top, top / factor, p.w > 0.0);
+    if !down {
+        let at = vec2<i32>(pixel.x / factor, reduced_top - (top - pixel.y) / factor);
+        return textureLoad(image, at, 0);
+    }
+    let origin = vec2<i32>(pixel.x, reduced_top - pixel.y) * factor;
+    let size = vec2<i32>(i32(textureDimensions(image).x), height);
+    if any(origin >= size) { return vec4<f32>(0.0); }
+    if mode == 2 {
+        let at = min(origin + factor / 2, size - 1);
+        return textureLoad(image, vec2<i32>(at.x, top - at.y), 0);
+    }
+    let span = min(vec2<i32>(factor), size - origin);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var y = 0; y < span.y; y++) {
+        for (var x = 0; x < span.x; x++) {
+            let weight = select(1.0, f32(1 + factor - abs(factor - x - y)), mode == 1);
+            let at = vec2<i32>(origin.x + x, top - origin.y - y);
+            sum += textureLoad(image, at, 0) * weight;
+            total += weight;
+        }
+    }
+    return sum / total;
+}
+
+fn color_effect(input: Vertex, c: vec4<f32>) -> vec4<f32> {
+    let op = i32(input.control.x);
+    if op == 4 || op == 5 {
+        let value = scaled(vec2<i32>(input.position.xy), input.params, op == 4);
+        return mix(c, value, input.control.y);
+    }
     if c.a <= 0.0 { return c; }
     let rgb = c.rgb / c.a;
     let p = input.params;
@@ -76,10 +112,16 @@ fn fragment(input: Vertex) -> @location(0) vec4<f32> {
         case 3: { result = to_rgb(rgb); }
         default: { result = blend(rgb, p.rgb, i32(input.control.z)); }
     }
+    return vec4<f32>(saturate(mix(rgb, result, input.control.y)) * c.a, c.a);
+}
+
+@fragment
+fn fragment(input: Vertex) -> @location(0) vec4<f32> {
+    let c = textureLoad(image, vec2<i32>(input.position.xy), 0);
+    let value = color_effect(input, c);
     let half_size = 0.5 * input.shape.xy;
     let radius = select(input.shape.w, input.shape.z, input.position.y < half_size.y);
     let q = abs(input.position.xy - half_size) - half_size + radius;
     let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    let alpha = c.a * saturate(0.5 - d);
-    return vec4<f32>(saturate(mix(rgb, result, input.control.y)) * alpha, alpha);
+    return value * saturate(0.5 - d);
 }
