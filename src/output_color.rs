@@ -20,6 +20,14 @@ impl OutputColor {
         self.kelvin.is_some() || self.brightness < 100
     }
 
+    pub(crate) fn gains(self) -> Option<[f32; 4]> {
+        self.kelvin.map(strata_shell::night_light::gains)
+    }
+
+    pub(crate) fn dim(self) -> Option<[f32; 4]> {
+        (self.brightness < 100).then(|| [0., 0., 0., 1. - f32::from(self.brightness) / 100.])
+    }
+
     /// Every pixel in repair was freshly drawn from the unadjusted scene.
     /// Untouched pixels in a recycled output buffer already carry the adjustment.
     pub fn draw(
@@ -28,20 +36,15 @@ impl OutputColor {
         output: Region,
         repair: &[Region],
     ) -> Result<(), GlesError> {
-        if let Some(kelvin) = self.kelvin {
+        if let Some(gains) = self.gains() {
             // The inherent solid draw keeps blending enabled even for opaque colors.
             frame.with_context(|gl| unsafe { gl.BlendFunc(ffi::ZERO, ffi::SRC_COLOR) })?;
-            let drawn = frame.draw_solid(
-                output,
-                repair,
-                strata_shell::night_light::gains(kelvin).into(),
-            );
+            let drawn = frame.draw_solid(output, repair, gains.into());
             frame.with_context(|gl| unsafe { gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA) })?;
             drawn?;
         }
-        if self.brightness < 100 {
-            let alpha = 1. - f32::from(self.brightness) / 100.;
-            frame.draw_solid(output, repair, [0., 0., 0., alpha].into())?;
+        if let Some(dim) = self.dim() {
+            frame.draw_solid(output, repair, dim.into())?;
         }
         Ok(())
     }

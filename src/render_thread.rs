@@ -730,7 +730,7 @@ impl Render {
         if scene.osd.is_none() && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
-            && let Some(presented) = self.backend.present_client(client, size)?
+            && let Some(presented) = self.backend.present_client(client, size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
             let route = if client.backdrop == SampledBackdrop::Letterboxed {
@@ -940,8 +940,9 @@ impl Render {
             }
             (!scene_damage.as_slice().is_empty() && scene_damage.as_slice() != [rect]).then_some(scene_damage)
         } else { None };
-        // Names and icons may be submitted last only when no later shell
-        // effect, color transform, capture or magnifier needs their pixels.
+        // Keep sprites in GLES when a later GLES pass needs their pixels.
+        // The sampled presenter can adjust the entire scene after the sprites.
+        let adjustment = self.backend.display_adjustment(view.color);
         let had_foreground = self.stage.foreground.is_some();
         let foreground = (compose || had_foreground)
             && scene.switcher_art.iter().any(|pages| !pages.is_empty())
@@ -949,9 +950,18 @@ impl Render {
             && scene.banner_underlay.is_none() && scene.regions.banner.is_none()
             && transition.layers.is_empty() && transition.clear.is_empty()
             && position.is_none() && capture.is_none() && osd.is_none()
-            && view.magnification == 1. && !view.color.active()
+            && view.magnification == 1. && (!view.color.active() || adjustment.is_some())
             && self.stage.allows_direct_scanout(scene.mode)
-            && self.backend.stage_sprites(size, &scene.switcher_art)?;
+            && self.backend.stage_sprites(size, scene.switcher_art.iter().flat_map(|pages| pages.iter()), 255)?;
+        // Indicators sit above the completed stage, including any animated
+        // content. Capture and magnification need them in the GLES target.
+        let late_indicator = if let Some((display, alpha)) = osd
+            && capture.is_none() && view.magnification == 1.
+        {
+            self.backend.stage_indicator(size, scene.scale, display, alpha)?
+        } else {
+            false
+        };
         if had_foreground && !foreground {
             self.stage.restore_foreground(self.backend.renderer(), size)?;
         }
@@ -1020,7 +1030,9 @@ impl Render {
             } else {
                 self.stage.draw(gpu, &mut fb, size, speed, &blur.rounded)?;
             }
-            if let Some((d,alpha)) = osd { d.draw(gpu, &mut fb, size, scene.scale, alpha)?; }
+            if !late_indicator && let Some((d, alpha)) = osd {
+                d.draw(gpu, &mut fb, size, scene.scale, alpha)?;
+            }
         }
         if let Some(request) = capture {
             done.capture = Some(
@@ -1030,7 +1042,7 @@ impl Render {
             );
             drop(gpu.render(&mut fb, size, Transform::Flipped180)?.finish()?);
         }
-        if view.color.active() {
+        if view.color.active() && adjustment.is_none() {
             let mut frame = gpu.render(&mut fb, size, Transform::Flipped180)?;
             view.color.draw(&mut frame, rect, repair.as_slice())?;
             drop(frame.finish()?);
@@ -1040,14 +1052,19 @@ impl Render {
         let output_done = trace_start.map(|_| Instant::now());
         let pixels = damage.pixels();
         self.finish_waiting()?;
+        if foreground || late_indicator {
+            self.backend.submit_sprites(damage.as_slice(), adjustment)?;
+            if late_indicator && self.trace.is_some() && old_osd.is_none() {
+                eprintln!("Vulkan indicator foreground presented");
+            }
+        } else {
+            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip, adjustment)?;
+        }
         if foreground {
-            self.backend.submit_sprites(damage.as_slice())?;
             self.stage.foreground = Some(scene.switcher_art.clone());
             if !had_foreground && self.trace.is_some() {
                 eprintln!("Vulkan switcher foreground presented");
             }
-        } else {
-            done.cost.flip_wait = self.backend.submit(damage.as_slice(), defer_flip)?;
         }
         done.callback_clock = self.backend.submitted_clock();
         self.output_damage.presented(damage);

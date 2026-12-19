@@ -11,6 +11,8 @@ use super::{
 use crate::output_damage::Region;
 use smithay::{backend::allocator::dmabuf::Dmabuf, reexports::ash::Device};
 
+pub(super) const COLOR_BYTES: usize = 2 * SOLID_STRIDE;
+
 pub(super) const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::COLOR,
     base_mip_level: 0,
@@ -211,6 +213,7 @@ pub(super) struct Sampled {
     pipeline: Pipeline,
     over: Pipeline,
     solid: Pipeline,
+    multiply: Pipeline,
     source: Source,
     extent: vk::Extent2D,
 }
@@ -233,6 +236,7 @@ impl Sampled {
             pipeline,
             over,
             solid: Pipeline::solid(device, format)?,
+            multiply: Pipeline::solid_blend(device, format, Blend::Multiply)?,
             source,
             extent,
         })
@@ -246,6 +250,7 @@ impl Sampled {
         view: vk::ImageView,
         client: Option<&[Client<'_>]>,
         atlas: Option<&super::atlas::Batch>,
+        color: Option<crate::output_color::OutputColor>,
         preserved: bool,
         repair: &[Region],
     ) -> Result<vk::ImageMemoryBarrier2<'static>, Error> {
@@ -253,6 +258,20 @@ impl Sampled {
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
         let data = slot.mapped()?;
+        // The reserved tail keeps adjustment instances clear of SHM uploads.
+        let mut adjustments = arrayvec::ArrayVec::<_, 2>::new();
+        let mut tail = data.len();
+        if let Some(color) = color {
+            for (pipeline, ink) in [(&self.multiply, color.gains()), (&self.solid, color.dim())] {
+                if let Some(rgba) = ink {
+                    tail = tail
+                        .checked_sub(SOLID_STRIDE)
+                        .ok_or("missing output adjustment")?;
+                    Solid { bounds: area, rgba }.pack(&mut data[tail..tail + SOLID_STRIDE], extent);
+                    adjustments.push((pipeline, tail as u64));
+                }
+            }
+        }
         let stage = [Client::Prime(
             &self.source,
             Sample {
@@ -276,8 +295,7 @@ impl Sampled {
         }
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
-        let offset = data
-            .len()
+        let offset = tail
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
         if let Some(batch) = atlas {
@@ -345,6 +363,11 @@ impl Sampled {
                 }
                 if let Some(batch) = atlas {
                     batch.draw(&self.over, cmd, extent, clip, slot.staging);
+                }
+                // DamageSet repairs are disjoint. Aged pixels outside these
+                // scissors already carry the previous display adjustment.
+                for &(pipeline, offset) in &adjustments {
+                    pipeline.draw(cmd, extent, clip, slot.staging, offset, 1);
                 }
             }
             device.cmd_end_rendering(cmd);

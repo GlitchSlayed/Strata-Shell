@@ -70,6 +70,7 @@ impl Batch {
         device: &Device,
         extent: vk::Extent2D,
         pages: impl IntoIterator<Item = &'a Page>,
+        alpha: u8,
         storage: &mut [u8],
         mut cursor: usize,
     ) -> Result<Self, Error> {
@@ -130,7 +131,7 @@ impl Batch {
                     origin: [x as f32 / size.w as f32, y as f32 / size.h as f32],
                     dx: [w as f32 / size.w as f32, 0.],
                     dy: [0., h as f32 / size.h as f32],
-                    opacity: 1.,
+                    opacity: f32::from(alpha) / 255.,
                 };
                 sample.pack(reserve(storage, &mut cursor, TEXTURE_STRIDE)?, extent);
             }

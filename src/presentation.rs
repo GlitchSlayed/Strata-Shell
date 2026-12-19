@@ -2,7 +2,7 @@
 mod program_cache;
 mod selection;
 pub(crate) use selection::Selection;
-use crate::kms::native;
+use crate::{kms::native, output_color::OutputColor};
 use smithay::{
     backend::{
         egl::{EGLError, Error as EglError, context::GlAttributes},
@@ -149,13 +149,14 @@ impl Graphics {
         &mut self,
         scene: &crate::client_scene::SampledScene,
         size: Size<i32, Physical>,
+        color: OutputColor,
     ) -> Result<Option<PresentedClient>, Error> {
         if scene.output_size != size {
             return Ok(None);
         }
         match self {
             Self::Vulkan(presenter) => {
-                if !presenter.present_client(scene, size)? {
+                if !presenter.present_client(scene, size, color.active().then_some(color))? {
                     return Ok(None);
                 }
                 Ok(Some(PresentedClient {
@@ -164,7 +165,7 @@ impl Graphics {
                     flip_wait: std::time::Duration::ZERO,
                 }))
             }
-            Self::Kms(native) => native.present_client(scene),
+            Self::Kms(native) => native.present_client(scene, color.active().then_some(color)),
             Self::Nested(_) => Ok(None),
         }
     }
@@ -221,19 +222,37 @@ impl Graphics {
     }
     /// Allocate and validate the complete batch before suppressing any GLES
     /// pixels. A deliberately unsupported layout follows the existing route.
-    pub(crate) fn stage_sprites(
+    pub(crate) fn stage_indicator(
         &mut self,
         _size: Size<i32, Physical>,
-        _pages: &[std::sync::Arc<[crate::shell_ui::sprites::Page]>; 2],
+        _scale: f64,
+        _display: &crate::osd::Display,
+        _alpha: u8,
+    ) -> Result<bool, Error> {
+        #[cfg(feature = "vulkan")]
+        if matches!(self, Self::Vulkan(_))
+            && let Some(page) = crate::shell_ui::sprites::Page::indicator(
+                &_display.buffer, _display.bounds(_size, _scale))
+        {
+            return self.stage_sprites(_size, std::iter::once(&page), _alpha);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn stage_sprites<'a>(
+        &mut self,
+        _size: Size<i32, Physical>,
+        _pages: impl Iterator<Item = &'a crate::shell_ui::sprites::Page> + Clone,
+        _alpha: u8,
     ) -> Result<bool, Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
-            return match presenter.stage_sprites(_size, _pages) {
+            return match presenter.stage_sprites(_size, _pages, _alpha) {
                 Ok(ready) => Ok(ready),
                 Err(error) if error.downcast_ref::<smithay::reexports::ash::vk::Result>()
                     == Some(&smithay::reexports::ash::vk::Result::ERROR_DEVICE_LOST) => Err(error),
                 Err(error) => {
-                    eprintln!("Vulkan switcher batch unavailable, using GLES: {error}");
+                    eprintln!("Vulkan foreground batch unavailable, using GLES: {error}");
                     Ok(false)
                 }
             };
@@ -241,35 +260,47 @@ impl Graphics {
         Ok(false)
     }
 
-    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>]) -> Result<(), Error> {
+    pub(crate) fn display_adjustment(&self, _color: OutputColor) -> Option<OutputColor> {
+        #[cfg(feature = "vulkan")]
+        if _color.active() && match self {
+            Self::Vulkan(presenter) => presenter.sampled(),
+            Self::Kms(native) => native.vulkan_stage(),
+            Self::Nested(_) => false,
+        } {
+            return Some(_color);
+        }
+        None
+    }
+
+    pub(crate) fn submit_sprites(&mut self, _dirty: &[Rectangle<i32, Physical>], _color: Option<OutputColor>) -> Result<(), Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
-            return presenter.submit_sprites(_dirty);
+            return presenter.submit_sprites(_dirty, _color);
         }
         Err("foreground requires a sampled Vulkan presenter".into())
     }
 
-    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>]) -> Result<std::time::Duration, Error> {
+    pub(crate) fn submit_lock(&mut self, dirty: &[Rectangle<i32, Physical>], _color: Option<OutputColor>) -> Result<std::time::Duration, Error> {
         #[cfg(feature = "vulkan")]
         if let Self::Vulkan(presenter) = self {
             let start = std::time::Instant::now();
-            presenter.submit_lock(dirty)?;
+            presenter.submit_lock(dirty, _color)?;
             return Ok(start.elapsed());
         }
-        self.submit(dirty, false)
+        self.submit(dirty, false, _color)
     }
-    pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool) -> Result<std::time::Duration, Error> {
+    pub(crate) fn submit(&mut self, dirty: &[Rectangle<i32, Physical>], defer: bool, _color: Option<OutputColor>) -> Result<std::time::Duration, Error> {
         match self {
             #[cfg(feature = "vulkan")]
             Self::Vulkan(b) => {
-                b.submit(dirty)?;
+                b.submit(dirty, _color)?;
                 Ok(std::time::Duration::ZERO)
             }
             Self::Nested(b) => {
                 b.submit(Some(dirty))?;
                 Ok(std::time::Duration::ZERO)
             }
-            Self::Kms(b) => b.submit(dirty, defer),
+            Self::Kms(b) => b.submit(dirty, defer, _color),
         }
     }
 }

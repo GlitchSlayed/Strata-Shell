@@ -167,6 +167,8 @@ impl Render {
     ) -> Result<(), Error> {
         let start = self.trace.as_ref().map(|_| Instant::now());
         let output = Region::from_size(size);
+        let color = OutputColor::new(100, temperature);
+        let adjustment = self.backend.display_adjustment(color);
         let retained_output = self.backend.retains_composition(size);
         if let Some(timer) = &mut self.gpu_trace {
             timer.begin(self.backend.renderer());
@@ -200,7 +202,9 @@ impl Render {
             if let Some(timer) = &self.gpu_trace {
                 frame.with_context(|gl| timer.mark_bound(gl, 2))?;
             }
-            OutputColor::new(100, temperature).draw(&mut frame, output, repair.as_slice())?;
+            if adjustment.is_none() {
+                color.draw(&mut frame, output, repair.as_slice())?;
+            }
             drop(frame.finish()?);
             if let Some(timer) = &mut self.gpu_trace {
                 timer.mark(gpu, 3);
@@ -215,9 +219,9 @@ impl Render {
         let rendered = start.map(|_| Instant::now());
         if submitted {
             done.cost.flip_wait = if matches!(pass, Pass::Locked(LockUpdate::Full)) {
-                self.backend.submit_lock(damage.as_slice())?
+                self.backend.submit_lock(damage.as_slice(), adjustment)?
             } else {
-                self.backend.submit(damage.as_slice(), false)?
+                self.backend.submit(damage.as_slice(), false, adjustment)?
             };
             done.callback_clock = self.backend.submitted_clock();
             if let (Some(timer), Some(trace)) = (&mut self.gpu_trace, &self.trace) {

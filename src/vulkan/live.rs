@@ -1,11 +1,13 @@
 //! Nested Vulkan WSI with a shared GLES composition image during renderer migration.
 use super::client::{ClientCache, ClientDraw, InvalidShm};
+use super::sampled_present::COLOR_BYTES;
 use super::{
     Error, LogicalDevice, PhysicalDevice, dmabuf::Imported, frames::Frames, khr, nested,
     open_device, vk,
 };
 use crate::{
     client_scene::SampledScene,
+    output_color::OutputColor,
     output_damage::{DamageHistory, DamageSet, Region},
 };
 use smithay::{
@@ -60,6 +62,7 @@ struct Output {
     source: Transfer,
     clients: ClientCache,
     client_pixels: [i64; 2],
+    presented_color: Option<OutputColor>,
     views: Vec<vk::ImageView>,
     stage: Dmabuf,
     stage_current: bool,
@@ -86,6 +89,10 @@ impl Drop for Output {
 }
 
 impl Presentation {
+    pub(crate) fn sampled(&self) -> bool {
+        self.sampled
+    }
+
     pub fn new(host: WinitHost, sampled: bool) -> Result<Self, Error> {
         let instance = nested::instance()?;
         let surface = nested::Surface::from_host(&instance, host)?;
@@ -98,6 +105,8 @@ impl Presentation {
         verify: bool,
         sampled: bool,
     ) -> Result<Self, Error> {
+        // Sampled readback also exercises the live lock presentation barrier.
+        let confirm_lock = !verify || sampled;
         let mut failures = Vec::new();
         for gpu in PhysicalDevice::enumerate(instance)? {
             let prepare = || -> Result<_, Error> {
@@ -112,7 +121,7 @@ impl Presentation {
                 };
                 let display = unsafe { EGLDisplay::new(open()?)? };
                 let renderer = crate::presentation::renderer(EGLContext::new(&display)?)?;
-                let probe = if verify {
+                let probe = if !confirm_lock {
                     super::Probe::LinuxInterop
                 } else {
                     super::Probe::LiveNested
@@ -141,7 +150,7 @@ impl Presentation {
                         sampled,
                         modifiers,
                         client_active: false,
-                        lock_wait: (!verify).then(|| {
+                        lock_wait: confirm_lock.then(|| {
                             khr::present_wait::Device::new(gpu.instance().handle(), &device.0)
                         }),
                         lock_id: 0,
@@ -277,7 +286,9 @@ impl Presentation {
         };
         let capacity = if self.sampled {
             capacity
-                .checked_add(super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT)
+                .checked_add(
+                    super::quad::TEXTURE_STRIDE * SampledScene::INSTANCE_LIMIT + COLOR_BYTES,
+                )
                 .ok_or("sample instance overflow")?
         } else {
             capacity.max(4)
@@ -296,6 +307,7 @@ impl Presentation {
             source,
             clients: ClientCache::default(),
             client_pixels: [0; 2],
+            presented_color: None,
             stage,
             stage_current: false,
             size,
@@ -396,26 +408,39 @@ impl Presentation {
         self.client_active
     }
 
-    pub fn submit(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub fn submit(&mut self, dirty: &[Region], color: Option<OutputColor>) -> Result<(), Error> {
         self.foreground = None;
-        self.submit_stage(dirty, false)
+        self.submit_stage(dirty, false, color)
     }
 
-    pub(crate) fn submit_sprites(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub(crate) fn submit_sprites(
+        &mut self,
+        dirty: &[Region],
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         if self.foreground.as_ref().is_none_or(|f| f.submitted) {
             return Err("no fresh foreground batch".into());
         }
-        self.submit_stage(dirty, false)?;
+        self.submit_stage(dirty, false, color)?;
         self.foreground.as_mut().unwrap().submitted = true;
         Ok(())
     }
 
-    pub(crate) fn submit_lock(&mut self, dirty: &[Region]) -> Result<(), Error> {
+    pub(crate) fn submit_lock(
+        &mut self,
+        dirty: &[Region],
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         self.foreground = None;
-        self.submit_stage(dirty, true)
+        self.submit_stage(dirty, true, color)
     }
 
-    fn submit_stage(&mut self, dirty: &[Region], confirm: bool) -> Result<(), Error> {
+    fn submit_stage(
+        &mut self,
+        dirty: &[Region],
+        confirm: bool,
+        color: Option<OutputColor>,
+    ) -> Result<(), Error> {
         // A client frame replaced the whole swapchain image. Never trust
         // desktop damage from before it, even when returning to a lock layer.
         let full = [Region::from_size(self.output.as_ref().unwrap().size)];
@@ -428,14 +453,14 @@ impl Presentation {
         } else {
             dirty
         };
-        match self.present_once(dirty, None, confirm) {
+        match self.present_once(dirty, None, confirm, color) {
             Err(error)
                 if error.downcast_ref::<vk::Result>()
                     == Some(&vk::Result::ERROR_OUT_OF_DATE_KHR) =>
             {
                 // Retry only once. The new image has no history and receives a full repair.
                 self.resize(self.output.as_ref().unwrap().size)?;
-                self.present_once(dirty, None, confirm)
+                self.present_once(dirty, None, confirm, color)
             }
             result => result,
         }
@@ -445,6 +470,7 @@ impl Presentation {
         &mut self,
         scene: &SampledScene,
         size: Size<i32, Physical>,
+        color: Option<OutputColor>,
     ) -> Result<bool, Error> {
         if !self.sampled
             || self.expected.is_some()
@@ -469,7 +495,7 @@ impl Presentation {
         };
         let (changed, next) = output.clients.changes(scene);
         self.foreground = None;
-        let result = self.present_once(changed.as_slice(), Some(client), false);
+        let result = self.present_once(changed.as_slice(), Some(client), false, color);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
                 return Ok(false);
@@ -494,6 +520,7 @@ impl Presentation {
         dirty: &[Region],
         client: Option<ClientDraw<'_>>,
         confirm: bool,
+        color: Option<OutputColor>,
     ) -> Result<(), Error> {
         let output = self.output.as_mut().unwrap();
         let device = &self.device.0;
@@ -544,8 +571,14 @@ impl Presentation {
             )?;
             let age = output.ages[index as usize];
             let mut changed = DamageSet::default();
-            for &rect in dirty {
-                changed.add(rect);
+            // A display adjustment changes even untouched client texels.
+            // Include the full output in history until every aged image has caught up.
+            if output.presented_color != color {
+                changed.add(Region::from_size(output.size));
+            } else {
+                for &rect in dirty {
+                    changed.add(rect);
+                }
             }
             let repair = output
                 .history
@@ -567,6 +600,7 @@ impl Presentation {
                     output.views[index as usize],
                     client.as_deref(),
                     atlas,
+                    color,
                     age.is_some(),
                     repair.as_slice(),
                 )?,
@@ -732,6 +766,7 @@ impl Presentation {
             }
             output.ages[index as usize] = Some(1);
             output.history.presented(changed);
+            output.presented_color = color;
             output.stage_current = client.is_none();
         }
         Ok(())
@@ -877,7 +912,7 @@ fn verify_frames(presenter: &mut Presentation, green: u8) -> Result<(), Error> {
                 expected[offset..offset + 4].copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
             }
         }
-        presenter.submit(&[rect])?;
+        presenter.submit(&[rect], None)?;
         if !presenter.retains_composition(size)
             || presenter.retains_composition((size.w + 1, size.h).into())
         {

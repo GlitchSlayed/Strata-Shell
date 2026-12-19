@@ -450,6 +450,7 @@ fn verify_frames(
                 device,
                 EXTENT,
                 job.pages.iter(),
+                255,
                 slot.mapped()?,
                 base_bytes,
             )?;

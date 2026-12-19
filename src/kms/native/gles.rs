@@ -219,9 +219,15 @@ impl Graphics {
     }
 
     #[cfg(feature = "vulkan")]
+    pub(crate) fn vulkan_stage(&self) -> bool {
+        matches!(self.composition, Composition::Vulkan(_))
+    }
+
+    #[cfg(feature = "vulkan")]
     pub(crate) fn present_client(
         &mut self,
         scene: &crate::client_scene::SampledScene,
+        color: Option<crate::output_color::OutputColor>,
     ) -> Result<Option<crate::presentation::PresentedClient>, Error> {
         // Direct scanout owns its client until a replacing flip. Use the
         // established composition handoff to exit it before sampling again.
@@ -233,7 +239,7 @@ impl Graphics {
         };
         let start = self.trace.enabled().then(Instant::now);
         let slot = self.scanout.next;
-        let Some(frame) = output.render_client(scene, slot, self.populated[slot], &self.history)? else {
+        let Some(frame) = output.render_client(scene, color, slot, self.populated[slot], &self.history)? else {
             return Ok(None);
         };
         let transferred = start.map(|_| Instant::now());
@@ -291,7 +297,12 @@ impl Graphics {
         }
         Ok(result)
     }
-    pub(crate) fn submit(&mut self, dirty: &[Region], defer: bool) -> Result<Duration, Error> {
+    pub(crate) fn submit(
+        &mut self,
+        dirty: &[Region],
+        defer: bool,
+        color: Option<crate::output_color::OutputColor>,
+    ) -> Result<Duration, Error> {
         debug_assert!(self.submitted.is_none());
         let slot = self.scanout.next;
         let whole = Region::from_size(self.size());
@@ -311,7 +322,7 @@ impl Graphics {
             .history
             .repair(&damage, self.populated[slot].then_some(2), whole);
         let start = self.trace.enabled().then(Instant::now);
-        let acquire = self.transfer_frame(slot, whole, repair.as_slice())?;
+        let acquire = self.transfer_frame(slot, whole, repair.as_slice(), color)?;
         let transferred = start.map(|_| Instant::now());
         let hint = self.scanout.submit_composited(acquire.as_ref(), &damage)?;
         self.submitted = Some(Submitted {
@@ -331,13 +342,14 @@ impl Graphics {
         slot: usize,
         whole: Region,
         repair: &[Region],
+        _color: Option<crate::output_color::OutputColor>,
     ) -> Result<Option<std::os::fd::OwnedFd>, Error> {
         let pass_fence = self.scanout.output.heads.iter()
             .all(|head| head.props.contains_key("IN_FENCE_FD"));
         let (stage, transfer) = match &mut self.composition {
             #[cfg(feature = "vulkan")]
             Composition::Vulkan(output) => return output.submit(
-                &mut self.renderer, slot, self.populated[slot], repair, pass_fence,
+                &mut self.renderer, slot, self.populated[slot], repair, pass_fence, _color,
             ),
             Composition::Gles { stage, transfer } => (stage, transfer),
         };

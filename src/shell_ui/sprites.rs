@@ -87,6 +87,23 @@ fn area(bounds: Rect) -> i64 {
 }
 
 impl Page {
+    /// An already packed indicator needs no raster copy. Its damage is
+    /// tracked by the render worker, outside the retained placement diff.
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn indicator(buffer: &MemoryRenderBuffer, destination: Rect) -> Option<Self> {
+        let size = buffer.memory().size();
+        if (size.w, size.h) != (destination.size.w, destination.size.h) {
+            return None;
+        }
+        Some(Self {
+            buffer: buffer.clone(),
+            regions: Box::new([Placement {
+                image: 0,
+                region: AtlasRegion { source: (0, 0).into(), destination },
+            }]),
+        })
+    }
+
     /// Vulkan reads the same immutable RGBA allocation as GLES. A position-only
     /// update replaces the regions, not the texels.
     #[cfg(feature = "vulkan")]
