@@ -493,3 +493,9 @@ A fullscreen window with only a media indicator can use the native sampled clien
 Draw the indicator over the client stack before the display adjustment. Include both the last presented and current bounds in damage, even when there is no client damage. The GPU fence protects imported client views and sprite staging memory. Only publish the new bounds alongside client layer stamps after every mirrored head has flipped. Skip a repeated hold frame only if the client, color and indicator still match and there is no pending submission or active direct plane.
 
 The synchronized render-node fixture checks both rotating images, including a translucent page crossing a moving child, a black interlude on the primary output and independent 150% rendering on the secondary output. It checks that the foreground image is uploaded once per residency period and removed from both slots. The fixture simulates presentation acknowledgement and cannot establish physical flip timing.
+
+### ADR 056 — Retain overview geometry across caption updates
+
+Each overview root owns a title and app ID entity. XDG metadata events update its paint and accessibility subscription. The next picker refresh consumes the latest value once and keeps the existing preview layers when geometry, membership and style are unchanged. Destroying a toplevel retires its subscription even when an old preview still references the window.
+
+Run the ignored `picker_caption` tests in a disposable desktop with private XDG directories, a private session bus, dbus-daemon and gdbus. They exercise XDG updates, sibling isolation, destruction and replacement, and two D-Bus banner replacements while checking retained panel and preview layout identity. These checks cover model updates and layout reuse, not GPU damage or presentation.

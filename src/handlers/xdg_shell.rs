@@ -139,7 +139,7 @@ impl XdgShellHandler for Smallvil {
             self.update_switcher_title(&top, &title);
         }
         self.shell.dash_dirty |= self.shell.app_menu.is_some();
-        self.shell.picker_cache.dirty = true;
+        self.shell.picker_cache.metadata_changed(&top);
     }
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.find_toplevel(&surface) {
@@ -147,7 +147,7 @@ impl XdgShellHandler for Smallvil {
             self.shell.workspace_lifetimes[self.shell.workspace].finish_desktop_launch(&app_id);
         }
         self.shell.dash_dirty = true;
-        self.shell.picker_cache.dirty = true;
+        self.shell.picker_cache.metadata_changed(&surface);
     }
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         let window = self
@@ -183,6 +183,7 @@ impl XdgShellHandler for Smallvil {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.shell.picker_cache.retire(&surface);
         let was_focused = self.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref()
             == Some(surface.wl_surface());
         if let Some(window) = self.find_toplevel(&surface) {

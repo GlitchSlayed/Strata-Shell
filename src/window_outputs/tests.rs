@@ -253,6 +253,9 @@ enum Request {
     Frame(u32),
     MapPopup,
     SecondWindow,
+    IndependentWindow,
+    Rename,
+    DestroyIndependent,
     WatchOutputs,
     #[cfg(feature = "vulkan")]
     UploadBuffer(bool),
@@ -304,7 +307,7 @@ fn client(socket: UnixStream, commands: mpsc::Receiver<Request>, samples: mpsc::
     let mut unassigned = None;
     let mut popup_preferred = None;
     let mut subsurface = None;
-    let mut second_windows = Vec::new();
+    let mut second_windows: Vec<(wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)> = Vec::new();
     for req in commands {
         match req {
             Request::Sync => {}
@@ -358,11 +361,24 @@ fn client(socket: UnixStream, commands: mpsc::Receiver<Request>, samples: mpsc::
                 surface.attach(Some(&wide), 0, 0);
                 surface.damage(0, 0, width as i32, 100);
             }
-            Request::SecondWindow => {
+            Request::Rename => {
+                top.set_title("First".into());
+                top.set_title("Changed".into());
+                top.set_app_id("org.example.Picker".into());
+            }
+            Request::DestroyIndependent => {
+                let (child, shell, toplevel) = second_windows.pop().unwrap();
+                toplevel.destroy();
+                shell.destroy();
+                child.destroy();
+            }
+            Request::SecondWindow | Request::IndependentWindow => {
                 let child = compositor.create_surface(&q, ());
                 let shell = wm.get_xdg_surface(&child, &q, ());
                 let toplevel = shell.get_toplevel(&q, ());
-                toplevel.set_parent(Some(&top));
+                if matches!(req, Request::SecondWindow) {
+                    toplevel.set_parent(Some(&top));
+                }
                 child.commit();
                 queue.roundtrip(&mut state).unwrap();
                 child.attach(Some(&buf), 0, 0);
@@ -825,5 +841,109 @@ fn vulkan_uploads_retained_shm_after_replacement() {
         std::thread::spawn(move || {
             crate::vulkan::verify_client_uploads(&previous, &current).unwrap();
         }).join().unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated desktop test session"]
+fn picker_caption_changes_reuse_layout_and_retire_with_the_toplevel() {
+    use crate::shell_ui::entity::Dirty;
+
+    with_desktop(|state, [primary, _], sample| {
+        sample(state, None);
+        let first = state.space.elements().next().unwrap().clone();
+        sample(state, Some(Request::IndependentWindow));
+        state.shell_output = Some(primary);
+        state.shell.overview = true;
+        let size = (800, 600);
+        state.refresh_picker(size);
+        assert_eq!(state.shell.tiles.len(), 2);
+        let other = state.shell.tiles.iter().find(|t| t.window != first).unwrap().window.clone();
+        let mut owner = state.shell.picker_cache.observe(&first);
+        let mut sibling = state.shell.picker_cache.observe(&other);
+        assert_eq!(owner.take(), Some(Dirty::all()));
+        assert_eq!(sibling.take(), Some(Dirty::all()));
+        let old = state.shell.tiles.clone();
+        sample(state, Some(Request::Rename));
+        assert_eq!(owner.take(), Some(Dirty::PAINT | Dirty::ACCESSIBILITY));
+        assert_eq!(owner.take(), Some(Dirty::empty()));
+        assert_eq!(sibling.take(), Some(Dirty::empty()));
+        state.refresh_picker(size);
+        for (tile, previous) in state.shell.tiles.iter().zip(&old) {
+            assert!(tile.same_preview(previous));
+            assert!(std::ptr::eq(tile.windows().next().unwrap(), previous.windows().next().unwrap()));
+            if tile.window == first {
+                assert_eq!(tile.title, "Changed");
+                assert_eq!(tile.app_id, "org.example.Picker");
+            } else {
+                assert!(tile == previous);
+            }
+        }
+        sample(state, Some(Request::DestroyIndependent));
+        assert_eq!(sibling.take(), None);
+        state.refresh_picker(size);
+        assert_eq!(state.shell.tiles.len(), 1);
+        sample(state, Some(Request::IndependentWindow));
+        state.refresh_picker(size);
+        assert_eq!(state.shell.tiles.len(), 2);
+        assert_eq!(sibling.take(), None);
+        assert_eq!(owner.take(), Some(Dirty::empty()));
+        state.shell.overview = false;
+        state.refresh_picker(size);
+        assert_eq!(owner.take(), None);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated desktop, dbus-daemon and gdbus"]
+fn picker_caption_and_panel_layout_survive_banner_replacement() {
+    use crate::shell_ui::entity::Dirty;
+    use std::process::Command;
+
+    with_desktop(|state, [primary, _], sample| {
+        sample(state, None);
+        state.shell_output = Some(primary);
+        state.shell.overview = true;
+        let size = (800, 600);
+        let session = crate::app_session::Session::start(&state.socket_name).unwrap();
+        state.shell.notifications = Some(
+            crate::notifications::Service::new(Some(session.address()), false).unwrap()
+        );
+        let notify = |state: &mut Smallvil, id: u32, title: &str| {
+            let mut message = Command::new("gdbus")
+                .args(["call", "--address", session.address(), "--dest",
+                    "org.freedesktop.Notifications", "--object-path",
+                    "/org/freedesktop/Notifications", "--method",
+                    "org.freedesktop.Notifications.Notify", "Picker", &id.to_string(),
+                    "", title, "Body", "[]", "{'urgency': <byte 2>, 'suppress-sound': <true>}", "0"])
+                .spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                state.refresh_picker(size);
+                state.shell.buffer("primary", size.0, size.1, 1, 1., (-1, -1));
+                let service = state.shell.notifications.as_ref().unwrap();
+                if let Some(banner) = service.current(false)
+                    && banner.title == title
+                {
+                    assert!(message.wait().unwrap().success());
+                    return banner.id;
+                }
+                assert!(Instant::now() < deadline, "notification never became visible");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let id = notify(state, 0, "Initial");
+        let tile = state.shell.tiles[0].clone();
+        let mut caption = state.shell.picker_cache.observe(&tile.window);
+        assert_eq!(caption.take(), Some(Dirty::all()));
+        let panel = state.shell.panel_controls(size.0);
+        for title in ["Replacement", "Another replacement"] {
+            assert_eq!(notify(state, id, title), id);
+            assert_eq!(caption.take(), Some(Dirty::empty()));
+            assert!(Arc::ptr_eq(&panel, &state.shell.panel_controls(size.0)));
+            let current = &state.shell.tiles[0];
+            assert!(tile == *current);
+            assert!(std::ptr::eq(tile.windows().next().unwrap(), current.windows().next().unwrap()));
+        }
     });
 }

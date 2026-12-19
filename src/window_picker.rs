@@ -1,5 +1,7 @@
 //! Overview previews use each client's surface tree, including obscured windows.
 use crate::Smallvil;
+use crate::shell_ui::entity::{Dirty, Entity, Subscription};
+use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::{
     backend::renderer::{
         element::{
@@ -88,8 +90,62 @@ impl Controls {
     }
 }
 
+type Metadata = (String, String);
+
+struct Caption {
+    value: Entity<Metadata>,
+    changes: Subscription<Metadata>,
+}
+
+impl Caption {
+    fn read(top: &ToplevelSurface) -> Metadata {
+        with_states(top.wl_surface(), |s| {
+            let role = s.data_map.get::<XdgToplevelSurfaceData>().unwrap().lock().unwrap();
+            let title = crate::window_switcher::window_title(role.title.as_deref(), role.app_id.as_deref());
+            (title.chars().take(96).collect(), role.app_id.clone().unwrap_or_default())
+        })
+    }
+
+    fn new(top: &ToplevelSurface) -> Self {
+        let value = Entity::new(Self::read(top));
+        let changes = value.subscribe(Dirty::PAINT | Dirty::ACCESSIBILITY);
+        Self { value, changes }
+    }
+}
+
+impl Cache {
+    pub(crate) fn metadata_changed(&mut self, top: &ToplevelSurface) {
+        if let Some((_, caption)) = self.captions.iter_mut()
+            .find(|(window, _)| window.toplevel() == Some(top))
+        {
+            self.pending_captions = true;
+            let next = Caption::read(top);
+            caption.value.update(|old, cx| {
+                if *old != next {
+                    *old = next;
+                    cx.invalidate(Dirty::PAINT | Dirty::ACCESSIBILITY);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn retire(&mut self, top: &ToplevelSurface) {
+        self.captions.retain(|window, _| window.toplevel() != Some(top));
+        if self.closing.as_ref().is_some_and(|w| w.toplevel() == Some(top)) {
+            self.closing = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe(&self, window: &Window) -> Subscription<Metadata> {
+        self.captions[window].value.subscribe(Dirty::all())
+    }
+}
+
 #[derive(Default)]
 pub struct Cache {
+    captions: std::collections::HashMap<Window, Caption>,
+    pending_captions: bool,
     sources: Vec<(Window, Rectangle<i32, Logical>, Window)>,
     observed: Vec<(Window, Rectangle<i32, Logical>, Window)>,
     screen: (i32, i32),
@@ -225,6 +281,8 @@ impl Smallvil {
     pub fn refresh_picker(&mut self, size: (i32, i32)) {
         if !(self.shell.overview && !self.shell.grid_open && self.shell.query.is_empty()) {
             self.shell.picker_cache.closing = None;
+            self.shell.picker_cache.captions.clear();
+            self.shell.picker_cache.pending_captions = false;
             if !self.shell.tiles.is_empty() {
                 self.shell.tiles.clear();
                 self.shell.picker_cache.sources.clear();
@@ -270,9 +328,29 @@ impl Smallvil {
             && cache.style == style
             && cache.sources == cache.observed
         {
+            cache.observed.clear();
+            if !std::mem::take(&mut cache.pending_captions) {
+                return;
+            }
+            let mut changed = false;
+            for tile in &mut self.shell.tiles {
+                if let Some(caption) = cache.captions.get_mut(&tile.window)
+                    && caption.changes.take().is_some_and(|dirty| !dirty.is_empty())
+                {
+                    let (title, app_id) = caption.value.read();
+                    tile.title.clone_from(title);
+                    tile.app_id.clone_from(app_id);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.shell.invalidate_overlay();
+            }
             return;
         }
         std::mem::swap(&mut cache.sources, &mut cache.observed);
+        cache.observed.clear();
+        cache.pending_captions = false;
         cache.dirty = false;
         cache.screen = size;
         cache.style = style;
@@ -291,26 +369,16 @@ impl Smallvil {
             bounds[i] = bounds[i].merge(*rect);
             layers[i].push((window.clone(), rect.loc));
         }
+        cache.captions.retain(|window, _| indices.contains_key(window));
         let tiles: Vec<_> = layout(area, &bounds, size.1, style)
             .into_iter()
             .filter_map(|(i, rect, scale)| {
                 let window = roots[i];
                 let top = window.toplevel()?;
-                let (title, app_id) = with_states(top.wl_surface(), |s| {
-                    let role = s
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap();
-                    (
-                        crate::window_switcher::window_title(role.title.as_deref(), role.app_id.as_deref())
-                            .chars()
-                            .take(96)
-                            .collect(),
-                        role.app_id.clone().unwrap_or_default(),
-                    )
-                });
+                let caption = cache.captions.entry(window.clone())
+                    .or_insert_with(|| Caption::new(top));
+                caption.changes.take();
+                let (title, app_id) = caption.value.read().clone();
                 Some(Tile {
                     window: window.clone(),
                     layers: std::mem::take(&mut layers[i])
