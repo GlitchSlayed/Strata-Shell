@@ -247,7 +247,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json ./tools/check-vul
 
 Set `STRATA_TEST_NIGHT_LIGHT=1` on the same command to exercise the display-only 1700 K transform. The host must show zero blue while the saved screenshot retains blue. The test checks green against the unadjusted capture multiplied by the expected white-point gain, with one code of rounding tolerance across the output. The red channel follows the neutral comparison rules.
 
-Run `./tools/check-vulkan-nested.sh --indicator` with the same `VK_DRIVER_FILES` setting to test the brightness overlay on the private Weston seat. The fixture uses a mock backlight and checks all five scales. It compares the bottom 260 pixels of the host against GLES within one RGB code, checks the exact indicator bounds and partial repairs, then requires the original pixels to return and indicator damage to stop after the fade.
+Run `./tools/check-vulkan-nested.sh --indicator` with the same `VK_DRIVER_FILES` setting to test the brightness overlay on the private Weston seat. At each of the five scales, the fixture advances the mock backlight to 47%, replaces the visible indicator at 52% and saves a screenshot with F9. With `STRATA_TEST_NIGHT_LIGHT=1`, blue must disappear from the display and remain in the saved indicator. It compares the bottom 260 pixels of the host against GLES within one RGB code, checks the exact indicator bounds and partial repairs, then requires the original pixels to return and indicator damage to stop after the fade.
 
 
 

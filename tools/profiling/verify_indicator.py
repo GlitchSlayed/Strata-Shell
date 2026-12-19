@@ -24,6 +24,33 @@ def submitted(profile):
         return [r for r in csv.DictReader(stream) if r["submitted"] == "1"]
 
 
+def advance(root, level):
+    with (root / "input.pipe").open("wb", buffering=0) as keys:
+        keys.write(bytes([225, 1, 225, 0]))
+    deadline = time.monotonic() + 2
+    while (root / "level").read_text().strip() != str(level):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Mock backlight did not advance")
+        time.sleep(0.02)
+
+
+def screenshot(root, profile):
+    with (root / "input.pipe").open("wb", buffering=0) as keys:
+        keys.write(bytes([67, 1, 67, 0]))  # F9
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        for path in (profile / "Pictures/Screenshots").glob("*.png"):
+            try:
+                image = Image.open(path).convert("RGB")
+            except OSError:
+                continue  # The compositor may still be writing the PNG.
+            if image.size != (1280, 800):
+                raise RuntimeError(f"Unexpected screenshot size {image.size}")
+            return image.crop((0, 540, 1280, 800))
+        time.sleep(0.05)
+    raise RuntimeError("Missing indicator screenshot")
+
+
 def main(profile, mode, units):
     root = Path(os.environ["XDG_RUNTIME_DIR"])
     fixture = Path(__file__).parent / "fixtures/brightnessctl"
@@ -34,13 +61,7 @@ def main(profile, mode, units):
     time.sleep(1.5)
     baseline = capture(root)
     start = len(submitted(profile))
-    with (root / "input.pipe").open("wb", buffering=0) as keys:
-        keys.write(bytes([225, 1, 225, 0]))
-    deadline = time.monotonic() + 2
-    while (root / "level").read_text().strip() != "47":
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Mock backlight did not advance")
-        time.sleep(0.02)
+    advance(root, 47)
     time.sleep(0.45)
     visible = capture(root)
     bounds = ImageChops.difference(visible, baseline).getbbox()
@@ -52,17 +73,35 @@ def main(profile, mode, units):
     expected = (left, top, left + width, top + height)
     if bounds != expected:
         raise RuntimeError(f"Expected indicator at {expected}, observed {bounds}")
-    peak = 0
-    reference = root / f"indicator-{units}.png"
-    if mode == "gles":
-        visible.save(reference)
+    advance(root, 52)
+    time.sleep(0.25)
+    updated = capture(root)
+    if ImageChops.difference(updated, baseline).getbbox() != expected:
+        raise RuntimeError("Replacement indicator changed bounds")
+    if not ImageChops.difference(updated, visible).getbbox():
+        raise RuntimeError("Replacement reused stale indicator pixels")
+    saved = screenshot(root, profile)
+    if os.environ.get("STRATA_TEST_NIGHT_LIGHT") == "1":
+        if updated.getchannel("B").getbbox() or not saved.crop(expected).getchannel("B").getbbox():
+            raise RuntimeError("Incorrect display-only Night Light transform")
+        delta = ImageChops.difference(updated.getchannel("R"), saved.getchannel("R"))
     else:
-        if "Vulkan indicator foreground presented" not in (profile / "desktop.log").read_text():
-            raise RuntimeError("Missing Vulkan indicator")
-        delta = ImageChops.difference(visible, Image.open(reference))
-        peak = max(high for _, high in delta.getextrema())
-        if peak > 1:
-            raise RuntimeError(f"Indicator differs from GLES at {delta.getbbox()} {delta.getextrema()}")
+        delta = ImageChops.difference(updated, saved)
+    if max(high for _, high in delta.convert("RGB").getextrema()) > 1:
+        raise RuntimeError(f"Screenshot differs from replacement at {delta.getbbox()}")
+    if mode == "sampled" and "Vulkan indicator foreground presented" not in (
+            profile / "desktop.log").read_text():
+        raise RuntimeError("Missing Vulkan indicator")
+    peak = 0
+    for label, image in (("initial", visible), ("replacement", updated), ("saved", saved)):
+        reference = root / f"indicator-{label}-{units}.png"
+        if mode == "gles":
+            image.save(reference)
+        else:
+            delta = ImageChops.difference(image, Image.open(reference))
+            peak = max(peak, *(high for _, high in delta.getextrema()))
+            if peak > 1:
+                raise RuntimeError(f"{label} differs from GLES at {delta.getbbox()} {delta.getextrema()}")
     time.sleep(1.45)
     if ImageChops.difference(capture(root), baseline).getbbox():
         raise RuntimeError("Indicator left stale pixels")
