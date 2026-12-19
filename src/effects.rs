@@ -209,9 +209,32 @@ fn pipeline(config: &Config, target: BlurTarget) -> Pipeline<'_> {
     }
 }
 
-pub(crate) fn panel_gaussian(config: &Config) -> Option<f32> {
+// Pointwise stages preserve the Gaussian dependency footprint. Reject the
+// entire chain if any stage requires another texture or a wider input region.
+#[derive(Clone, PartialEq)]
+pub(crate) enum PanelEffect {
+    Color(crate::pipeline::Color),
+    Luminosity(crate::pipeline::Luminosity),
+    RgbToHsl(f32),
+    HslToRgb(f32),
+}
+
+pub(crate) const PANEL_EFFECT_LIMIT: usize = 32;
+
+pub(crate) fn panel_gaussian(config: &Config) -> Option<(f32, Vec<PanelEffect>)> {
+    use crate::pipeline::Stage;
     let pipe = pipeline(config, BlurTarget::Panel);
-    (pipe.method == BlurMethod::Gaussian && pipe.active().next().is_none()).then_some(pipe.radius)
+    if pipe.method != BlurMethod::Gaussian || pipe.stages.len() > PANEL_EFFECT_LIMIT {
+        return None;
+    }
+    let stages = pipe.active().map(|stage| Some(match stage {
+        Stage::Color(p) => PanelEffect::Color(p.clone()),
+        Stage::Luminosity(p) => PanelEffect::Luminosity(p.clone()),
+        Stage::RgbToHsl(p) => PanelEffect::RgbToHsl(p.opacity_factor),
+        Stage::HslToRgb(p) => PanelEffect::HslToRgb(p.opacity_factor),
+        _ => return None,
+    })).collect::<Option<Vec<_>>>()?;
+    Some((pipe.radius, stages))
 }
 
 fn uses_overview_backdrop(shell: &Scene, target: BlurTarget) -> bool {

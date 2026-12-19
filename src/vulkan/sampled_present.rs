@@ -150,7 +150,7 @@ pub(super) enum Client<'a> {
     Wallpaper(&'a Source, Sample, Option<vk::Buffer>),
     Shm(&'a LayerTexture),
     Solid([f32; 4], Sample),
-    Backdrop(&'a Band, PanelBlur),
+    Backdrop(&'a Band, &'a PanelBlur),
     Gradient(crate::client_scene::PanelGradient),
 }
 
@@ -183,7 +183,7 @@ impl Client<'_> {
         match self {
             Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => Some(*sample),
             Self::Shm(layer) => Some(layer.sample),
-            Self::Backdrop(band, panel) => Some(band.sample(*panel)),
+            Self::Backdrop(band, panel) => Some(band.sample(panel)),
             Self::Gradient(_) => None,
         }
     }
@@ -310,7 +310,7 @@ impl Sampled {
         }
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
-        // The two offscreen instances precede the ordinary display list.
+        // The offscreen instances precede the ordinary display list.
         let filter = match layers {
             [desktop @ .., Client::Backdrop(band, panel)] if !band.valid => Some((desktop, band, *panel)),
             _ => None,
@@ -318,7 +318,7 @@ impl Sampled {
         let offset = tail
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
-        let filter_offset = offset.checked_sub(if filter.is_some() { 2 * TEXTURE_STRIDE } else { 0 })
+        let filter_offset = offset.checked_sub(filter.map_or(0, |(_, _, panel)| blur::bytes(panel)))
             .ok_or("missing filter instances")?;
         if let Some((batch, staging)) = atlas {
             if staging == staging_buffer && (client.is_some() || batch.end > filter_offset) {
@@ -351,8 +351,8 @@ impl Sampled {
         if let Some((batch, staging)) = atlas {
             batch.prepare(cmd, staging);
         }
-        if let Some((desktop, band, _)) = filter {
-            band.record(device, cmd, extent, slot.staging, offset, desktop);
+        if let Some((desktop, band, panel)) = filter {
+            band.record(device, cmd, extent, slot.staging, offset, desktop, panel);
         }
         unsafe {
             device.cmd_pipeline_barrier2(
@@ -383,7 +383,7 @@ impl Sampled {
                         pipeline
                     } else if let Client::Backdrop(band, panel) = layer {
                         if region.loc.y >= panel.height { continue; }
-                        self.over.bind_source(cmd, band.result());
+                        self.over.bind_source(cmd, band.result(panel));
                         &self.over
                     } else if matches!(layer, Client::Gradient(_)) {
                         &self.gradient

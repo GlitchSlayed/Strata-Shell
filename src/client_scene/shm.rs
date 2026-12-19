@@ -173,8 +173,9 @@ fn partial_coverage_requires_an_explicit_fullscreen_clear() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct PanelBlur {
+    pub effects: Vec<crate::effects::PanelEffect>,
     pub height: i32,
     pub radius: f32,
     pub radii: [f32; 2],
@@ -306,8 +307,8 @@ impl ClientScene {
 
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
-    // Reserve a background, two filter passes and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4;
+    // Reserve a background, two filter passes, effects and their composite in addition to client layers.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + crate::effects::PANEL_EFFECT_LIMIT;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())

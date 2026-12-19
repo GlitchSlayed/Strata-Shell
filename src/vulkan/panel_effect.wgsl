@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// WGSL port of assets/shaders/bms/{blend,color,luminosity,rgb_to_hsl,hsl_to_rgb}.
+// Match the existing effect names and value-based saturation convention.
+struct Vertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) shape: vec4<f32>,
+    @location(1) @interpolate(flat) params: vec4<f32>,
+    @location(2) @interpolate(flat) control: vec4<f32>,
+}
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var layer_sampler: sampler;
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32, @location(0) shape: vec4<f32>,
+          @location(1) params: vec4<f32>, @location(2) control: vec4<f32>) -> Vertex {
+    let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
+    return Vertex(vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0), shape, params, control);
+}
+
+fn to_hsl(c: vec3<f32>) -> vec3<f32> {
+    let p = select(vec4<f32>(c.bg, -1.0, 2.0/3.0), vec4<f32>(c.gb, 0.0, -1.0/3.0), c.g >= c.b);
+    let q = select(vec4<f32>(p.xyw, c.r), vec4<f32>(c.r, p.yzx), c.r >= p.x);
+    let d = q.x - min(q.w, q.y);
+    return vec3<f32>(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+
+fn to_rgb(c: vec3<f32>) -> vec3<f32> {
+    let p = abs(fract(c.xxx + vec3<f32>(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3<f32>(1.0), saturate(p - 1.0), c.y);
+}
+
+fn blend(a: vec3<f32>, b: vec3<f32>, mode: i32) -> vec3<f32> {
+    let product = a * b;
+    let inverse = (1.0 - a) * (1.0 - b);
+    switch mode {
+        case 1: { return product; }
+        case 2: { return 1.0 - inverse; }
+        case 3, 10: {
+            let key = select(a, b, mode == 10);
+            return select(1.0 - 2.0 * inverse, 2.0 * product, key < vec3<f32>(0.5));
+        }
+        case 4: { return min(a, b); }
+        case 5: { return max(a, b); }
+        case 6: { return a + b - 1.0; }
+        case 7: { return a + b; }
+        case 8: { return a / max(vec3<f32>(1e-6), 1.0 - b); }
+        case 9: { return 1.0 - (1.0 - a) / max(vec3<f32>(1e-6), b); }
+        case 11: {
+            let d = select(sqrt(a), ((16.0 * a - 12.0) * a + 4.0) * a, a < vec3<f32>(0.25));
+            return a + (2.0 * b - 1.0) * select(d - a, a * (1.0 - a), b < vec3<f32>(0.5));
+        }
+        case 12: { return abs(a - b); }
+        case 13: { return 0.5 - 2.0 * (a - 0.5) * (b - 0.5); }
+        case 14, 15, 16, 17: {
+            let replace = vec3<bool>(mode == 14 || mode == 16, mode == 15 || mode == 16, mode == 17);
+            return to_rgb(select(to_hsl(a), to_hsl(b), replace));
+        }
+        default: { return b; }
+    }
+}
+
+@fragment
+fn fragment(input: Vertex) -> @location(0) vec4<f32> {
+    let c = textureLoad(image, vec2<i32>(input.position.xy), 0);
+    if c.a <= 0.0 { return c; }
+    let rgb = c.rgb / c.a;
+    let p = input.params;
+    var result: vec3<f32>;
+    switch i32(input.control.x) {
+        case 1: {
+            let hsl = to_hsl(rgb);
+            let value = saturate((saturate(hsl.z * p.y) - p.w) * p.z + p.w + p.x);
+            result = to_rgb(vec3<f32>(hsl.x, saturate(hsl.y * input.control.z), value));
+        }
+        case 2: { result = to_hsl(rgb); }
+        case 3: { result = to_rgb(rgb); }
+        default: { result = blend(rgb, p.rgb, i32(input.control.z)); }
+    }
+    let half_size = 0.5 * input.shape.xy;
+    let radius = select(input.shape.w, input.shape.z, input.position.y < half_size.y);
+    let q = abs(input.position.xy - half_size) - half_size + radius;
+    let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    let alpha = c.a * saturate(0.5 - d);
+    return vec4<f32>(saturate(mix(rgb, result, input.control.y)) * alpha, alpha);
+}

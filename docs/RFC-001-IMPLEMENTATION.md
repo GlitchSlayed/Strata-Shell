@@ -549,3 +549,9 @@ Expand client damage by the Gaussian footprint and clip the expansion to the pan
 The horizontal pass consumes the raw strip before the vertical pass overwrites it with the rounded, premultiplied result. Reusing that allocation keeps the cache at two images. The display list samples the result before drawing panel foreground and output adjustments. This replaces ADR 063's vertical pass into the destination.
 
 Invalidate the cache from visible desktop damage reaching the panel, wallpaper changes and filter parameters before adding foreground damage or buffer history. Publish validity after presentation. Drop the strip when leaving the sampled stack or disabling the blur. A missed flip or abandoned submission cannot make a pending result reusable.
+
+### ADR 065 — Chain pointwise effects on the Gaussian panel strip
+
+Extract active color, luminosity, RGB-to-HSL and HSL-to-RGB stages in profile order. Each stage reads one texel per output pixel, so the existing Gaussian damage footprint still applies. An unsupported active stage sends the entire profile through ordinary composition. Changes in stage order or parameters invalidate the cached result.
+
+Alternate the two strip images after the vertical pass. Store each intermediate in RGBA8 to preserve the existing stage boundaries, apply corner coverage only on the last pass and sample the final image according to pass count. Reserve one instance per stage up to the configuration limit of 32. The shader follows the bundled BMS blend modes and color conversion conventions.

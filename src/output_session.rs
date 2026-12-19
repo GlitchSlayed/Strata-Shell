@@ -563,12 +563,12 @@ pub fn init_output(
                 && scene.osd.is_some() && state.shell.panel_hidden
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
-            let needs_filter = scene.blur_enabled && scene.panel_blur_visible();
-            let panel_filter = needs_filter.then(|| crate::effects::panel_gaussian(&scene.config)).flatten();
             let panel_only = allow_sample && primary && !fullscreen
                 && state.shell.panel_only_except_indicator() && !scene.panel_hidden
-                && (!needs_filter || panel_filter.is_some()) && scene.weather.is_none()
-                && !state.shell.recording && state.shell.power_menu.is_none();
+                && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
+            let needs_filter = panel_only && scene.blur_enabled && scene.panel_blur_visible();
+            let panel_filter = needs_filter.then(|| crate::effects::panel_gaussian(&scene.config)).flatten();
+            let panel_only = panel_only && (!needs_filter || panel_filter.is_some());
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
                 && scene.tiling == Default::default()
@@ -608,9 +608,9 @@ pub fn init_output(
                                 bottom: edge == crate::config::GradientEdge::Bottom,
                                 color: scene.theme.panel_gradient_color,
                             });
-                        } else if let Some(radius) = panel_filter {
+                        } else if let Some((radius, effects)) = panel_filter {
                             stack.blur = Some(crate::client_scene::PanelBlur {
-                                height, radii, radius: radius * scale as f32,
+                                height, radii, radius: radius * scale as f32, effects,
                             });
                         }
                     }

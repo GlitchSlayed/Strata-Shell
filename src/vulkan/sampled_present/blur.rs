@@ -11,6 +11,7 @@ pub(in crate::vulkan) struct Band {
     texture: Pipeline,
     solid: Pipeline,
     filter: Pipeline,
+    effect: Pipeline,
 }
 
 impl Band {
@@ -29,17 +30,28 @@ impl Band {
             valid: false,
             texture: Pipeline::sampled(device, format, raw.layout, Blend::Over)?,
             solid: Pipeline::solid(device, format)?,
+            effect: Pipeline::panel_effect(device, format, raw.layout)?,
             filter: Pipeline::gaussian(device, format, raw.layout, Blend::Replace)?,
             horizontal: Source::attachment(gpu, device, size, format)?,
             raw,
         })
     }
 
-    pub(super) fn result(&self) -> vk::DescriptorSet {
-        self.raw.set
+    pub(super) fn result(&self, panel: &PanelBlur) -> vk::DescriptorSet {
+        self.images(panel.effects.len()).0.set
     }
 
-    pub(super) fn sample(&self, panel: PanelBlur) -> super::Sample {
+    // After the vertical pass the raw attachment holds the filtered panel.
+    // Every subsequent pointwise stage exchanges the two image roles.
+    fn images(&self, index: usize) -> (&Source, &Source) {
+        if index % 2 == 0 {
+            (&self.raw, &self.horizontal)
+        } else {
+            (&self.horizontal, &self.raw)
+        }
+    }
+
+    pub(super) fn sample(&self, panel: &PanelBlur) -> super::Sample {
         let mut extent = self.extent();
         extent.height = panel.height as u32;
         super::Sample {
@@ -51,10 +63,53 @@ impl Band {
         }
     }
 
-    pub(super) fn pack(&self, records: &mut [u8], panel: PanelBlur) {
-        let (horizontal, vertical) = records.split_at_mut(TEXTURE_STRIDE);
+    pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur) {
+        let (horizontal, rest) = records.split_at_mut(TEXTURE_STRIDE);
+        let (vertical, stages) = rest.split_at_mut(TEXTURE_STRIDE);
         pack(horizontal, self.extent(), panel, false);
         pack(vertical, self.extent(), panel, true);
+        for (i, (record, stage)) in stages
+            .chunks_exact_mut(TEXTURE_STRIDE)
+            .zip(panel.effects.iter())
+            .enumerate()
+        {
+            use crate::effects::PanelEffect;
+            let (params, control) = match stage {
+                PanelEffect::Color(p) => (
+                    p.color,
+                    [0., p.color[3] * p.opacity_factor, p.blend_mode as f32, 0.],
+                ),
+                PanelEffect::Luminosity(p) => (
+                    [
+                        p.brightness_shift,
+                        p.brightness_multiplicator,
+                        p.contrast,
+                        p.contrast_center,
+                    ],
+                    [1., p.opacity_factor, p.saturation_multiplicator, 0.],
+                ),
+                PanelEffect::RgbToHsl(amount) => ([0.; 4], [2., *amount, 0., 0.]),
+                PanelEffect::HslToRgb(amount) => ([0.; 4], [3., *amount, 0., 0.]),
+            };
+            let radii = if i + 1 == panel.effects.len() {
+                panel.radii
+            } else {
+                [0.; 2]
+            };
+            super::super::quad::pack(
+                record,
+                [
+                    [
+                        self.extent().width as f32,
+                        panel.height as f32,
+                        radii[0],
+                        radii[1],
+                    ],
+                    params,
+                    control,
+                ],
+            );
+        }
     }
 
     pub(super) fn record(
@@ -65,7 +120,9 @@ impl Band {
         buffer: vk::Buffer,
         offset: usize,
         desktop: &[Client<'_>],
+        panel: &PanelBlur,
     ) {
+        let start = offset - bytes(panel);
         let clip = vk::Rect2D::default().extent(self.extent());
         // Keep the original viewport so clipped windows sample the same texels.
         render(device, cmd, &self.raw, || {
@@ -88,14 +145,8 @@ impl Band {
         });
         render(device, cmd, &self.horizontal, || {
             self.filter.bind_source(cmd, self.raw.set);
-            self.filter.draw(
-                cmd,
-                self.extent(),
-                clip,
-                buffer,
-                (offset - 2 * TEXTURE_STRIDE) as u64,
-                1,
-            );
+            self.filter
+                .draw(cmd, self.extent(), clip, buffer, start as u64, 1);
         });
         render(device, cmd, &self.raw, || {
             self.filter.bind_source(cmd, self.horizontal.set);
@@ -104,20 +155,43 @@ impl Band {
                 self.extent(),
                 clip,
                 buffer,
-                (offset - TEXTURE_STRIDE) as u64,
+                (start + TEXTURE_STRIDE) as u64,
                 1,
             );
         });
+        let panel_clip = self.sample(panel).bounds;
+        for i in 0..panel.effects.len() {
+            let (input, output) = self.images(i);
+            render(device, cmd, output, || {
+                self.effect.bind_source(cmd, input.set);
+                self.effect.draw(
+                    cmd,
+                    self.extent(),
+                    panel_clip,
+                    buffer,
+                    (start + (i + 2) * TEXTURE_STRIDE) as u64,
+                    1,
+                );
+            });
+        }
     }
 }
 
-fn pack(record: &mut [u8], output: vk::Extent2D, panel: PanelBlur, vertical: bool) {
+pub(super) fn bytes(panel: &PanelBlur) -> usize {
+    (2 + panel.effects.len()) * TEXTURE_STRIDE
+}
+
+fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, vertical: bool) {
     let step = panel.radius / 12.;
     let h = panel.height as f32;
     let (bottom, radii, axis) = if vertical {
         (
             2. * h / output.height as f32 - 1.,
-            panel.radii,
+            if panel.effects.is_empty() {
+                panel.radii
+            } else {
+                [0.; 2]
+            },
             [0., step, 0., 0.],
         )
     } else {

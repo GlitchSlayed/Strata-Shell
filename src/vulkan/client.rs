@@ -47,7 +47,7 @@ impl ClientDraw<'_> {
                 LayerStorage::Shm => Client::Shm(staged.next().ok_or(InvalidShm)?),
             });
         }
-        if let Some(panel) = self.scene.blur {
+        if let Some(panel) = &self.scene.blur {
             layers.push(Client::Backdrop(band.ok_or("missing panel band")?, panel));
         } else if let Some(gradient) = self.scene.gradient {
             layers.push(Client::Gradient(gradient));
@@ -252,7 +252,7 @@ impl ClientCache {
                 }
             }
         }
-        if let Some(panel) = scene.blur {
+        if let Some(panel) = &scene.blur {
             let size = vk::Extent2D {
                 width: scene.output_size.w as u32,
                 height: (panel.height + panel.radius.ceil() as i32 + 1).min(scene.output_size.h) as u32,
@@ -452,9 +452,9 @@ impl ClientCache {
         }
         // Only the visible desktop feeds the filter. Aged swapchain repairs,
         // panel text and indicator fades can reuse the last filtered image.
-        if let Some(panel) = scene.blur {
+        if let Some(panel) = &scene.blur {
             let bounds = (0, 0, scene.output_size.w, panel.height);
-            let mut invalidate = self.blur != Some(panel);
+            let mut invalidate = self.blur.as_ref() != Some(panel);
             for &dirty in damage.clone().as_slice() {
                 if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius) {
                     invalidate = true;
@@ -497,7 +497,9 @@ impl ClientCache {
         self.presented_wallpaper.clone_from(&scene.wallpaper);
         self.panel = scene.panel;
         self.gradient = scene.gradient;
-        self.blur = scene.blur;
+        if self.blur != scene.blur {
+            self.blur.clone_from(&scene.blur);
+        }
         // A failed submission or flip must never publish new cache contents.
         if let Some(band) = &mut self.band {
             band.valid = scene.blur.is_some();
