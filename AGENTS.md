@@ -12,6 +12,11 @@ Strata is a Rust 2024 Wayland stacking compositor built on the local Smithay for
 
 ## Implementation invariants
 
+- Treat systemd as a runtime dependency of the native desktop. Prefer documented
+  logind and systemd user-manager interfaces to custom daemons or subprocess
+  supervisors. Keep session units scoped to the session that owns them; nested
+  runs must not start, stop, or change the host's graphical session. Preserve
+  logind and Polkit authorization for privileged requests.
 - Keep Wayland dispatch, input, and shell models on the dispatch thread. Publish immutable scene snapshots to the render worker, which owns the presentation GLES context and animation clock. Preserve buffer ownership through acquire readiness, GPU reads, and, for scanout, the replacing flip or confirmed retirement. Acknowledge frame callbacks only through the completed snapshot's eligible boundary.
 - Keep logical geometry and device pixels distinct. Reuse retained layout for drawing, hit testing, blur and transitions. When changing controls, update their semantic bounds, stable IDs and accessible names along with the visible layout.
 - Preserve idle behavior and damage tracking. Paint changes should invalidate the affected regions, including old bounds when content moves or disappears. Preserve full repair when buffer history is unavailable. For scheduling changes, check that independent outputs keep their own cadence and mirrored connectors finish before a shared buffer is reused.

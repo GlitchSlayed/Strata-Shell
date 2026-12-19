@@ -13,6 +13,28 @@ Strata is a Wayland stacking compositor written in Rust with Smithay. Its deskto
 
 ![Strata’s OLED Quick Settings panel beside the Appearance page, with Night Light, Dark Style, and Background Blur controls](docs/screenshots/quick-settings.png)
 
+## Systemd-first by design
+
+The native Strata desktop will require systemd by design. Use its built-in
+facilities wherever they fit instead of reimplementing service supervision, seat
+management, or power policy in the shell. Systemd-free native sessions are not a
+support target.
+
+Quick Settings already uses [systemd-logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+for authorized system power actions. The broader integration is planned:
+
+- Use logind for native seat and session lifecycle, device access, idle state,
+  and suspend inhibitors. Leave lock-screen rendering to the compositor.
+- Use the [systemd user manager](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)
+  for graphical session targets and helper services. Use readiness notifications,
+  socket or D-Bus activation, and timer or path units where they fit.
+- Use slices and scopes to group processes and apply resource limits where useful.
+  Send service diagnostics to the journal so users can inspect them with
+  `journalctl`.
+
+This direction does not change the current build requirements or the isolated
+nested development workflow.
+
 ## Quick start
 
 From a Linux Wayland desktop with stable Rust and the [build dependencies](docs/RUNNING.md#build-dependencies) installed, build both binaries and launch Settings inside Strata.
