@@ -146,6 +146,7 @@ pub(super) enum Client<'a> {
     Wallpaper(&'a Source, Sample, Option<vk::Buffer>),
     Shm(&'a LayerTexture),
     Solid([f32; 4], Sample),
+    Gradient(crate::client_scene::PanelGradient),
 }
 
 impl Client<'_> {
@@ -169,14 +170,15 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) | Self::Wallpaper(source, ..) => Some(source),
             Self::Shm(layer) => Some(&layer.source),
-            Self::Solid(..) => None,
+            Self::Solid(..) | Self::Gradient(_) => None,
         }
     }
 
-    fn sample(&self) -> Sample {
+    fn sample(&self) -> Option<Sample> {
         match self {
-            Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => *sample,
-            Self::Shm(layer) => layer.sample,
+            Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => Some(*sample),
+            Self::Shm(layer) => Some(layer.sample),
+            Self::Gradient(_) => None,
         }
     }
 
@@ -189,8 +191,10 @@ impl Client<'_> {
                 rgba: rgba.map(|channel| channel * sample.opacity),
             }
             .pack(&mut record[..SOLID_STRIDE], extent);
-        } else {
-            self.sample().pack(record, extent);
+        } else if let Self::Gradient(panel) = self {
+            super::quad::pack_gradient(record, extent, *panel);
+        } else if let Some(sample) = self.sample() {
+            sample.pack(record, extent);
         }
     }
 
@@ -198,7 +202,7 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) => source.prepare(cmd, staging),
             Self::Wallpaper(source, _, Some(upload)) => source.prepare(cmd, *upload),
-            Self::Wallpaper(_, _, None) | Self::Solid(..) => {}
+            Self::Wallpaper(_, _, None) | Self::Solid(..) | Self::Gradient(_) => {}
             Self::Shm(layer) => {
                 // An unchanged staged texture stays in shader-read layout.
                 if let Some(rect) = layer.upload {
@@ -215,6 +219,7 @@ pub(super) struct Sampled {
     pipeline: Pipeline,
     over: Pipeline,
     solid: Pipeline,
+    gradient: Pipeline,
     multiply: Pipeline,
     source: Source,
     extent: vk::Extent2D,
@@ -238,6 +243,7 @@ impl Sampled {
             pipeline,
             over,
             solid: Pipeline::solid(device, format)?,
+            gradient: Pipeline::panel_gradient(device, format)?,
             multiply: Pipeline::solid_blend(device, format, Blend::Multiply)?,
             source,
             extent,
@@ -287,7 +293,7 @@ impl Sampled {
         )];
         let layers = client.unwrap_or(&stage);
         let root = layers.first().ok_or("empty sampled scene")?;
-        let root_sample = root.sample();
+        let root_sample = root.sample().ok_or("missing opaque backing")?;
         // A rotated source may be narrower than the output; only its mapped
         // destination must cover it. Round-up overhang is clipped, not stretched.
         if !covers_output(root_sample.bounds, extent)
@@ -356,6 +362,8 @@ impl Sampled {
                         let pipeline = if i == 0 { &self.pipeline } else { &self.over };
                         pipeline.bind_source(cmd, source.set);
                         pipeline
+                    } else if matches!(layer, Client::Gradient(_)) {
+                        &self.gradient
                     } else {
                         // Solid roots are fully opaque: source-over replaces
                         // every repaired pixel on both new and aged images.

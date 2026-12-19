@@ -563,12 +563,10 @@ pub fn init_output(
                 && scene.osd.is_some() && state.shell.panel_hidden
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
-            // A flat panel is already an immutable premultiplied raster.
-            // Backdrop filters and shader gradients still need the scene pass.
+            // The panel raster and directional gradient need no backdrop filter.
             let panel_only = allow_sample && primary && !fullscreen
                 && state.shell.panel_only() && !scene.panel_hidden
                 && !scene.panel_blur_visible() && scene.weather.is_none()
-                && !matches!(scene.panel_surface, crate::config::PanelSurface::Gradient(_))
                 && !state.shell.recording && state.shell.power_menu.is_none();
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
@@ -587,9 +585,26 @@ pub fn init_output(
                         let raster = buffer.as_ref()?.memory().size();
                         Some((smithay::utils::Rectangle::from_size((raster.w, raster.h).into()), scene.revision))
                     } else { None };
-                    return scene.clients.as_ref()?.sampled_stack(
+                    let mut stack = scene.clients.as_ref()?.sampled_stack(
                         &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
-                    );
+                    )?;
+                    if panel.is_some()
+                        && let crate::config::PanelSurface::Gradient(edge) = scene.panel_surface
+                    {
+                        let height = crate::output_scale::px(32, scale).min(size.h);
+                        let radius = scene.config.panel_radius_px(size.w, height, scale);
+                        let corners = scene.config.panel_corners;
+                        stack.gradient = Some(crate::client_scene::PanelGradient {
+                            height,
+                            radii: [
+                                if corners.top() { radius } else { 0. },
+                                if corners.bottom() { radius } else { 0. },
+                            ],
+                            bottom: edge == crate::config::GradientEdge::Bottom,
+                            color: scene.theme.panel_gradient_color,
+                        });
+                    }
+                    return Some(stack);
                 }
                 let (win, loc) = scene.windows.first()?;
                 // Match the normal desktop scene: a sole fullscreen stack

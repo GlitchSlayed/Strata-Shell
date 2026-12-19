@@ -173,6 +173,14 @@ fn partial_coverage_requires_an_explicit_fullscreen_clear() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PanelGradient {
+    pub height: i32,
+    pub radii: [f32; 2],
+    pub bottom: bool,
+    pub color: [u8; 4],
+}
+
 /// Visible attachments in paint order. A proven opaque root or an
 /// explicit black backing must initialize each repaired pixel. Storage
 /// may vary by layer; the retained damage never owns an attachment.
@@ -184,6 +192,7 @@ pub(crate) struct SampledScene {
     pub panel: Option<(Rectangle<i32, Physical>, u64)>,
     pub fullscreen: bool,
     pub panel_covers_gap: bool,
+    pub gradient: Option<PanelGradient>,
     pub wallpaper: Option<crate::wallpaper::Background>,
 }
 
@@ -289,8 +298,8 @@ impl ClientScene {
 
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
-    // An implicit solid backing uses one vertex record, never a texture.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 1;
+    // Reserve one background and one gradient in addition to client layers.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())
@@ -453,6 +462,7 @@ impl SampledScene {
             panel,
             fullscreen: root.is_some(),
             panel_covers_gap,
+            gradient: None,
             wallpaper: None,
             backdrop: backdrop?,
             layers,

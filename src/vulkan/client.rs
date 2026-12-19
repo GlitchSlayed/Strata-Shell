@@ -29,7 +29,7 @@ impl ClientDraw<'_> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
-        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black));
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()));
         if self.scene.backdrop == SampledBackdrop::Wallpaper {
             layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
         } else if black {
@@ -46,6 +46,9 @@ impl ClientDraw<'_> {
                 }
                 LayerStorage::Shm => Client::Shm(staged.next().ok_or(InvalidShm)?),
             });
+        }
+        if let Some(gradient) = self.scene.gradient {
+            layers.push(Client::Gradient(gradient));
         }
         Ok(layers)
     }
@@ -131,6 +134,7 @@ pub(super) struct ClientCache {
     wallpaper: Option<super::wallpaper::Wallpaper>,
     presented_wallpaper: Option<crate::wallpaper::Background>,
     panel: Option<(Region, u64)>,
+    gradient: Option<crate::client_scene::PanelGradient>,
     pub upload: Upload,
 }
 
@@ -399,6 +403,7 @@ impl ClientCache {
         }
         self.layer_stamps.clear();
         self.panel = None;
+        self.gradient = None;
         self.presented_wallpaper = None;
     }
 
@@ -407,7 +412,7 @@ impl ClientCache {
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        self.active() && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
+        self.active() && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
@@ -424,7 +429,7 @@ impl ClientCache {
         }
         // A stationary indicator may fade. A matching panel revision is
         // immutable and only needs replay inside existing repair scissors.
-        if scene.panel.is_none() || self.panel != scene.panel || previous != foreground {
+        if scene.panel.is_none() || self.gradient != scene.gradient || self.panel != scene.panel || previous != foreground {
             for area in previous.into_iter().chain(foreground) {
                 if let Some(visible) = area.intersection(output) {
                     damage.add(visible);
@@ -452,6 +457,7 @@ impl ClientCache {
         }
         self.presented_wallpaper.clone_from(&scene.wallpaper);
         self.panel = scene.panel;
+        self.gradient = scene.gradient;
         self.layer_stamps = next;
     }
 }

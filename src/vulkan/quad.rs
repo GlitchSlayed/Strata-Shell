@@ -58,6 +58,20 @@ fn pack<const N: usize>(dst: &mut [u8], vectors: [[f32; 4]; N]) {
     }
 }
 
+pub(super) fn pack_gradient(
+    dst: &mut [u8],
+    extent: vk::Extent2D,
+    panel: crate::client_scene::PanelGradient,
+) {
+    let h = panel.height as f32;
+    let bottom = if panel.bottom { 1. } else { 0. };
+    pack(dst, [
+        [1., 2. * h / extent.height as f32 - 1., bottom, 0.],
+        [extent.width as f32, h, panel.radii[0], panel.radii[1]],
+        panel.color.map(|c| f32::from(c) / 255.),
+    ]);
+}
+
 impl Solid {
     pub fn pack(&self, dst: &mut [u8], extent: vk::Extent2D) {
         pack(dst, [corners(self.bounds, extent), self.rgba]);
@@ -132,6 +146,17 @@ impl Pipeline {
             &[],
             [0, 1],
             blend,
+        )
+    }
+
+    pub fn panel_gradient(device: &Device, format: vk::Format) -> Result<Self, Error> {
+        Self::new(
+            device,
+            format,
+            include_bytes!(concat!(env!("OUT_DIR"), "/panel_gradient.spv")),
+            &[],
+            [0, 1, 2],
+            Blend::Over,
         )
     }
 
