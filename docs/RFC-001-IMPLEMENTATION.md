@@ -537,3 +537,9 @@ An empty client list with a presented wallpaper is a valid damage baseline. Open
 When the panel requires no backdrop filter, draw the directional gradient after the client stack and before the panel raster. Compute coverage from device coordinates and the configured top and bottom radii so a partial repair preserves the original gradient. Reserve a separate instance for this draw. Overview underlays still use the existing scene pass.
 
 Stage the panel and optional media indicator together, with independent opacity. Track panel revision and gradient separately from the previous and current indicator rectangles. A fade then repairs the indicator over the retained desktop without adding the entire unchanged panel to damage. The native output publishes these bounds only after the replacing flip. Unsupported layouts and capture still use the ordinary composition path.
+
+### ADR 063 — Filter the sampled desktop behind a Gaussian panel
+
+For a visible Gaussian panel with no active effects, replay the wallpaper and client stack into an RGBA8 strip covering the panel and its vertical sampling halo. Keep the output viewport and clip to the strip. Filter horizontally into a second strip, then apply the vertical kernel and corner coverage directly to the destination before drawing panel content, indicators and display adjustments. Both strips belong to the output cache and are regenerated only when repair intersects the panel.
+
+Expand client damage by the Gaussian footprint and clip the expansion to the panel. Keep the last presented filter parameters separate from scratch allocation state so a failed submission cannot advance damage history. Other methods, active effects and unavailable attachments retain the GLES route.

@@ -141,11 +141,17 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
     }
 }
 
+mod blur;
+pub(super) use blur::Band;
+use crate::client_scene::PanelBlur;
+
 pub(super) enum Client<'a> {
     Prime(&'a Source, Sample),
     Wallpaper(&'a Source, Sample, Option<vk::Buffer>),
     Shm(&'a LayerTexture),
     Solid([f32; 4], Sample),
+    Horizontal(PanelBlur),
+    Vertical(&'a Band, PanelBlur),
     Gradient(crate::client_scene::PanelGradient),
 }
 
@@ -170,7 +176,7 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) | Self::Wallpaper(source, ..) => Some(source),
             Self::Shm(layer) => Some(&layer.source),
-            Self::Solid(..) | Self::Gradient(_) => None,
+            Self::Solid(..) | Self::Gradient(_) | Self::Horizontal(_) | Self::Vertical(..) => None,
         }
     }
 
@@ -178,7 +184,7 @@ impl Client<'_> {
         match self {
             Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => Some(*sample),
             Self::Shm(layer) => Some(layer.sample),
-            Self::Gradient(_) => None,
+            Self::Gradient(_) | Self::Horizontal(_) | Self::Vertical(..) => None,
         }
     }
 
@@ -191,6 +197,8 @@ impl Client<'_> {
                 rgba: rgba.map(|channel| channel * sample.opacity),
             }
             .pack(&mut record[..SOLID_STRIDE], extent);
+        } else if let Self::Horizontal(panel) | Self::Vertical(_, panel) = self {
+            blur::pack(record, extent, *panel, matches!(self, Self::Vertical(..)));
         } else if let Self::Gradient(panel) = self {
             super::quad::pack_gradient(record, extent, *panel);
         } else if let Some(sample) = self.sample() {
@@ -202,7 +210,7 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) => source.prepare(cmd, staging),
             Self::Wallpaper(source, _, Some(upload)) => source.prepare(cmd, *upload),
-            Self::Wallpaper(_, _, None) | Self::Solid(..) | Self::Gradient(_) => {}
+            Self::Wallpaper(_, _, None) | Self::Solid(..) | Self::Gradient(_) | Self::Horizontal(_) | Self::Vertical(..) => {}
             Self::Shm(layer) => {
                 // An unchanged staged texture stays in shader-read layout.
                 if let Some(rect) = layer.upload {
@@ -220,6 +228,7 @@ pub(super) struct Sampled {
     over: Pipeline,
     solid: Pipeline,
     gradient: Pipeline,
+    gaussian: Pipeline,
     multiply: Pipeline,
     source: Source,
     extent: vk::Extent2D,
@@ -243,6 +252,7 @@ impl Sampled {
             pipeline,
             over,
             solid: Pipeline::solid(device, format)?,
+            gaussian: Pipeline::gaussian(device, format, source.layout, Blend::Over)?,
             gradient: Pipeline::panel_gradient(device, format)?,
             multiply: Pipeline::solid_blend(device, format, Blend::Multiply)?,
             source,
@@ -335,6 +345,11 @@ impl Sampled {
         if let Some((batch, staging)) = atlas {
             batch.prepare(cmd, staging);
         }
+        if let [desktop @ .., Client::Horizontal(_), Client::Vertical(band, panel)] = layers
+            && repair.iter().any(|rect| rect.loc.y < panel.height)
+        {
+            band.record(device, cmd, extent, slot.staging, offset, desktop);
+        }
         unsafe {
             device.cmd_pipeline_barrier2(
                 cmd,
@@ -362,6 +377,12 @@ impl Sampled {
                         let pipeline = if i == 0 { &self.pipeline } else { &self.over };
                         pipeline.bind_source(cmd, source.set);
                         pipeline
+                    } else if let Client::Vertical(band, panel) = layer {
+                        if region.loc.y >= panel.height { continue; }
+                        self.gaussian.bind_source(cmd, band.result());
+                        &self.gaussian
+                    } else if matches!(layer, Client::Horizontal(_)) {
+                        continue;
                     } else if matches!(layer, Client::Gradient(_)) {
                         &self.gradient
                     } else {

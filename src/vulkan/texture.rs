@@ -108,11 +108,24 @@ fn sampler(device: &Device, linear: bool) -> Result<vk::Sampler, Error> {
 
 impl Source {
     pub fn new(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D) -> Result<Self, Error> {
-        Self::staged(gpu, device, size, FORMAT)
+        Self::staged(gpu, device, size, FORMAT, vk::ImageUsageFlags::TRANSFER_DST)
     }
 
     pub fn rgba(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D) -> Result<Self, Error> {
-        Self::staged(gpu, device, size, vk::Format::R8G8B8A8_UNORM)
+        Self::staged(gpu, device, size, vk::Format::R8G8B8A8_UNORM, vk::ImageUsageFlags::TRANSFER_DST)
+    }
+
+    pub fn attachment(gpu: &PhysicalDevice, device: &Device, size: vk::Extent2D, format: vk::Format) -> Result<Self, Error> {
+        let mut image = Self::staged(gpu, device, size, format, vk::ImageUsageFlags::COLOR_ATTACHMENT)?;
+        if !image.select_filter(gpu, true)? {
+            return Err("panel attachment lacks linear filtering".into());
+        }
+        Ok(image)
+    }
+
+    pub fn attachment_handles(&self) -> (vk::Image, vk::ImageView) {
+        let Backing::Staged(upload) = &self.backing else { unreachable!() };
+        (upload.image, self.view)
     }
 
     fn staged(
@@ -120,6 +133,7 @@ impl Source {
         device: &Device,
         size: vk::Extent2D,
         format: vk::Format,
+        usage: vk::ImageUsageFlags,
     ) -> Result<Self, Error> {
         let allocator = super::allocator(gpu, device)?;
         let mut source = Box::new(Uploaded {
@@ -141,7 +155,7 @@ impl Source {
             .mip_levels(1)
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED);
+            .usage(usage | vk::ImageUsageFlags::SAMPLED);
         // These objects share one device and outlive every submission referencing them.
         unsafe {
             source.image = device.create_image(&info, None)?;

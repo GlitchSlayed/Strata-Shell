@@ -4,7 +4,7 @@
 use super::{
     Error, PhysicalDevice,
     frames::{Frames, Slot},
-    sampled_present::{Client, LayerTexture},
+    sampled_present::{Band, Client, LayerTexture},
     vk,
 };
 use crate::{
@@ -25,11 +25,11 @@ pub(super) struct ClientDraw<'a> {
 }
 
 impl ClientDraw<'_> {
-    fn layers<'a>(&'a self, staged: &'a [LayerTexture], wallpaper: Option<&'a super::wallpaper::Wallpaper>) -> Result<Vec<Client<'a>>, Error> {
+    fn layers<'a>(&'a self, staged: &'a [LayerTexture], wallpaper: Option<&'a super::wallpaper::Wallpaper>, band: Option<&'a Band>) -> Result<Vec<Client<'a>>, Error> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
-        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()));
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + 2 * usize::from(self.scene.blur.is_some()));
         if self.scene.backdrop == SampledBackdrop::Wallpaper {
             layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
         } else if black {
@@ -47,7 +47,10 @@ impl ClientDraw<'_> {
                 LayerStorage::Shm => Client::Shm(staged.next().ok_or(InvalidShm)?),
             });
         }
-        if let Some(gradient) = self.scene.gradient {
+        if let Some(panel) = self.scene.blur {
+            layers.push(Client::Horizontal(panel));
+            layers.push(Client::Vertical(band.ok_or("missing panel band")?, panel));
+        } else if let Some(gradient) = self.scene.gradient {
             layers.push(Client::Gradient(gradient));
         }
         Ok(layers)
@@ -134,6 +137,8 @@ pub(super) struct ClientCache {
     wallpaper: Option<super::wallpaper::Wallpaper>,
     presented_wallpaper: Option<crate::wallpaper::Background>,
     panel: Option<(Region, u64)>,
+    band: Option<Band>,
+    blur: Option<crate::client_scene::PanelBlur>,
     gradient: Option<crate::client_scene::PanelGradient>,
     pub upload: Upload,
 }
@@ -248,6 +253,23 @@ impl ClientCache {
                 }
             }
         }
+        if let Some(panel) = scene.blur {
+            let size = vk::Extent2D {
+                width: scene.output_size.w as u32,
+                height: (panel.height + panel.radius.ceil() as i32 + 1).min(scene.output_size.h) as u32,
+            };
+            if self.band.as_ref().is_none_or(|band| band.extent() != size) {
+                match Band::new(gpu, device, size) {
+                    Ok(band) => self.band = Some(band),
+                    Err(error) if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) =>
+                        return Err(error),
+                    Err(error) => {
+                        eprintln!("Vulkan panel blur unavailable, using GLES: {error}");
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         let draw = ClientDraw {
             scene,
             sources,
@@ -337,7 +359,7 @@ impl ClientCache {
         frames: &'a mut Frames,
     ) -> Result<(Vec<Client<'a>>, &'a mut Slot), Error> {
         if draw.scene.staged().next().is_none() {
-            return Ok((draw.layers(&[], self.wallpaper.as_ref())?, frames.begin()?));
+            return Ok((draw.layers(&[], self.wallpaper.as_ref(), self.band.as_ref())?, frames.begin()?));
         }
         let scene = draw.scene;
         let upload = self.shm.as_mut().ok_or(InvalidShm)?;
@@ -392,7 +414,7 @@ impl ClientCache {
             self.upload.calls += 1;
             self.upload.bytes += bytes;
         }
-        Ok((draw.layers(&upload.textures, self.wallpaper.as_ref())?, slot))
+        Ok((draw.layers(&upload.textures, self.wallpaper.as_ref(), self.band.as_ref())?, slot))
     }
 
     pub fn leave_stack(&mut self) {
@@ -404,6 +426,7 @@ impl ClientCache {
         self.layer_stamps.clear();
         self.panel = None;
         self.gradient = None;
+        self.blur = None;
         self.presented_wallpaper = None;
     }
 
@@ -412,7 +435,7 @@ impl ClientCache {
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        self.active() && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
+        self.active() && self.blur == scene.blur && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
@@ -429,7 +452,16 @@ impl ClientCache {
         }
         // A stationary indicator may fade. A matching panel revision is
         // immutable and only needs replay inside existing repair scissors.
-        let panel_changed = self.gradient != scene.gradient || self.panel != scene.panel;
+        // Changes below the panel can reach it through the vertical kernel.
+        if let Some(panel) = scene.blur {
+            let bounds = (0, 0, scene.output_size.w, panel.height);
+            for &dirty in damage.clone().as_slice() {
+                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius) {
+                    damage.add(Region::new((x, y).into(), (w, h).into()));
+                }
+            }
+        }
+        let panel_changed = self.blur != scene.blur || self.gradient != scene.gradient || self.panel != scene.panel;
         let panels = self.panel.into_iter().chain(scene.panel)
             .filter(|_| panel_changed).map(|(bounds, _)| bounds);
         for area in previous.into_iter().chain(foreground).chain(panels) {
@@ -459,6 +491,7 @@ impl ClientCache {
         self.presented_wallpaper.clone_from(&scene.wallpaper);
         self.panel = scene.panel;
         self.gradient = scene.gradient;
+        self.blur = scene.blur;
         self.layer_stamps = next;
     }
 }

@@ -51,7 +51,7 @@ fn corners(bounds: vk::Rect2D, extent: vk::Extent2D) -> [f32; 4] {
     ]
 }
 
-fn pack<const N: usize>(dst: &mut [u8], vectors: [[f32; 4]; N]) {
+pub(super) fn pack<const N: usize>(dst: &mut [u8], vectors: [[f32; 4]; N]) {
     assert_eq!(dst.len(), N * 16);
     for (dst, value) in dst.chunks_exact_mut(4).zip(vectors.into_iter().flatten()) {
         dst.copy_from_slice(&value.to_ne_bytes());
@@ -147,6 +147,10 @@ impl Pipeline {
             [0, 1],
             blend,
         )
+    }
+
+    pub fn gaussian(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout, blend: Blend) -> Result<Self, Error> {
+        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/gaussian.spv")), &[layout], [0, 1, 2], blend)
     }
 
     pub fn panel_gradient(device: &Device, format: vk::Format) -> Result<Self, Error> {

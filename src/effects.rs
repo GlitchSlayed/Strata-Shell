@@ -209,6 +209,11 @@ fn pipeline(config: &Config, target: BlurTarget) -> Pipeline<'_> {
     }
 }
 
+pub(crate) fn panel_gaussian(config: &Config) -> Option<f32> {
+    let pipe = pipeline(config, BlurTarget::Panel);
+    (pipe.method == BlurMethod::Gaussian && pipe.active().next().is_none()).then_some(pipe.radius)
+}
+
 fn uses_overview_backdrop(shell: &Scene, target: BlurTarget) -> bool {
     shell.overview_chrome.is_some() && !matches!(target, BlurTarget::Panel | BlurTarget::Overview | BlurTarget::AppFolder)
 }
@@ -240,7 +245,7 @@ fn cache_owner(
     .then_some(target)
 }
 
-fn gaussian_damage(bounds: Bounds, damage: Rectangle<i32, Physical>, radius: f32) -> Option<Bounds> {
+pub(crate) fn gaussian_damage(bounds: Bounds, damage: Rectangle<i32, Physical>, radius: f32) -> Option<Bounds> {
     let halo = radius.ceil() as i32 + 2;
     let expanded: Rectangle<i32, Physical> = Rectangle::new((damage.loc.x - halo, damage.loc.y - halo).into(),
         (damage.size.w + 2 * halo, damage.size.h + 2 * halo).into());

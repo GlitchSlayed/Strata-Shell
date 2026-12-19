@@ -563,10 +563,11 @@ pub fn init_output(
                 && scene.osd.is_some() && state.shell.panel_hidden
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;
-            // The panel raster and directional gradient need no backdrop filter.
+            let needs_filter = scene.blur_enabled && scene.panel_blur_visible();
+            let panel_filter = needs_filter.then(|| crate::effects::panel_gaussian(&scene.config)).flatten();
             let panel_only = allow_sample && primary && !fullscreen
                 && state.shell.panel_only_except_indicator() && !scene.panel_hidden
-                && !scene.panel_blur_visible() && scene.weather.is_none()
+                && (!needs_filter || panel_filter.is_some()) && scene.weather.is_none()
                 && !state.shell.recording && state.shell.power_menu.is_none();
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
@@ -588,21 +589,30 @@ pub fn init_output(
                     let mut stack = scene.clients.as_ref()?.sampled_stack(
                         &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
                     )?;
-                    if panel.is_some()
-                        && let crate::config::PanelSurface::Gradient(edge) = scene.panel_surface
-                    {
+                    if panel.is_some() {
+                        use crate::config::PanelSurface;
                         let height = crate::output_scale::px(32, scale).min(size.h);
-                        let radius = scene.config.panel_radius_px(size.w, height, scale);
+                        let radius = if scene.panel_surface == PanelSurface::ThemeOverBlur {
+                            0.
+                        } else {
+                            scene.config.panel_radius_px(size.w, height, scale)
+                        };
                         let corners = scene.config.panel_corners;
-                        stack.gradient = Some(crate::client_scene::PanelGradient {
-                            height,
-                            radii: [
-                                if corners.top() { radius } else { 0. },
-                                if corners.bottom() { radius } else { 0. },
-                            ],
-                            bottom: edge == crate::config::GradientEdge::Bottom,
-                            color: scene.theme.panel_gradient_color,
-                        });
+                        let radii = [
+                            if corners.top() { radius } else { 0. },
+                            if corners.bottom() { radius } else { 0. },
+                        ];
+                        if let PanelSurface::Gradient(edge) = scene.panel_surface {
+                            stack.gradient = Some(crate::client_scene::PanelGradient {
+                                height, radii,
+                                bottom: edge == crate::config::GradientEdge::Bottom,
+                                color: scene.theme.panel_gradient_color,
+                            });
+                        } else if let Some(radius) = panel_filter {
+                            stack.blur = Some(crate::client_scene::PanelBlur {
+                                height, radii, radius: radius * scale as f32,
+                            });
+                        }
                     }
                     return Some(stack);
                 }
