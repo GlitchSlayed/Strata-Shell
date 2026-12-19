@@ -4,6 +4,8 @@ use super::{
 use crate::client_scene::PanelBlur;
 
 pub(in crate::vulkan) struct Band {
+    pub(in crate::vulkan) valid: bool,
+    // The vertical pass overwrites the raw scene after its last read.
     raw: Source,
     horizontal: Source,
     texture: Pipeline,
@@ -24,6 +26,7 @@ impl Band {
         let format = vk::Format::R8G8B8A8_UNORM;
         let raw = Source::attachment(gpu, device, size, format)?;
         Ok(Self {
+            valid: false,
             texture: Pipeline::sampled(device, format, raw.layout, Blend::Over)?,
             solid: Pipeline::solid(device, format)?,
             filter: Pipeline::gaussian(device, format, raw.layout, Blend::Replace)?,
@@ -33,7 +36,25 @@ impl Band {
     }
 
     pub(super) fn result(&self) -> vk::DescriptorSet {
-        self.horizontal.set
+        self.raw.set
+    }
+
+    pub(super) fn sample(&self, panel: PanelBlur) -> super::Sample {
+        let mut extent = self.extent();
+        extent.height = panel.height as u32;
+        super::Sample {
+            bounds: vk::Rect2D::default().extent(extent),
+            origin: [0.; 2],
+            dx: [1., 0.],
+            dy: [0., panel.height as f32 / self.extent().height as f32],
+            opacity: 1.,
+        }
+    }
+
+    pub(super) fn pack(&self, records: &mut [u8], panel: PanelBlur) {
+        let (horizontal, vertical) = records.split_at_mut(TEXTURE_STRIDE);
+        pack(horizontal, self.extent(), panel, false);
+        pack(vertical, self.extent(), panel, true);
     }
 
     pub(super) fn record(
@@ -72,14 +93,25 @@ impl Band {
                 self.extent(),
                 clip,
                 buffer,
-                (offset + desktop.len() * TEXTURE_STRIDE) as u64,
+                (offset - 2 * TEXTURE_STRIDE) as u64,
+                1,
+            );
+        });
+        render(device, cmd, &self.raw, || {
+            self.filter.bind_source(cmd, self.horizontal.set);
+            self.filter.draw(
+                cmd,
+                self.extent(),
+                clip,
+                buffer,
+                (offset - TEXTURE_STRIDE) as u64,
                 1,
             );
         });
     }
 }
 
-pub(super) fn pack(record: &mut [u8], output: vk::Extent2D, panel: PanelBlur, vertical: bool) {
+fn pack(record: &mut [u8], output: vk::Extent2D, panel: PanelBlur, vertical: bool) {
     let step = panel.radius / 12.;
     let h = panel.height as f32;
     let (bottom, radii, axis) = if vertical {

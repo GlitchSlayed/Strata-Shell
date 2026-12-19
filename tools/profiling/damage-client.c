@@ -91,7 +91,7 @@ static void commit_frame(unsigned frame) {
     }
 }
 
-enum damage_pattern { PATCHES, STRIPS, SPACED_STRIPS, FULL_BUFFER, SCROLL, SCROLL_BANDS };
+enum damage_pattern { PATCHES, PANEL_HALO, STRIPS, SPACED_STRIPS, FULL_BUFFER, SCROLL, SCROLL_BANDS };
 
 // The fixed gutters and header stay put while document rows scroll four pixels.
 static void scroll_document(uint32_t *pixels, unsigned frame, int left, int top) {
@@ -117,6 +117,10 @@ static void paint(unsigned frame, int paired, int under_popup, enum damage_patte
     if (pixels == MAP_FAILED) exit(2);
     for (size_t i = 0; i < bytes / 4; i++) pixels[i] = background;
     int xs[] = {width / 10, width - width / 5}, ys[] = {height / 2, height / 5};
+    if (pattern == PANEL_HALO) {
+        ys[0] = 2;
+        ys[1] = height / 2;
+    }
     if (under_popup) {
         xs[0] = width - width / 7;
         ys[0] = height / 18;
@@ -183,6 +187,7 @@ int main(int argc, char **argv) {
             burst = (unsigned)count;
         }
         else if (!strcmp(argv[i], "--front")) front = 1;
+        else if (!strcmp(argv[i], "--panel-halo") && pattern == PATCHES) pattern = PANEL_HALO;
         else if (!strcmp(argv[i], "--fragmented") && pattern == PATCHES) pattern = STRIPS;
         else if (!strcmp(argv[i], "--spaced-strips") && pattern == PATCHES) pattern = SPACED_STRIPS;
         else if (!strcmp(argv[i], "--scroll") && pattern == PATCHES) pattern = SCROLL;
@@ -193,10 +198,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--paired") && !paired) paired = 1;
         else if (!strcmp(argv[i], "--paired-popup") && !paired) paired = under_popup = 1;
         else {
-            fprintf(stderr, "usage: %s [--paired | --paired-popup] [--wait-frame | --initial-frame] [--callback-only] [--burst | --burst-size=N] [--front] [--floating | --fullscreen] [--fragmented | --spaced-strips | --repaint-all | --scroll | --scroll-bands]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--paired | --paired-popup] [--wait-frame | --initial-frame] [--callback-only] [--burst | --burst-size=N] [--front] [--floating | --fullscreen] [--panel-halo | --fragmented | --spaced-strips | --repaint-all | --scroll | --scroll-bands]\n", argv[0]);
             return 2;
         }
     }
+    if (pattern == PANEL_HALO && (paired || floating || fullscreen || callback_only || burst)) return 2;
     if ((pattern == SCROLL || pattern == SCROLL_BANDS) && (paired || callback_only)) return 2;
     if (callback_only && (paired || burst)) return 2;
     if (callback_only || burst) wait_frame = 1;

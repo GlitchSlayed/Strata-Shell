@@ -29,7 +29,7 @@ impl ClientDraw<'_> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
-        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + 2 * usize::from(self.scene.blur.is_some()));
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + usize::from(self.scene.blur.is_some()));
         if self.scene.backdrop == SampledBackdrop::Wallpaper {
             layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
         } else if black {
@@ -48,8 +48,7 @@ impl ClientDraw<'_> {
             });
         }
         if let Some(panel) = self.scene.blur {
-            layers.push(Client::Horizontal(panel));
-            layers.push(Client::Vertical(band.ok_or("missing panel band")?, panel));
+            layers.push(Client::Backdrop(band.ok_or("missing panel band")?, panel));
         } else if let Some(gradient) = self.scene.gradient {
             layers.push(Client::Gradient(gradient));
         }
@@ -427,6 +426,7 @@ impl ClientCache {
         self.panel = None;
         self.gradient = None;
         self.blur = None;
+        self.band = None;
         self.presented_wallpaper = None;
     }
 
@@ -440,7 +440,7 @@ impl ClientCache {
     }
 
     pub fn changes(
-        &self,
+        &mut self,
         scene: &SampledScene,
         previous: Option<Region>,
         foreground: Option<Region>,
@@ -450,16 +450,22 @@ impl ClientCache {
         if scene.wallpaper != self.presented_wallpaper {
             damage = output.into();
         }
-        // A stationary indicator may fade. A matching panel revision is
-        // immutable and only needs replay inside existing repair scissors.
-        // Changes below the panel can reach it through the vertical kernel.
+        // Only the visible desktop feeds the filter. Aged swapchain repairs,
+        // panel text and indicator fades can reuse the last filtered image.
         if let Some(panel) = scene.blur {
             let bounds = (0, 0, scene.output_size.w, panel.height);
+            let mut invalidate = self.blur != Some(panel);
             for &dirty in damage.clone().as_slice() {
                 if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.radius) {
+                    invalidate = true;
                     damage.add(Region::new((x, y).into(), (w, h).into()));
                 }
             }
+            if invalidate && let Some(band) = &mut self.band {
+                band.valid = false;
+            }
+        } else {
+            self.band = None;
         }
         let panel_changed = self.blur != scene.blur || self.gradient != scene.gradient || self.panel != scene.panel;
         let panels = self.panel.into_iter().chain(scene.panel)
@@ -492,6 +498,10 @@ impl ClientCache {
         self.panel = scene.panel;
         self.gradient = scene.gradient;
         self.blur = scene.blur;
+        // A failed submission or flip must never publish new cache contents.
+        if let Some(band) = &mut self.band {
+            band.valid = scene.blur.is_some();
+        }
         self.layer_stamps = next;
     }
 }

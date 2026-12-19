@@ -543,3 +543,9 @@ Stage the panel and optional media indicator together, with independent opacity.
 For a visible Gaussian panel with no active effects, replay the wallpaper and client stack into an RGBA8 strip covering the panel and its vertical sampling halo. Keep the output viewport and clip to the strip. Filter horizontally into a second strip, then apply the vertical kernel and corner coverage directly to the destination before drawing panel content, indicators and display adjustments. Both strips belong to the output cache and are regenerated only when repair intersects the panel.
 
 Expand client damage by the Gaussian footprint and clip the expansion to the panel. Keep the last presented filter parameters separate from scratch allocation state so a failed submission cannot advance damage history. Other methods, active effects and unavailable attachments retain the GLES route.
+
+### ADR 064 — Retain the filtered panel across destination repairs
+
+The horizontal pass consumes the raw strip before the vertical pass overwrites it with the rounded, premultiplied result. Reusing that allocation keeps the cache at two images. The display list samples the result before drawing panel foreground and output adjustments. This replaces ADR 063's vertical pass into the destination.
+
+Invalidate the cache from visible desktop damage reaching the panel, wallpaper changes and filter parameters before adding foreground damage or buffer history. Publish validity after presentation. Drop the strip when leaving the sampled stack or disabling the blur. A missed flip or abandoned submission cannot make a pending result reusable.

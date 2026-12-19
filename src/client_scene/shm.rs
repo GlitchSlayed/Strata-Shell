@@ -306,8 +306,8 @@ impl ClientScene {
 
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
-    // Reserve one background and two filter passes in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 3;
+    // Reserve a background, two filter passes and their composite in addition to client layers.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())
