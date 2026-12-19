@@ -240,6 +240,27 @@ impl Graphics {
         Ok(false)
     }
 
+    /// One submission owns both layers. Never replace an already staged
+    /// switcher with a second batch for the fading indicator.
+    pub(crate) fn stage_switcher(
+        &mut self,
+        size: Size<i32, Physical>,
+        art: &[std::sync::Arc<[crate::shell_ui::sprites::Page]>],
+        _scale: f64,
+        _indicator: Option<(&crate::osd::Display, u8)>,
+    ) -> Result<bool, Error> {
+        let pages = art.iter().flat_map(|pages| pages.iter());
+        #[cfg(feature = "vulkan")]
+        if let Some((display, alpha)) = _indicator {
+            let Some(mut page) = crate::shell_ui::sprites::Page::indicator(
+                &display.buffer, display.bounds(size, _scale))
+            else { return Ok(false) };
+            page.opacity = alpha;
+            return self.stage_sprites(size, pages.chain(std::iter::once(&page)), 255);
+        }
+        self.stage_sprites(size, pages, 255)
+    }
+
     pub(crate) fn stage_sprites<'a>(
         &mut self,
         _size: Size<i32, Physical>,

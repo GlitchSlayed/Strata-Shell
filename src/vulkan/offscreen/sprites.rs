@@ -72,7 +72,7 @@ pub(super) fn frames(glyphs: bool) -> Result<Vec<Frame>, Error> {
         let mut batch = SpriteBatch::default();
         let mut icon = patch(scale, false);
         // Keep the rule on its own page to exercise ordered page changes.
-        let mut rule = Image::rgba([3, 108, 173, 187].repeat(512), (512, 1));
+        let mut rule = Image::rgba([3, 108, 171, 186].repeat(512), (512, 1));
         for (dx, change) in [(0, false), (4, false), (4, true)] {
             if change {
                 icon = patch(scale, true);
@@ -105,9 +105,22 @@ pub(super) fn frames(glyphs: bool) -> Result<Vec<Frame>, Error> {
                 }
             }
             let seed = (output.len() as u8).wrapping_mul(67);
+            // Fade only the rule on the residency-preserving move. Use a
+            // separately premultiplied reference, exact in all four channels.
+            let moved = dx != 0 && !change;
+            let original = moved.then(|| {
+                let faded = Image::rgba([1, 36, 57, 62].repeat(512), (512, 1));
+                std::mem::replace(&mut sprites[0], Sprite::at(&faded, (-7, px(13, scale))))
+            });
             let pixels = reference(&sprites, seed);
+            if let Some(rule) = original {
+                sprites[0] = rule;
+            }
             batch.replace(sprites);
-            let pages = batch.pages();
+            let mut pages = batch.pages();
+            if moved {
+                Arc::make_mut(&mut pages)[0].opacity = 85;
+            }
             if pages.len() < 2
                 || !pixels.iter().enumerate().any(|(i, &(c, _))| {
                     c != pattern(i % SIZE.width as usize, i / SIZE.width as usize, seed)
@@ -118,7 +131,7 @@ pub(super) fn frames(glyphs: bool) -> Result<Vec<Frame>, Error> {
             output.push(Frame {
                 pages,
                 pixels,
-                moved: dx != 0 && !change,
+                moved,
             });
         }
     }

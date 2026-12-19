@@ -940,10 +940,11 @@ impl Render {
             let hold = display.hold_until();
             (alpha == 255 && hold > now).then_some(hold)
         });
-        self.animate = (osd.is_some() && self.osd_deadline.is_none()) || self.stage.active()
+        let scene_animating = self.stage.active()
             || self.transitions.active()
             || desktop.motion.is_some_and(|m| m.moving(now))
             || blur.animating(scene);
+        self.animate = scene_animating || (osd.is_some() && self.osd_deadline.is_none());
         let scene_done = trace_start.map(|_| Instant::now());
         let transition = self.transitions.frame(scene.config.animation_speed);
         let popup_footprint = transition.footprint(scene.scale, rect);
@@ -1012,16 +1013,18 @@ impl Render {
         let had_foreground = self.stage.foreground.is_some();
         let foreground = (compose || had_foreground)
             && scene.switcher_art.iter().any(|pages| !pages.is_empty())
-            && !scene.overview && !scene.dialog && !self.animate
+            && !scene.overview && !scene.dialog && !scene_animating
             && scene.banner_underlay.is_none() && scene.regions.banner.is_none()
             && transition.layers.is_empty() && transition.clear.is_empty()
-            && position.is_none() && capture.is_none() && osd.is_none()
+            && position.is_none() && capture.is_none()
             && view.magnification == 1. && (!view.color.active() || adjustment.is_some())
             && self.stage.allows_direct_scanout(scene.mode)
-            && self.backend.stage_sprites(size, scene.switcher_art.iter().flat_map(|pages| pages.iter()), 255)?;
+            && self.backend.stage_switcher(size, &scene.switcher_art, scene.scale, osd)?;
         // Indicators sit above the completed stage, including any animated
         // content. Capture and magnification need them in the GLES target.
-        let late_indicator = if let Some((display, alpha)) = osd
+        let late_indicator = if foreground {
+            osd.is_some()
+        } else if let Some((display, alpha)) = osd
             && capture.is_none() && view.magnification == 1.
         {
             self.backend.stage_indicator(size, scene.scale, display, alpha)?
@@ -1120,6 +1123,9 @@ impl Render {
         self.finish_waiting()?;
         if foreground || late_indicator {
             done.cost.flip_wait = self.backend.submit_sprites(damage.as_slice(), defer_flip, adjustment)?;
+            if foreground && late_indicator && self.trace.is_some() && (!had_foreground || !self.indicator_presented) {
+                eprintln!("Vulkan switcher and indicator presented together");
+            }
             if late_indicator && self.trace.is_some() && !self.indicator_presented {
                 eprintln!("Vulkan indicator foreground presented");
             }

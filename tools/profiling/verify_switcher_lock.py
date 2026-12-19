@@ -4,9 +4,12 @@ import io
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
+
+from verify_indicator import advance
 
 import gi
 from PIL import Image, ImageChops
@@ -44,6 +47,8 @@ def compare(root, mode, units, label, visible):
         warm = os.environ.get("STRATA_TEST_NIGHT_LIGHT") == "1" and label != "capture"
         if peak > 1:
             raise RuntimeError(f"Switcher RGB delta {peak} at {bounds}")
+        if label == "combined":
+            diff.paste(0, (320, 560, 960, 800))
         if label != "dismissed":
             diff.paste(0, (320, 240, 960, 560))
         # With Night Light, green is multiplied across the entire image.
@@ -61,6 +66,9 @@ def main(profile, mode, units):
             or not (root / "input.pipe").is_fifo() or not (profile / "commands").is_fifo()
             or not (root / "fixture/swaylock").is_file()):
         raise RuntimeError("Requires private lock fixture")
+    fixture = Path(__file__).parent / "fixtures/brightnessctl"
+    if not fixture.samefile(shutil.which("brightnessctl")):
+        raise RuntimeError("Expected mock backlight")
     windows = [Gtk.Window(title=name) for name in ("Atlas Alpha", "Atlas Beta")]
     for window in windows:
         window.set_default_size(360, 260)
@@ -71,13 +79,35 @@ def main(profile, mode, units):
             keys.write(bytes([56, 1, 65, 1, 65, 0]))  # Hold Alt, tap F7
             return False
 
-        GLib.timeout_add(1800, show)
-        GLib.timeout_add(3800, loop.quit)
+        GLib.timeout_add(1800, loop.quit)
+        loop.run()
+        # Reveal dismisses existing indicators. Release the asynchronous
+        # backlight response only after the switcher has settled.
+        gate = root / "backlight-release"
+        os.mkfifo(gate, 0o600)
+        advance(root, 47)
+        show()
+        GLib.timeout_add(750, loop.quit)
+        loop.run()
+        with gate.open("w") as release:
+            release.write("ready\n")
+        gate.unlink()
+        GLib.timeout_add(450, loop.quit)
+        loop.run()
+        combined = capture(root)
+        compare(root, mode, units, "combined", combined)
+        if mode == "sampled" and "Vulkan switcher and indicator presented together" not in (profile / "desktop.log").read_text():
+            raise RuntimeError("Missing combined Vulkan foreground")
+        GLib.timeout_add(1250, loop.quit)
         loop.run()
         if mode == "sampled" and "Vulkan switcher foreground presented" not in (profile / "desktop.log").read_text():
             raise RuntimeError("Missing Vulkan switcher foreground")
         visible = capture(root)
         compare(root, mode, units, "initial", visible)
+        delta = ImageChops.difference(combined, visible)
+        mask_clock(delta, units)
+        if not delta.getbbox() or delta.getbbox()[1] < 560:
+            raise RuntimeError(f"Unexpected indicator fade bounds {delta.getbbox()}")
 
         def settle():
             GLib.timeout_add(500, loop.quit)

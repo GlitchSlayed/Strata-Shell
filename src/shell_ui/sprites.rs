@@ -77,7 +77,10 @@ impl Placement {
     }
 }
 
+#[derive(Clone)]
 pub struct Page {
+    #[cfg(feature = "vulkan")]
+    pub(crate) opacity: u8,
     buffer: MemoryRenderBuffer,
     regions: Box<[Placement]>,
 }
@@ -97,6 +100,8 @@ impl Page {
         }
         Some(Self {
             buffer: buffer.clone(),
+            #[cfg(feature = "vulkan")]
+            opacity: 255,
             regions: Box::new([Placement {
                 image: 0,
                 region: AtlasRegion { source: (0, 0).into(), destination },
@@ -170,6 +175,8 @@ impl Page {
         }
         let page = Self {
             buffer: pixels.into_buffer(),
+            #[cfg(feature = "vulkan")]
+            opacity: 255,
             regions: regions.into_boxed_slice(),
         };
         (page, i64::from(width) * i64::from(height) * 4)
@@ -187,6 +194,8 @@ impl Page {
             .collect();
         Self {
             buffer: self.buffer.clone(),
+            #[cfg(feature = "vulkan")]
+            opacity: 255,
             regions,
         }
     }

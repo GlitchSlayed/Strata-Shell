@@ -211,7 +211,7 @@ CAPTURE
                 "STRATA_TEST_LOCK_COMMANDS=$config/commands" "STRATA_TEST_LOCK_ALPHA=all")
             churn_args+=(--session-lock)
         fi
-        if [[ $keyboard_test == --indicator || ( $pixels == lock && $keyboard_test == no &&
+        if [[ $keyboard_test != no || ( $pixels == lock && $keyboard_test == no &&
                 $mode == sampled && ${STRATA_TEST_LOCK_INDICATOR:-0} == 1 ) ]]; then
             fixture="$PWD/tools/profiling/fixtures"
             test -x "$fixture/brightnessctl"
@@ -233,7 +233,7 @@ CAPTURE
         if [[ $keyboard_test == --indicator ]]; then
             GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo PATH="$fixture:$PATH" timeout 12s python3 -B tools/profiling/verify_indicator.py "$config" "$mode" "$units"
         elif [[ $keyboard_test == --switcher-lock ]]; then
-            GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo timeout 15s python3 -B \
+            GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo PATH="$fixture:$PATH" timeout 18s python3 -B \
                 tools/profiling/verify_switcher_lock.py "$config" "$mode" "$units"
         fi
         if [[ -n $node && $pixels == yes ]]; then

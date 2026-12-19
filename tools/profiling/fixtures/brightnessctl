@@ -19,6 +19,9 @@ case "$*" in
         esac
         [ "$level" -ge 0 ] && [ "$level" -le 100 ] || exit 1
         printf '%s\n' "$level" > "$level_file"
+        if [ -p "$XDG_RUNTIME_DIR/backlight-release" ]; then
+            read -r release < "$XDG_RUNTIME_DIR/backlight-release"
+        fi
         ;;
     *) exit 1 ;;
 esac

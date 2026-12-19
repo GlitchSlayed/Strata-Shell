@@ -511,3 +511,9 @@ The isolated `picker_capture_retires_on_destroy_and_modal_takeover` test routes 
 Use the shell texture difference and the existing client preview damage tracker together when the overview is unobstructed. Require compatible snapshots on both sides of the change, including the same workspace, scale, panel, backdrop, preview bounds, ordered window trees and workspace peeks. Caption and badge changes can leave that geometry intact. A missing raster baseline, moving preview, changed layout or active scene transition keeps the full composition path. Backbuffer repair remains independent and can still require the entire image.
 
 The nested picker fixture compares physical RGB pixels with forced full recomposition after three title-only commits and a separate client pixel update. It exercises the GLES stage presented through a sampled Vulkan swapchain. It does not establish native Vulkan composition or scanout.
+
+### ADR 059 — Keep switcher artwork resident during indicator fades
+
+Stage the indicator as the last page of the switcher batch when both are visible. Page opacity modulates the instance data independently of global opacity. The indicator can animate without forcing a switcher route change. Only the switcher pages remain in the retained stage description. The indicator still uses its own previous and current bounds. If the combined upload cannot fit, restore the switcher to GLES before presenting the indicator separately. Capture, magnification and scene motion retain their existing composition rules.
+
+The private backlight fixture delays a level response until the switcher is open. The offscreen fixture fades a single page on a placement-only move and checks the independent premultiplied reference without uploading new texels.

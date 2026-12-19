@@ -131,7 +131,7 @@ impl Batch {
                     origin: [x as f32 / size.w as f32, y as f32 / size.h as f32],
                     dx: [w as f32 / size.w as f32, 0.],
                     dy: [0., h as f32 / size.h as f32],
-                    opacity: f32::from(alpha) / 255.,
+                    opacity: f32::from(alpha) * f32::from(page.opacity) / (255. * 255.),
                 };
                 sample.pack(reserve(storage, &mut cursor, TEXTURE_STRIDE)?, extent);
             }
