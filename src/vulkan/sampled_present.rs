@@ -152,6 +152,7 @@ pub(super) enum Client<'a> {
     Solid([f32; 4], Sample),
     Backdrop(&'a Band, &'a PanelBlur),
     Gradient(crate::client_scene::PanelGradient),
+    Focus(crate::shell_ui::rounded::Rounded, f64),
 }
 
 impl Client<'_> {
@@ -175,7 +176,7 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) | Self::Wallpaper(source, ..) => Some(source),
             Self::Shm(layer) => Some(&layer.source),
-            Self::Solid(..) | Self::Gradient(_) | Self::Backdrop(..) => None,
+            Self::Solid(..) | Self::Focus(..) | Self::Gradient(_) | Self::Backdrop(..) => None,
         }
     }
 
@@ -184,7 +185,7 @@ impl Client<'_> {
             Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => Some(*sample),
             Self::Shm(layer) => Some(layer.sample),
             Self::Backdrop(band, panel) => Some(band.sample(panel)),
-            Self::Gradient(_) => None,
+            Self::Focus(..) | Self::Gradient(_) => None,
         }
     }
 
@@ -208,7 +209,7 @@ impl Client<'_> {
         match self {
             Self::Prime(source, _) => source.prepare(cmd, staging),
             Self::Wallpaper(source, _, Some(upload)) => source.prepare(cmd, *upload),
-            Self::Wallpaper(_, _, None) | Self::Solid(..) | Self::Gradient(_) | Self::Backdrop(..) => {}
+            Self::Wallpaper(_, _, None) | Self::Solid(..) | Self::Focus(..) | Self::Gradient(_) | Self::Backdrop(..) => {}
             Self::Shm(layer) => {
                 // An unchanged staged texture stays in shader-read layout.
                 if let Some(rect) = layer.upload {
@@ -226,6 +227,7 @@ pub(super) struct Sampled {
     over: Pipeline,
     solid: Pipeline,
     gradient: Pipeline,
+    rounded: Pipeline,
     multiply: Pipeline,
     source: Source,
     extent: vk::Extent2D,
@@ -250,6 +252,7 @@ impl Sampled {
             over,
             solid: Pipeline::solid(device, format)?,
             gradient: Pipeline::panel_gradient(device, format)?,
+            rounded: Pipeline::rounded(device, format)?,
             multiply: Pipeline::solid_blend(device, format, Blend::Multiply)?,
             source,
             extent,
@@ -298,6 +301,17 @@ impl Sampled {
             },
         )];
         let layers = client.unwrap_or(&stage);
+        // The focus outline uses a wider instance and is never sampled by
+        // the panel filter. Keep it separate from the desktop records.
+        let (layers, focus) = match layers {
+            [desktop @ .., Client::Focus(outline, scale)] => {
+                let end = tail;
+                tail = tail.checked_sub(super::quad::ROUNDED_STRIDE).ok_or("missing focus instance")?;
+                super::quad::pack_rounded(*outline, *scale, &mut data[tail..end], extent);
+                (desktop, Some(tail as u64))
+            }
+            _ => (layers, None),
+        };
         let root = layers.first().ok_or("empty sampled scene")?;
         let root_sample = root.sample().ok_or("missing opaque backing")?;
         // A rotated source may be narrower than the output; only its mapped
@@ -395,6 +409,9 @@ impl Sampled {
                     };
                     let record = offset + i * TEXTURE_STRIDE;
                     pipeline.draw(cmd, extent, clip, slot.staging, record as u64, 1);
+                }
+                if let Some(offset) = focus {
+                    self.rounded.draw(cmd, extent, clip, slot.staging, offset, 1);
                 }
                 if let Some((batch, staging)) = atlas {
                     batch.draw(&self.over, cmd, extent, clip, staging);

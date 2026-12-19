@@ -5,7 +5,7 @@ type Color = [u8; 4];
 
 /// A logical, source-over shape. Keep cutouts separate: clearing existing
 /// content cannot be expressed as a transparent source-over fill.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Rounded {
     pub bounds: (i32, i32, i32, i32),
     pub radius: f32,

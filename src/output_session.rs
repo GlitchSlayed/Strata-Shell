@@ -574,7 +574,7 @@ pub fn init_output(
                 && scene.tiling == Default::default()
                 && (scene.shell_layer_empty || indicator_only || panel_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
-                && scene.cycle_border.is_none() && scene.focus_border.is_none();
+                && scene.cycle_border.is_none() && (scene.focus_border.is_none() || (allow_sample && !fullscreen));
             let direct = scene.windows.first().filter(|_| eligible && fullscreen && scene.shell_layer_empty
                 && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
@@ -589,6 +589,7 @@ pub fn init_output(
                     let mut stack = scene.clients.as_ref()?.sampled_stack(
                         &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
                     )?;
+                    stack.focus = scene.focus_border.map(|area| (crate::tile_preview::focus_outline(&scene, area), scale));
                     if panel.is_some() {
                         use crate::config::PanelSurface;
                         let height = crate::output_scale::px(32, scale).min(size.h);

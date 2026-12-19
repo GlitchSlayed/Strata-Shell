@@ -29,7 +29,7 @@ impl ClientDraw<'_> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
-        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + usize::from(self.scene.blur.is_some()));
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + usize::from(self.scene.blur.is_some()) + usize::from(self.scene.focus.is_some()));
         if self.scene.backdrop == SampledBackdrop::Wallpaper {
             layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
         } else if black {
@@ -51,6 +51,9 @@ impl ClientDraw<'_> {
             layers.push(Client::Backdrop(band.ok_or("missing panel band")?, panel));
         } else if let Some(gradient) = self.scene.gradient {
             layers.push(Client::Gradient(gradient));
+        }
+        if let Some((outline, scale)) = self.scene.focus {
+            layers.push(Client::Focus(outline, scale));
         }
         Ok(layers)
     }
@@ -139,6 +142,7 @@ pub(super) struct ClientCache {
     band: Option<Band>,
     blur: Option<crate::client_scene::PanelBlur>,
     gradient: Option<crate::client_scene::PanelGradient>,
+    focus: Option<(crate::shell_ui::rounded::Rounded, f64)>,
     pub upload: Upload,
 }
 
@@ -435,6 +439,7 @@ impl ClientCache {
         self.layer_stamps.clear();
         self.panel = None;
         self.gradient = None;
+        self.focus = None;
         self.blur = None;
         self.band = None;
         self.presented_wallpaper = None;
@@ -445,7 +450,7 @@ impl ClientCache {
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        self.active() && self.blur == scene.blur && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
+        self.active() && self.focus == scene.focus && self.blur == scene.blur && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
@@ -484,6 +489,24 @@ impl ClientCache {
         } else {
             self.band = None;
         }
+        // The outline is above the filtered backdrop. Its movement must
+        // repair both sets of edges without invalidating the blur cache.
+        if self.focus != scene.focus {
+            for (outline, scale) in self.focus.into_iter().chain(scene.focus) {
+                let (x, y, w, h) = crate::output_scale::rect(outline.bounds, scale);
+                let width = outline.stroke.unwrap().1;
+                let inset = ((width + outline.radius) * scale as f32).ceil() as i32 + 1;
+                let outer = Region::new((x, y).into(), (w, h).into());
+                let inner = Region::new((x + inset, y + inset).into(), (w - 2 * inset, h - 2 * inset).into());
+                if let Some(visible) = outer.intersection(output) {
+                    if inner.is_empty() {
+                        damage.add(visible);
+                    } else {
+                        for edge in visible.subtract_rect(inner) { damage.add(edge); }
+                    }
+                }
+            }
+        }
         let panel_changed = self.blur != scene.blur || self.gradient != scene.gradient || self.panel != scene.panel;
         let panels = self.panel.into_iter().chain(scene.panel)
             .filter(|_| panel_changed).map(|(bounds, _)| bounds);
@@ -514,6 +537,7 @@ impl ClientCache {
         self.presented_wallpaper.clone_from(&scene.wallpaper);
         self.panel = scene.panel;
         self.gradient = scene.gradient;
+        self.focus = scene.focus;
         if self.blur != scene.blur {
             self.blur.clone_from(&scene.blur);
         }

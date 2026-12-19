@@ -15,6 +15,20 @@ use smithay::{
 };
 use std::time::Instant;
 type Error = Box<dyn std::error::Error>;
+pub(crate) fn focus_outline(s: &Scene, area: Area) -> crate::shell_ui::rounded::Rounded {
+    let options = &s.config.tiling;
+    let mut color = s.theme.accent;
+    if options.custom_border {
+        color[..3].copy_from_slice(&options.border_color);
+    }
+    crate::shell_ui::rounded::Rounded {
+        bounds: (area.loc.x, area.loc.y, area.size.w, area.size.h),
+        radius: if options.round_border { 10. } else { 0. },
+        fill: [0; 4],
+        stroke: Some((color, options.border_width.max(1) as f32)),
+    }
+}
+
 pub struct Overlay {
     program: GlesPixelProgram,
     preview: Preview,
@@ -197,20 +211,9 @@ impl Overlay {
             paint(cycle, accent, 1., width, 0., false)?;
         }
         if let Some(focus) = self.focus {
-            let mut color = accent;
-            if o.custom_border {
-                for (channel, v) in color.iter_mut().zip(o.border_color) {
-                    *channel = v as f32 / 255.;
-                }
-            }
-            paint(
-                focus,
-                color,
-                1.,
-                o.border_width.max(1) as f32,
-                if o.round_border { 10. } else { 0. },
-                false,
-            )?;
+            let outline = focus_outline(s, focus);
+            let (color, width) = outline.stroke.unwrap();
+            paint(focus, color.map(|c| f32::from(c) / 255.), 1., width, outline.radius, false)?;
         }
         for &r in &self.preview.zones {
             paint(r, [0.48, 0.48, 0.48, 0.26], 1., 0., 6., false)?;

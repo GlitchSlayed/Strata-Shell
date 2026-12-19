@@ -345,6 +345,7 @@ pub(crate) struct SampledScene {
     pub panel_covers_gap: bool,
     pub blur: Option<PanelBlur>,
     pub gradient: Option<PanelGradient>,
+    pub focus: Option<(crate::shell_ui::rounded::Rounded, f64)>,
     pub wallpaper: Option<crate::wallpaper::Background>,
 }
 
@@ -450,8 +451,8 @@ impl ClientScene {
 
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
-    // Reserve a background, two filter passes, effects and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
+    // Reserve background, panel composite and two slots for a 64-byte focus outline before filter passes.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
         + 3 * crate::effects::PANEL_EFFECT_LIMIT; // 128-byte glass pass after each optional preblur
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
@@ -616,6 +617,7 @@ impl SampledScene {
             fullscreen: root.is_some(),
             panel_covers_gap,
             gradient: None,
+            focus: None,
             blur: None,
             wallpaper: None,
             backdrop: backdrop?,

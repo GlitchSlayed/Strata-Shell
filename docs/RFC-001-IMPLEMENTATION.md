@@ -609,3 +609,9 @@ With a 40-pixel panel at 125% scale, default glass and a 22-logical-pixel Gaussi
 The seven dispersion taps can cross a previous stage's translucent mask. Unpremultiplying each tap before weighting allowed nearly transparent RGBA8 samples to dominate the red or blue result. In both renderers, sum premultiplied color and coverage with the same spectral weights, then divide each channel by its accumulated coverage. Where a channel has no coverage, use the central sample. Keep the seven-tap mean alpha. This changes fringing near transparency and preserves the opaque kernel.
 
 Snap the GLES 1:1 refraction pass to pixel centers before evaluating the lens. With a 17.5-pixel lens band, interpolation error selected different branches along rows 17 and 22 of a 40-pixel panel. A mirrored 0.7 zoom over another glass mask exposed the discontinuity. The maximum Vulkan versus GLES difference fell from 46 to two channel levels there and from 12 to two in ADR 073's odd-size stress case.
+
+### ADR 075 — Keep focus outlines on the sampled desktop
+
+Resolve the active window outline from the same logical bounds, accent or custom color, corner setting and width on both renderers. Preserve the full window geometry at output seams. Pack one rounded instance outside the filter input list and draw after panel effects and before foreground sprites. Keep direct scanout and fullscreen sampling ineligible while a focus outline is present.
+
+Compare the outline and scale with the last presented values. Repair the old and new edge strips including rounded corners and antialiasing. Add these after backdrop invalidation so a focus-only change can reuse the filtered desktop. Cycle previews and tiling assistance retain their existing composition paths.
