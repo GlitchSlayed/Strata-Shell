@@ -58,6 +58,23 @@ pub(super) fn pack<const N: usize>(dst: &mut [u8], vectors: [[f32; 4]; N]) {
     }
 }
 
+pub(super) fn pack_crop(
+    dst: &mut [u8],
+    extent: vk::Extent2D,
+    (x, y, w, h): (i32, i32, i32, i32),
+    radii: [f32; 2],
+) {
+    let bounds = vk::Rect2D {
+        offset: vk::Offset2D { x, y },
+        extent: vk::Extent2D { width: w.max(0) as u32, height: h.max(0) as u32 },
+    };
+    pack(dst, [
+        corners(bounds, extent),
+        [x as f32, y as f32, w as f32, h as f32],
+        [radii[0], radii[1], 0., 0.],
+    ]);
+}
+
 pub(super) fn pack_gradient(
     dst: &mut [u8],
     extent: vk::Extent2D,
@@ -147,6 +164,11 @@ impl Pipeline {
             [0, 1],
             blend,
         )
+    }
+
+    pub fn backdrop_crop(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {
+        Self::new(device, format, include_bytes!(concat!(env!("OUT_DIR"), "/backdrop_crop.spv")),
+            &[layout], [0, 1, 2], Blend::Over)
     }
 
     pub fn panel_effect(device: &Device, format: vk::Format, layout: vk::DescriptorSetLayout) -> Result<Self, Error> {

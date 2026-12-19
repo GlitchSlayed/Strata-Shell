@@ -200,6 +200,8 @@ impl Client<'_> {
             .pack(&mut record[..SOLID_STRIDE], extent);
         } else if let Self::Gradient(panel) = self {
             super::quad::pack_gradient(record, extent, *panel);
+        } else if let Self::Backdrop(_, panel) = self && panel.popup.is_some() {
+            super::quad::pack_crop(record, extent, (0, 0, extent.width as i32, panel.height), panel.radii);
         } else if let Some(sample) = self.sample() {
             sample.pack(record, extent);
         }
@@ -227,6 +229,7 @@ pub(super) struct Sampled {
     over: Pipeline,
     solid: Pipeline,
     gradient: Pipeline,
+    crop: Pipeline,
     rounded: Pipeline,
     multiply: Pipeline,
     source: Source,
@@ -252,6 +255,7 @@ impl Sampled {
             over,
             solid: Pipeline::solid(device, format)?,
             gradient: Pipeline::panel_gradient(device, format)?,
+            crop: Pipeline::backdrop_crop(device, format, source.layout)?,
             rounded: Pipeline::rounded(device, format)?,
             multiply: Pipeline::solid_blend(device, format, Blend::Multiply)?,
             source,
@@ -325,10 +329,24 @@ impl Sampled {
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
         // The offscreen instances precede the ordinary display list.
-        let filter = match layers {
-            [desktop @ .., Client::Backdrop(band, panel)] if !band.valid => Some((desktop, band, *panel)),
-            _ => None,
-        };
+        let mut popup = None;
+        let mut filter = None;
+        if let [desktop @ .., Client::Backdrop(band, panel)] = layers {
+            if let Some(region) = panel.popup {
+                let end = tail;
+                tail = tail.checked_sub(TEXTURE_STRIDE).ok_or("missing popup instance")?;
+                super::quad::pack_crop(&mut data[tail..end], extent, region.rect, [region.radius; 2]);
+                popup = Some((band.result(panel), tail as u64));
+            }
+            if !band.valid {
+                // A gradient is drawn over the desktop, never into the blur input.
+                let desktop = match desktop {
+                    [base @ .., Client::Gradient(_)] => base,
+                    _ => desktop,
+                };
+                filter = Some((desktop, band, *panel));
+            }
+        }
         let offset = tail
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
@@ -398,8 +416,9 @@ impl Sampled {
                         pipeline
                     } else if let Client::Backdrop(band, panel) = layer {
                         if region.loc.y >= panel.height { continue; }
-                        self.over.bind_source(cmd, band.result(panel));
-                        &self.over
+                        let pipeline = if panel.popup.is_some() { &self.crop } else { &self.over };
+                        pipeline.bind_source(cmd, band.result(panel));
+                        pipeline
                     } else if matches!(layer, Client::Gradient(_)) {
                         &self.gradient
                     } else {
@@ -412,6 +431,10 @@ impl Sampled {
                 }
                 if let Some(offset) = focus {
                     self.rounded.draw(cmd, extent, clip, slot.staging, offset, 1);
+                }
+                if let Some((set, offset)) = popup {
+                    self.crop.bind_source(cmd, set);
+                    self.crop.draw(cmd, extent, clip, slot.staging, offset, 1);
                 }
                 if let Some((batch, staging)) = atlas {
                     batch.draw(&self.over, cmd, extent, clip, staging);

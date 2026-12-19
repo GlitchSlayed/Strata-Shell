@@ -625,3 +625,9 @@ Direct cycling reorders the captured desktop without a popup. Allow this on samp
 Fullscreen eligibility describes the live front window. The cycle snapshot can temporarily raise a floating, maximized or fullscreen candidate above it. Block direct scanout during direct cycling and sample the complete projected stack with its original black or wallpaper backing. Keep the panel hidden until the live selection changes. After cancellation the ordinary fullscreen path can resume.
 
 A window can briefly report empty geometry while mapping. Skip empty outlines and repair the full visible extent of thin windows before constructing any inset rectangle. This avoids negative Smithay sizes during damage calculation.
+
+### ADR 078 — Share the sampled desktop backdrop with panel popovers
+
+Quick Settings and Calendar use the existing shell raster for their foreground. When blur is visible, filter the desktop through the lowest visible crop plus the sampling halo. Draw the panel crop before the focus outline and the popup crop after it. Use device-pixel texture loads and independent rounded coverage. Exclude panel gradients from the filter input. Expand desktop damage separately against each crop and retain the existing raster bounds for removing the foreground.
+
+A popup can use its own output-relative pipeline when the panel has no visible blur. Two blurred surfaces can share matching active pipelines. Different simultaneous filters, surface-local stages, weather, active transitions and stacked banners retain the existing fallback. Large popovers increase the intermediate texture height and raster upload size.

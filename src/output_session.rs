@@ -562,13 +562,17 @@ pub fn init_output(
             // Sample the whole projected stack and keep it off direct scanout.
             let cycling = state.shell.switcher.as_ref().is_some_and(|sw| sw.direct.is_some());
             let sample_stack = allow_sample && (!fullscreen || cycling);
-            let simple_shell = allow_sample && state.shell.sampled_panel_only()
+            let simple_shell = allow_sample && state.shell.can_sample_panel_raster()
                 && scene.weather.is_none() && !state.shell.recording && state.shell.power_menu.is_none();
             let hidden_overlay = simple_shell && scene.panel_hidden && state.shell.focus.panel.is_none()
                 && (scene.osd.is_some() || cycling);
             let panel_only = simple_shell && primary && !fullscreen && !scene.panel_hidden;
-            let needs_filter = panel_only && scene.blur_enabled && scene.panel_blur_visible();
-            let panel_filter = needs_filter.then(|| crate::effects::panel_filter(&scene.config, scale as f32)).flatten();
+            let blur_panel = panel_only && scene.blur_enabled && scene.panel_blur_visible();
+            let popup = scene.regions.popup;
+            let needs_filter = panel_only && (blur_panel || popup.is_some());
+            let panel_filter = needs_filter.then(|| crate::effects::panel_filter(
+                &scene.config, scale as f32, blur_panel, popup.map(|region| region.target),
+            )).flatten();
             let panel_only = panel_only && (!needs_filter || panel_filter.is_some());
             let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
@@ -611,9 +615,10 @@ pub fn init_output(
                                 bottom: edge == crate::config::GradientEdge::Bottom,
                                 color: scene.theme.panel_gradient_color,
                             });
-                        } else if let Some((method, radius, effects)) = panel_filter {
+                        }
+                        if let Some((method, radius, effects)) = panel_filter {
                             stack.blur = Some(crate::client_scene::PanelBlur {
-                                height, radii, method, radius, effects, output_height: size.h, motion: Vec::new(),
+                                height: if blur_panel { height } else { 0 }, popup, radii, method, radius, effects, output_height: size.h, motion: Vec::new(),
                             });
                         }
                     }

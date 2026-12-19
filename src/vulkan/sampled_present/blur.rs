@@ -170,7 +170,7 @@ impl Band {
                     let height = panel.height as f32;
                     let limit = (width.min(height) * 0.5).max(1.);
                     let edge = |v: f32| (v * scale).min(limit);
-                    let mask = if i + 1 == panel.effects.len() { panel.radii } else { [0.; 2] };
+                    let mask = if i + 1 == panel.effects.len() { panel.filter_radii() } else { [0.; 2] };
                     let flag = |v: bool| if v { 1. } else { 0. };
                     super::super::quad::pack(record, [
                         [width, height, mask[0], mask[1]],
@@ -187,7 +187,7 @@ impl Band {
                 PanelEffect::Wave(p) => {
                     let &(phase, extent) = motion.next().unwrap();
                     let radii = if i + 1 == panel.effects.len() {
-                        panel.radii
+                        panel.filter_radii()
                     } else {
                         [0.; 2]
                     };
@@ -270,7 +270,7 @@ impl Band {
                 PanelEffect::HslToRgb(amount) => ([0.; 4], [3., *amount, 0., 0.]),
             };
             let radii = if i + 1 == panel.effects.len() {
-                panel.radii
+                panel.filter_radii()
             } else {
                 [0.; 2]
             };
@@ -436,7 +436,7 @@ fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, rows: Option
         (
             2. * h / output.height as f32 - 1.,
             if panel.effects.is_empty() {
-                panel.radii
+                panel.filter_radii()
             } else {
                 [0.; 2]
             },

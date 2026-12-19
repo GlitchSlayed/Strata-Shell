@@ -107,7 +107,7 @@ impl Pyramid {
             };
             let fraction = if i == count { blend } else { 1. };
             let radii = if dst == 0 && last {
-                panel.radii
+                panel.filter_radii()
             } else {
                 [0.; 2]
             };

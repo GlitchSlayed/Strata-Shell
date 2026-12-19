@@ -178,6 +178,7 @@ pub(crate) struct PanelBlur {
     pub motion: Vec<(f32, f32)>,
     pub method: crate::config::BlurMethod,
     pub effects: Vec<crate::effects::PanelEffect>,
+    pub popup: Option<crate::shell::BlurRegion>,
     pub output_height: i32,
     pub height: i32,
     pub radius: f32,
@@ -185,6 +186,16 @@ pub(crate) struct PanelBlur {
 }
 
 impl PanelBlur {
+    pub fn rows(&self) -> i32 {
+        let bottom = self.popup.map_or(0, |p| p.rect.1 + p.rect.3);
+        self.height.max(bottom).clamp(1, self.output_height)
+    }
+
+    // When two consumers share a texture, mask each at composition time.
+    pub fn filter_radii(&self) -> [f32; 2] {
+        if self.popup.is_some() { [0.; 2] } else { self.radii }
+    }
+
     pub fn has_refraction(&self) -> bool {
         self.effects.iter().any(|stage| matches!(stage, crate::effects::PanelEffect::Refraction(..)))
     }
@@ -195,7 +206,7 @@ impl PanelBlur {
 
     pub fn same_filter(&self, other: &Self) -> bool {
         self.method == other.method && self.radius == other.radius && self.height == other.height
-            && self.output_height == other.output_height && self.radii == other.radii && self.effects == other.effects
+            && self.popup == other.popup && self.output_height == other.output_height && self.radii == other.radii && self.effects == other.effects
     }
 
     pub const MAX_LEVELS: usize = 16;
@@ -271,7 +282,7 @@ impl PanelBlur {
     // Resolve dependencies backwards in GLES bottom-origin pixel coordinates.
     // Entry zero is the base filter output, followed by each stage's output.
     pub fn pass_heights(&self) -> Vec<i32> {
-        let mut rows = self.height;
+        let mut rows = self.rows();
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
             if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
@@ -306,7 +317,7 @@ fn glass_damage_bounds_cover_ordered_input_rows() {
     };
     let mut panel = PanelBlur {
         motion: Vec::new(), method: crate::config::BlurMethod::Gaussian, radius: 8.,
-        output_height: 800, height: 40, radii: [0.; 2],
+        output_height: 800, height: 40, popup: None, radii: [0.; 2],
         effects: vec![PanelEffect::Refraction(glass.clone(), 1.25)],
     };
     // Default glow reaches 1.8 half-heights. A second lens can displace
@@ -451,8 +462,8 @@ impl ClientScene {
 
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
-    // Reserve background, panel composite and two slots for a 64-byte focus outline before filter passes.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 4 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
+    // Reserve background, gradient, panel and popup composites plus two slots for a 64-byte focus outline.
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 6 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
         + 3 * crate::effects::PANEL_EFFECT_LIMIT; // 128-byte glass pass after each optional preblur
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {

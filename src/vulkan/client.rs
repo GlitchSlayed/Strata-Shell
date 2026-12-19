@@ -47,10 +47,11 @@ impl ClientDraw<'_> {
                 LayerStorage::Shm => Client::Shm(staged.next().ok_or(InvalidShm)?),
             });
         }
+        if let Some(gradient) = self.scene.gradient {
+            layers.push(Client::Gradient(gradient));
+        }
         if let Some(panel) = &self.scene.blur {
             layers.push(Client::Backdrop(band.ok_or("missing panel band")?, panel));
-        } else if let Some(gradient) = self.scene.gradient {
-            layers.push(Client::Gradient(gradient));
         }
         if let Some((outline, scale)) = self.scene.focus {
             layers.push(Client::Focus(outline, scale));
@@ -291,7 +292,7 @@ impl ClientCache {
             if levels.unwrap_or(0) > crate::client_scene::PanelBlur::MAX_LEVELS { return Ok(None); }
             let size = vk::Extent2D {
                 width: scene.output_size.w as u32,
-                height: (panel.height + panel.local_halo().unwrap_or(scene.output_size.h)
+                height: (panel.rows() + panel.local_halo().unwrap_or(scene.output_size.h)
                     + panel.footprint().ceil() as i32 + 1).min(scene.output_size.h) as u32,
             };
             if self.band.as_ref().is_none_or(|band| !band.matches(size, levels, panel)) {
@@ -498,18 +499,25 @@ impl ClientCache {
         // Only the visible desktop feeds the filter. Aged swapchain repairs,
         // panel text and indicator fades can reuse the last filtered image.
         if let Some(panel) = &scene.blur {
-            let bounds = (0, 0, scene.output_size.w, panel.height);
             let mut invalidate = self.blur.as_ref().is_none_or(|old| !old.same_filter(panel));
-            let halo = panel.local_halo();
-            for &dirty in damage.clone().as_slice() {
-                let Some(extra) = halo else {
-                    invalidate = true;
-                    damage.add(Region::from_size((scene.output_size.w, panel.height).into()));
-                    break;
-                };
-                if let Some((x, y, w, h)) = crate::effects::gaussian_damage(bounds, dirty, panel.footprint() + extra as f32) {
-                    invalidate = true;
-                    damage.add(Region::new((x, y).into(), (w, h).into()));
+            let support = panel.local_halo().map(|extra| panel.footprint() + extra as f32);
+            // A shared image spans both crops, but only edits within each
+            // crop's sampling footprint can change the pixels we display.
+            let consumers = (panel.height > 0).then_some((0, 0, scene.output_size.w, panel.height))
+                .into_iter().chain(panel.popup.map(|popup| popup.rect));
+            let desktop = damage.clone();
+            for bounds in consumers {
+                for &dirty in desktop.as_slice() {
+                    let affected = match support {
+                        Some(radius) => crate::effects::gaussian_damage(bounds, dirty, radius),
+                        None => Some(bounds),
+                    };
+                    if let Some((x, y, w, h)) = affected
+                        && let Some(visible) = Region::new((x, y).into(), (w, h).into()).intersection(output)
+                    {
+                        invalidate = true;
+                        damage.add(visible);
+                    }
                 }
             }
             if let Some(band) = &mut self.band {
