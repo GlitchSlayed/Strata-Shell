@@ -719,15 +719,15 @@ impl Render {
         let scene = &desktop.scene;
         #[cfg(feature = "vulkan")]
         if !self.force_full_composition && let Some(client) = &mut desktop.sampled_client {
-            if let Some(panel) = &mut client.blur {
-                self.images.resolve_panel(self.backend.renderer(), panel);
+            if client.filters[0].is_some() {
+                self.images.resolve_filters(self.backend.renderer(), &mut client.filters);
             } else {
                 self.images.clear();
             }
         }
         #[cfg(feature = "vulkan")]
         let wave_deadline = self.panel_waves.advance(
-            desktop.sampled_client.as_mut().and_then(|client| client.blur.as_mut()),
+            desktop.sampled_client.as_mut().and_then(|client| client.filters[0].as_mut()),
             size.w, scene.animations_enabled, Instant::now(),
         );
         #[cfg(feature = "vulkan")]

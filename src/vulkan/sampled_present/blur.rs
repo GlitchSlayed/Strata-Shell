@@ -297,11 +297,11 @@ impl Band {
         output: vk::Extent2D,
         buffer: vk::Buffer,
         offset: usize,
+        start: usize,
         desktop: &[Client<'_>],
         panel: &PanelBlur,
         heights: &[i32],
     ) {
-        let start = offset - bytes(panel);
         let clip = vk::Rect2D::default().extent(self.extent());
         // Preserve the input to the first wave across animation ticks.
         self.overlays.prepare(cmd);

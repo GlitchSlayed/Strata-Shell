@@ -575,7 +575,7 @@ pub fn init_output(
             // are excluded by can_sample_panel_raster.
             let popup = scene.regions.popup.or(scene.regions.banner);
             let needs_filter = shell_raster && (blur_panel || popup.is_some());
-            let panel_filter = needs_filter.then(|| crate::effects::panel_filter(
+            let panel_filter = needs_filter.then(|| crate::effects::panel_filters(
                 &scene.config, scale as f32, blur_panel, popup.map(|region| region.target),
             )).flatten();
             let shell_raster = shell_raster && (!needs_filter || panel_filter.is_some());
@@ -621,10 +621,18 @@ pub fn init_output(
                                 color: scene.theme.panel_gradient_color,
                             });
                         }
-                        if let Some((method, radius, effects)) = panel_filter {
-                            stack.blur = Some(crate::client_scene::PanelBlur {
-                                height: if blur_panel { height } else { 0 }, popup, radii, method, radius, effects, output_height: size.h, motion: Vec::new(),
+                        if let Some(((method, radius, effects), separate_popup)) = panel_filter {
+                            stack.filters[0] = Some(crate::client_scene::PanelBlur {
+                                height: if blur_panel { height } else { 0 },
+                                popup: popup.filter(|_| separate_popup.is_none()),
+                                radii, method, radius, effects, output_height: size.h, motion: Vec::new(),
                             });
+                            if let Some((method, radius, effects)) = separate_popup {
+                                stack.filters[1] = Some(crate::client_scene::PanelBlur {
+                                    height: 0, popup, radii: [0.; 2], method, radius, effects,
+                                    output_height: size.h, motion: Vec::new(),
+                                });
+                            }
                         }
                     }
                     return Some(stack);

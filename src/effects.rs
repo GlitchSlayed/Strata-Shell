@@ -288,15 +288,27 @@ pub(crate) enum PanelEffect {
 
 pub(crate) const PANEL_EFFECT_LIMIT: usize = 32;
 
-pub(crate) fn panel_filter(config: &Config, scale: f32, panel: bool, popup: Option<BlurTarget>) -> Option<(BlurMethod, f32, Vec<PanelEffect>)> {
-    use crate::pipeline::Stage;
-    let pipe = pipeline(config, popup.unwrap_or(BlurTarget::Panel));
-    // One output-relative filter can feed both masks. Surface-local stages
-    // need independent bounds and a separate pass for each consumer.
-    if popup.is_some() && (pipe.active().any(uses_surface_bounds)
-        || (panel && pipe != pipeline(config, BlurTarget::Panel))) {
-        return None;
+type Filter = (BlurMethod, f32, Vec<PanelEffect>);
+
+/// Return the base filter and a separate popup filter only when needed.
+pub(crate) fn panel_filters(
+    config: &Config, scale: f32, panel: bool, popup: Option<BlurTarget>,
+) -> Option<(Filter, Option<Filter>)> {
+    let base = pipeline(config, if panel { BlurTarget::Panel } else { popup? });
+    let mut separate_popup = None;
+    if let Some(target) = popup {
+        let overlay = pipeline(config, target);
+        // Surface-relative popup shaders need their own local coordinate origin.
+        if overlay.active().any(uses_surface_bounds) { return None; }
+        if overlay != base {
+            separate_popup = Some(filter_passes(overlay, scale)?);
+        }
     }
+    Some((filter_passes(base, scale)?, separate_popup))
+}
+
+fn filter_passes(pipe: Pipeline<'_>, scale: f32) -> Option<Filter> {
+    use crate::pipeline::Stage;
     if pipe.stages.len() > PANEL_EFFECT_LIMIT {
         return None;
     }
@@ -1462,20 +1474,22 @@ mod motion_tests {
     use super::*;
     #[cfg(feature = "vulkan")]
     #[test]
-    fn popup_filter_requires_compatible_output_relative_passes() {
+    fn popup_filter_shares_matching_passes_and_splits_independent_profiles() {
         let mut config = Config::default();
         let popup = BlurTarget::QuickSettings;
-        let shared = |config: &Config| panel_filter(config, 1.25, true, Some(popup));
-        assert!(shared(&config).is_some());
+        let filters = |config: &Config| panel_filters(config, 1.25, true, Some(popup));
+        assert!(filters(&config).unwrap().1.is_none());
         config.blur_profiles.insert(popup, crate::config::BlurProfile {
             radius: config.blur_radius + 5., ..Default::default()
         });
-        assert!(shared(&config).is_none());
-        assert!(panel_filter(&config, 1.25, false, Some(popup)).is_some());
+        let (base, separate) = filters(&config).unwrap();
+        assert_eq!(base.1, config.blur_radius * 1.25);
+        assert_eq!(separate.unwrap().1, (config.blur_radius + 5.) * 1.25);
+        assert!(panel_filters(&config, 1.25, false, Some(popup)).unwrap().1.is_none());
         config.blur_profiles.clear();
         config.effects.push(crate::pipeline::Stage::Refraction(Default::default()));
-        assert!(shared(&config).is_none());
-        assert!(panel_filter(&config, 1.25, true, None).is_some());
+        assert!(filters(&config).is_none());
+        assert!(panel_filters(&config, 1.25, true, None).is_some());
     }
 
     #[cfg(feature = "vulkan")]

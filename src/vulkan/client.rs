@@ -25,11 +25,11 @@ pub(super) struct ClientDraw<'a> {
 }
 
 impl ClientDraw<'_> {
-    fn layers<'a>(&'a self, staged: &'a [LayerTexture], wallpaper: Option<&'a super::wallpaper::Wallpaper>, band: Option<&'a Band>) -> Result<Vec<Client<'a>>, Error> {
+    fn layers<'a>(&'a self, staged: &'a [LayerTexture], wallpaper: Option<&'a super::wallpaper::Wallpaper>, bands: &'a [Option<Band>; 2]) -> Result<Vec<Client<'a>>, Error> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
-        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + usize::from(self.scene.blur.is_some()) + usize::from(self.scene.focus.is_some()));
+        let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black) + usize::from(self.scene.gradient.is_some()) + self.scene.filters.iter().flatten().count() + usize::from(self.scene.focus.is_some()));
         if self.scene.backdrop == SampledBackdrop::Wallpaper {
             layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
         } else if black {
@@ -50,8 +50,10 @@ impl ClientDraw<'_> {
         if let Some(gradient) = self.scene.gradient {
             layers.push(Client::Gradient(gradient));
         }
-        if let Some(panel) = &self.scene.blur {
-            layers.push(Client::Backdrop(band.ok_or("missing panel band")?, panel));
+        for (filter, band) in self.scene.filters.iter().zip(bands) {
+            if let Some(panel) = filter {
+                layers.push(Client::Backdrop(band.as_ref().ok_or("missing backdrop band")?, panel));
+            }
         }
         if let Some((outline, scale)) = self.scene.focus {
             layers.push(Client::Focus(outline, scale));
@@ -170,8 +172,8 @@ pub(super) struct ClientCache {
     wallpaper: Option<super::wallpaper::Wallpaper>,
     presented_wallpaper: Option<crate::wallpaper::Background>,
     panel: Option<(Region, u64)>,
-    band: Option<Band>,
-    blur: Option<crate::client_scene::PanelBlur>,
+    bands: [Option<Band>; 2],
+    filters: [Option<crate::client_scene::PanelBlur>; 2],
     gradient: Option<crate::client_scene::PanelGradient>,
     focus: Option<(crate::shell_ui::rounded::Rounded, f64)>,
     pub upload: Upload,
@@ -287,7 +289,8 @@ impl ClientCache {
                 }
             }
         }
-        if let Some(panel) = &scene.blur {
+        for (filter, slot) in scene.filters.iter().zip(&mut self.bands) {
+            let Some(panel) = filter else { continue };
             let levels = panel.pyramid_depths().max();
             if levels.unwrap_or(0) > crate::client_scene::PanelBlur::MAX_LEVELS { return Ok(None); }
             let size = vk::Extent2D {
@@ -295,9 +298,9 @@ impl ClientCache {
                 height: (panel.rows() + panel.local_halo().unwrap_or(scene.output_size.h)
                     + panel.footprint().ceil() as i32 + 1).min(scene.output_size.h) as u32,
             };
-            if self.band.as_ref().is_none_or(|band| !band.matches(size, levels, panel)) {
+            if slot.as_ref().is_none_or(|band| !band.matches(size, levels, panel)) {
                 match Band::new(gpu, device, size, levels, panel) {
-                    Ok(band) => self.band = Some(band),
+                    Ok(band) => *slot = Some(band),
                     Err(error) if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) =>
                         return Err(error),
                     Err(error) => {
@@ -306,7 +309,7 @@ impl ClientCache {
                     }
                 }
             }
-            if let Err(error) = self.band.as_mut().unwrap().update_overlays(gpu, device, family, panel) {
+            if let Err(error) = slot.as_mut().unwrap().update_overlays(gpu, device, family, panel) {
                 if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) {
                     return Err(error);
                 }
@@ -403,7 +406,7 @@ impl ClientCache {
         frames: &'a mut Frames,
     ) -> Result<(Vec<Client<'a>>, &'a mut Slot), Error> {
         if draw.scene.staged().next().is_none() {
-            return Ok((draw.layers(&[], self.wallpaper.as_ref(), self.band.as_ref())?, frames.begin()?));
+            return Ok((draw.layers(&[], self.wallpaper.as_ref(), &self.bands)?, frames.begin()?));
         }
         let scene = draw.scene;
         let upload = self.shm.as_mut().ok_or(InvalidShm)?;
@@ -458,7 +461,7 @@ impl ClientCache {
             self.upload.calls += 1;
             self.upload.bytes += bytes;
         }
-        Ok((draw.layers(&upload.textures, self.wallpaper.as_ref(), self.band.as_ref())?, slot))
+        Ok((draw.layers(&upload.textures, self.wallpaper.as_ref(), &self.bands)?, slot))
     }
 
     pub fn leave_stack(&mut self) {
@@ -471,8 +474,8 @@ impl ClientCache {
         self.panel = None;
         self.gradient = None;
         self.focus = None;
-        self.blur = None;
-        self.band = None;
+        self.filters = Default::default();
+        self.bands = Default::default();
         self.presented_wallpaper = None;
     }
 
@@ -481,7 +484,7 @@ impl ClientCache {
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        self.active() && self.focus == scene.focus && self.blur == scene.blur && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
+        self.active() && self.focus == scene.focus && self.filters == scene.filters && self.gradient == scene.gradient && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
@@ -498,14 +501,18 @@ impl ClientCache {
         }
         // Only the visible desktop feeds the filter. Aged swapchain repairs,
         // panel text and indicator fades can reuse the last filtered image.
-        if let Some(panel) = &scene.blur {
-            let mut invalidate = self.blur.as_ref().is_none_or(|old| !old.same_filter(panel));
+        let desktop = damage.clone();
+        for ((filter, previous_filter), slot) in scene.filters.iter().zip(&self.filters).zip(&mut self.bands) {
+            let Some(panel) = filter else {
+                *slot = None;
+                continue;
+            };
+            let mut invalidate = previous_filter.as_ref().is_none_or(|old| !old.same_filter(panel));
             let support = panel.local_halo().map(|extra| panel.footprint() + extra as f32);
             // A shared image spans both crops, but only edits within each
             // crop's sampling footprint can change the pixels we display.
             let consumers = (panel.height > 0).then_some((0, 0, scene.output_size.w, panel.height))
                 .into_iter().chain(panel.popup.map(|popup| popup.rect));
-            let desktop = damage.clone();
             for bounds in consumers {
                 for &dirty in desktop.as_slice() {
                     let affected = match support {
@@ -520,12 +527,10 @@ impl ClientCache {
                     }
                 }
             }
-            if let Some(band) = &mut self.band {
+            if let Some(band) = slot {
                 if invalidate { band.wave_ready = false; }
-                if invalidate || self.blur.as_ref() != Some(panel) { band.valid = false; }
+                if invalidate || previous_filter.as_ref() != Some(panel) { band.valid = false; }
             }
-        } else {
-            self.band = None;
         }
         // The outline is above the filtered backdrop. Its movement must
         // repair both sets of edges without invalidating the blur cache.
@@ -537,7 +542,7 @@ impl ClientCache {
                 damage_outline(&mut damage, output, Region::new((x, y).into(), (w, h).into()), inset);
             }
         }
-        let panel_changed = self.blur != scene.blur || self.gradient != scene.gradient || self.panel != scene.panel;
+        let panel_changed = self.filters != scene.filters || self.gradient != scene.gradient || self.panel != scene.panel;
         let panels = self.panel.into_iter().chain(scene.panel)
             .filter(|_| panel_changed).map(|(bounds, _)| bounds);
         for area in previous.into_iter().chain(foreground).chain(panels) {
@@ -568,12 +573,14 @@ impl ClientCache {
         self.panel = scene.panel;
         self.gradient = scene.gradient;
         self.focus = scene.focus;
-        if self.blur != scene.blur {
-            self.blur.clone_from(&scene.blur);
+        if self.filters != scene.filters {
+            self.filters.clone_from(&scene.filters);
         }
         // A failed submission or flip must never publish new cache contents.
-        if let (Some(band), Some(panel)) = (&mut self.band, &scene.blur) {
-            band.presented(panel);
+        for (slot, filter) in self.bands.iter_mut().zip(&scene.filters) {
+            if let (Some(band), Some(panel)) = (slot, filter) {
+                band.presented(panel);
+            }
         }
         self.layer_stamps = next;
     }

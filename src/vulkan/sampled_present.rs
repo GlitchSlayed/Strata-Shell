@@ -329,37 +329,38 @@ impl Sampled {
         // The readback or tightly packed uploads occupy the prefix. Instance
         // records occupy a separate, non-overlapping vertex buffer tail.
         // The offscreen instances precede the ordinary display list.
+        // Both filters read the same original desktop. Neither a gradient
+        // nor an earlier composite belongs in the offscreen source list.
+        let desktop_end = layers.iter().position(|layer| matches!(layer, Client::Backdrop(..) | Client::Gradient(_)))
+            .unwrap_or(layers.len());
+        let desktop = &layers[..desktop_end];
         let mut popup = None;
-        let mut filter = None;
-        if let [desktop @ .., Client::Backdrop(band, panel)] = layers {
-            if let Some(region) = panel.popup {
+        for layer in &layers[desktop_end..] {
+            if let Client::Backdrop(band, panel) = layer && let Some(region) = panel.popup {
                 let end = tail;
                 tail = tail.checked_sub(TEXTURE_STRIDE).ok_or("missing popup instance")?;
                 super::quad::pack_crop(&mut data[tail..end], extent, region.rect, [region.radius; 2]);
                 popup = Some((band.result(panel), tail as u64));
             }
-            if !band.valid {
-                // A gradient is drawn over the desktop, never into the blur input.
-                let desktop = match desktop {
-                    [base @ .., Client::Gradient(_)] => base,
-                    _ => desktop,
-                };
-                filter = Some((desktop, band, *panel));
-            }
         }
         let offset = tail
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
-        let filter_offset = offset.checked_sub(filter.map_or(0, |(_, _, panel)| blur::bytes(panel)))
-            .ok_or("missing filter instances")?;
+        let mut filter_offset = offset;
+        let mut filters = arrayvec::ArrayVec::<_, 2>::new();
+        for layer in &layers[desktop_end..] {
+            if let Client::Backdrop(band, panel) = layer && !band.valid {
+                let end = filter_offset;
+                filter_offset = end.checked_sub(blur::bytes(panel)).ok_or("missing filter instances")?;
+                let heights = panel.pass_heights();
+                band.pack(&mut data[filter_offset..end], panel, &heights);
+                filters.push((*band, *panel, filter_offset, heights));
+            }
+        }
         if let Some((batch, staging)) = atlas {
             if staging == staging_buffer && (client.is_some() || batch.end > filter_offset) {
                 return Err("atlas overlaps a client or background instance".into());
             }
-        }
-        let heights = filter.map(|(_, _, panel)| panel.pass_heights()).unwrap_or_default();
-        if let Some((_, band, panel)) = filter {
-            band.pack(&mut data[filter_offset..offset], panel, &heights);
         }
         for (record, layer) in data[offset..].chunks_exact_mut(TEXTURE_STRIDE).zip(layers) {
             layer.pack(record, extent);
@@ -384,8 +385,8 @@ impl Sampled {
         if let Some((batch, staging)) = atlas {
             batch.prepare(cmd, staging);
         }
-        if let Some((desktop, band, panel)) = filter {
-            band.record(device, cmd, extent, slot.staging, offset, desktop, panel, &heights);
+        for (band, panel, start, heights) in filters {
+            band.record(device, cmd, extent, slot.staging, offset, start, desktop, panel, &heights);
         }
         unsafe {
             device.cmd_pipeline_barrier2(

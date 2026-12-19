@@ -637,3 +637,9 @@ A popup can use its own output-relative pipeline when the panel has no visible b
 Quick Settings and Calendar suppress the current banner. A standalone banner can therefore use the same rounded backdrop crop and foreground raster. Exclude split underlays and preserve fallback when filter profiles cannot share a backdrop. Keep a visible banner distinct from an empty shell even with an opaque fill or disabled blur.
 
 While a banner covers fullscreen content, sample the projected window stack and stage the banner raster without adding a hidden panel gradient. Resume ordinary fullscreen eligibility once the banner disappears.
+
+### ADR 080 — Separate panel and popup filters when profiles differ
+
+Keep a single backdrop for matching output-relative pipelines. When both consumers need blur and the profiles differ, allocate a second band for the popup. Both passes read the same desktop layer prefix before gradients, masks or outlines. Each has its own instance range, image cache, sampling footprint and validity. Resolve image paths together so a decode requested by either consumer remains live. Compare each filter against the original desktop damage before adding composite repairs.
+
+This removes ADR 078's restriction on different simultaneous filters. The second pass costs additional intermediate storage and desktop reads while active. Popup stages using surface-relative coordinates still require GLES. Panel-local stages can coexist with an output-relative popup.

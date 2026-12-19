@@ -279,18 +279,18 @@ impl Images {
     }
 
     #[cfg(feature = "vulkan")]
-    pub fn resolve_panel(
+    pub fn resolve_filters(
         &mut self,
         renderer: &mut GlesRenderer,
-        panel: &mut crate::client_scene::PanelBlur,
+        filters: &mut [Option<crate::client_scene::PanelBlur>],
     ) {
         use crate::effects::PanelEffect;
-        let paths = panel.effects.iter().filter_map(|stage| match stage {
+        let paths = filters.iter().flatten().flat_map(|p| &p.effects).filter_map(|stage| match stage {
             PanelEffect::Image { config, .. } => Some(config.image_path.as_str()),
             _ => None,
         });
         self.update_assets(renderer, paths, true);
-        for stage in &mut panel.effects {
+        for stage in filters.iter_mut().flatten().flat_map(|p| &mut p.effects) {
             if let PanelEffect::Image {
                 config, decoded, ..
             } = stage

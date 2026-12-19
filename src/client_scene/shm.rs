@@ -354,7 +354,8 @@ pub(crate) struct SampledScene {
     pub panel: Option<(Rectangle<i32, Physical>, u64)>,
     pub fullscreen: bool,
     pub panel_covers_gap: bool,
-    pub blur: Option<PanelBlur>,
+    // First filter serves the panel or both crops. The second is popup-only.
+    pub filters: [Option<PanelBlur>; 2],
     pub gradient: Option<PanelGradient>,
     pub focus: Option<(crate::shell_ui::rounded::Rounded, f64)>,
     pub wallpaper: Option<crate::wallpaper::Background>,
@@ -463,8 +464,12 @@ impl ClientScene {
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
     // Reserve background, gradient, panel and popup composites plus two slots for a 64-byte focus outline.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 6 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
+    const FILTER_LIMIT: usize = 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT)
         + 3 * crate::effects::PANEL_EFFECT_LIMIT; // 128-byte glass pass after each optional preblur
+    // Output-relative popup stages need at most two records (pixelize)
+    // after the base pyramid. Surface-relative effects still use GLES.
+    const POPUP_LIMIT: usize = 2 * PanelBlur::MAX_LEVELS + 2 * crate::effects::PANEL_EFFECT_LIMIT;
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 7 + Self::FILTER_LIMIT + Self::POPUP_LIMIT;
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())
@@ -629,7 +634,7 @@ impl SampledScene {
             panel_covers_gap,
             gradient: None,
             focus: None,
-            blur: None,
+            filters: Default::default(),
             wallpaper: None,
             backdrop: backdrop?,
             layers,
