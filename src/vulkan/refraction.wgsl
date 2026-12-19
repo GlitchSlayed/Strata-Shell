@@ -71,11 +71,15 @@ fn bend(distance: f32, band: f32, thickness: f32, style: f32) -> f32 {
 }
 
 // Work in top-left output coordinates. Mirror before clamping the tap footprint.
-fn tap(uv: vec2f, mirror: bool) -> vec4f {
+fn premultiplied(uv: vec2f, mirror: bool) -> vec4f {
     var coord = uv;
     if mirror { coord = 1.0 - abs(fract(uv * 0.5) * 2.0 - 1.0); }
     let margin = 1.5 / vec2f(textureDimensions(image));
-    let c = textureSampleLevel(image, linear_sampler, clamp(coord, margin, 1.0 - margin), 0.0);
+    return textureSampleLevel(image, linear_sampler, clamp(coord, margin, 1.0 - margin), 0.0);
+}
+
+fn tap(uv: vec2f, mirror: bool) -> vec4f {
+    let c = premultiplied(uv, mirror);
     return vec4f(select(vec3f(0.0), c.rgb / max(c.a, 0.0001), c.a > 0.0001), c.a);
 }
 
@@ -93,13 +97,22 @@ fn dispersed(uv: vec2f, shift: vec2f, amount: f32, dispersion: f32, zoom: f32, m
     }
     if dispersion <= 0.001 || dot(shift, shift) <= 0.0001 { return base; }
     let spread = shift * saturate(amount) * dispersion;
+    // Integrate premultiplied channels before dividing by coverage. A
+    // nearly transparent tap must not carry a full color sample's weight.
     var total = vec4f(0.0);
+    var coverage_sum = vec3f(0.0);
     for (var i = 3; i >= -3; i--) {
         let w = f32(i) / 3.0;
-        let c = tap(zoomed(uv, shift + spread * w, zoom), mirror);
-        total += select(c, fallback, c.a < 0.01) * vec4f(max(w, 0.0), 1.0 - abs(w), max(-w, 0.0), 1.0);
+        let weights = vec3f(max(w, 0.0), 1.0 - abs(w), max(-w, 0.0));
+        var c = premultiplied(zoomed(uv, shift + spread * w, zoom), mirror);
+        if c.a < 0.01 && fallback.a > 0.0 {
+            c = vec4f(fallback.rgb * fallback.a, fallback.a);
+        }
+        total += c * vec4f(weights, 1.0);
+        coverage_sum += weights * c.a;
     }
-    return total * vec4f(0.5, 1.0 / 3.0, 0.5, 1.0 / 7.0);
+    let rgb = total.rgb / max(coverage_sum, vec3f(0.0001));
+    return vec4f(select(base.rgb, rgb, coverage_sum > vec3f(0.0001)), total.a / 7.0);
 }
 
 fn glow(uv: vec2f, dir: vec2f, rim: f32, zoom: f32, mirror: bool) -> vec4f {

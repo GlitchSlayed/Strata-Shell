@@ -296,35 +296,25 @@ vec4 sampleDispersed(vec2 sampleUV, vec2 dispPx, vec2 aberrationPx,
 
     vec4 bg = greenSample;
     if (dispersion > 0.001 && dot(dispPx, dispPx) > 0.0001) {
-        vec3 accumulated = vec3(0.0);
-        float accumulatedAlpha = 0.0;
-
-        for (int i = 0; i < 3; i++) {
-            float weight = 1.0 - float(i) / 3.0;
-            vec2 uv = backdropSampleUV(sampleUV,
-                                       dispPx + aberrationPx * weight);
-            vec4 sample = sampleGlassBackdrop(uv);
-            if (sample.a < 0.01)
-                sample = fallback;
-            accumulated.r += sample.r * weight;
-            accumulated.g += sample.g * (1.0 - weight);
-            accumulatedAlpha += sample.a;
+        // Integrate each premultiplied channel before unpremultiplying.
+        // Low-alpha taps otherwise amplify RGBA8 rounding at mask edges.
+        vec4 total = vec4(0.0);
+        vec3 coverage = vec3(0.0);
+        for (int i = 3; i >= -3; i--) {
+            float w = float(i) / 3.0;
+            vec3 weights = vec3(max(w, 0.0), 1.0 - abs(w), max(-w, 0.0));
+            vec2 uv = backdropSampleUV(sampleUV, dispPx + aberrationPx * w);
+            vec4 tap = sampleBackdrop(uv);
+            if (tap.a < 0.01 && fallback.a > 0.0)
+                tap = vec4(fallback.rgb * fallback.a, fallback.a);
+            total += tap * vec4(weights, 1.0);
+            coverage += weights * tap.a;
         }
-
-        for (int i = 0; i < 4; i++) {
-            float weight = float(i) / 3.0;
-            vec2 uv = backdropSampleUV(sampleUV,
-                                       dispPx - aberrationPx * weight);
-            vec4 sample = sampleGlassBackdrop(uv);
-            if (sample.a < 0.01)
-                sample = fallback;
-            accumulated.g += sample.g * (1.0 - weight);
-            accumulated.b += sample.b * weight;
-            accumulatedAlpha += sample.a;
-        }
-
-        bg.rgb = accumulated * vec3(0.5, 1.0 / 3.0, 0.5);
-        bg.a = accumulatedAlpha / 7.0;
+        vec3 rgb = total.rgb / max(coverage, vec3(0.0001));
+        bg.rgb = vec3(coverage.r > 0.0001 ? rgb.r : greenSample.r,
+                      coverage.g > 0.0001 ? rgb.g : greenSample.g,
+                      coverage.b > 0.0001 ? rgb.b : greenSample.b);
+        bg.a = total.a / 7.0;
     }
     return bg;
 }
@@ -362,7 +352,10 @@ void main() {
     vec2 actorSize = vec2(width, height);
     vec2 actorUV = vec2(v_coords.x,1.0-v_coords.y);
 
-    vec2 actorPx = actorUV * actorSize;
+    // These passes are 1:1. Interpolated UV error must not flip the
+    // flat-area branch at an exact half-pixel lens boundary.
+    vec2 actorPx = floor(actorUV * actorSize) + vec2(0.5);
+    actorUV = actorPx / actorSize;
     vec4 bounds = clip_width < 0.0 || clip_height < 0.0
         ? vec4(0.0, 0.0, width, height)
         : vec4(clip_x0, clip_y0, clip_x0 + clip_width, clip_y0 + clip_height);

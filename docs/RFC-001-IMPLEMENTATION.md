@@ -603,3 +603,9 @@ Allocate the lens pipeline only for profiles that use it. Allow three additional
 At unit zoom the glass band fits within half the panel height. Bound displacement by the bend profile, strength and maximum channel spread. Include the longer of that displacement and the three inward glow taps, plus the sampler inset and interpolation margin. Use the same bound for damage, allocation and backward pass dependencies. Keep output-wide dependencies for non-unit zoom. This narrows ADR 072's full-height allocation rule.
 
 With a 40-pixel panel at 125% scale, default glass and a 22-logical-pixel Gaussian, the distant patch in the nested panel halo fixture damaged 6,241 pixels compared with 57,441 before. An odd-size two-lens stress profile with maximum fringing and falloff still differed from GLES by up to 12 red levels at the top edge. The previous full-height Vulkan path reproduced that difference. All six Vulkan captures matched exactly between builds.
+
+### ADR 074 — Integrate glass dispersion in premultiplied color
+
+The seven dispersion taps can cross a previous stage's translucent mask. Unpremultiplying each tap before weighting allowed nearly transparent RGBA8 samples to dominate the red or blue result. In both renderers, sum premultiplied color and coverage with the same spectral weights, then divide each channel by its accumulated coverage. Where a channel has no coverage, use the central sample. Keep the seven-tap mean alpha. This changes fringing near transparency and preserves the opaque kernel.
+
+Snap the GLES 1:1 refraction pass to pixel centers before evaluating the lens. With a 17.5-pixel lens band, interpolation error selected different branches along rows 17 and 22 of a 40-pixel panel. A mirrored 0.7 zoom over another glass mask exposed the discontinuity. The maximum Vulkan versus GLES difference fell from 46 to two channel levels there and from 12 to two in ADR 073's odd-size stress case.
