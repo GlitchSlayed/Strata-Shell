@@ -18,7 +18,7 @@ arrayvec = "0.7"
 drm-ffi = "0.9"
 bitflags = "2"
 cosmic-text = "0.14"
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.51", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = "0.4"
 chrono-tz = "0.10"
