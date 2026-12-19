@@ -276,3 +276,19 @@ In a Wayland session, run `cargo run --locked --release --features vulkan --bin 
 The sampled option can also draw a fullscreen client directly into the swapchain, without a GLES composition pass. The opaque root may be an XRGB8888 or XBGR8888 DMA-BUF with a supported explicit layout and acquire point, or an XRGB8888 SHM buffer. A premultiplied ARGB8888 root is also eligible for either storage type, and ABGR8888 for DMA-BUF only. An opaque region covering the whole destination allows replacement only if the opacity is unattenuated and filtering cannot sample outside the region. For a lone fullscreen stack without wallpaper, smaller or translucent roots instead blend over black and any visible lower subsurfaces. Inset window geometry can move the surface offscreen while preserving the crop. Other backgrounds require opaque coverage or GLES. Both can have XRGB8888 or premultiplied ARGB8888 SHM children, or independently synchronized XRGB8888, XBGR8888, premultiplied ARGB8888 or premultiplied ABGR8888 DMA-BUF children. Shared allocations across distinct sampled layers fall back to GLES. A sampled tree is bounded to 16 visible layers and 32 MiB of SHM uploads. All eight buffer transforms and integer crops work at unit texel scale. Resizing and fractional source coordinates require linear filtering support on the actual image layout. XDG popups, nested menus and their subsurfaces share the same stack and limits. Single-pixel buffers use solid draws in the same stack and require full opacity to omit the backdrop. The sampled nested presenter can blend a media indicator over a fullscreen client tree. Unsupported filters or imports, other shell overlays, capture and effects retain the GLES path. Direct scanout still excludes windows with popups. This is still a draw, not direct scanout.
 
 Both require a shared render node, Vulkan DMA-BUF and sync_file support, and a compatible Wayland swapchain. The live nested presenter requires `VK_KHR_present_id` and `VK_KHR_present_wait` with both features enabled. It prefers MAILBOX and falls back to FIFO. A full lock transition waits up to two seconds for presentation; failure stops the worker without confirming the lock. Blit requires a linear ARGB8888 GBM buffer. Sampled presentation prefers linear but can also use explicit non-linear layouts that EGL can render to and Vulkan can sample. Unsupported configurations report an error. Omit the flag to use the default GLES path. Neither option supports native KMS.
+
+## Milestone releases
+
+Push one version tag from verified `main` per medium-sized milestone. For
+example, the next alpha for Cargo version `0.1.0` would use these commands.
+
+```sh
+git tag -a v0.1.0-alpha.2 origin/main -m "Strata Shell 0.1.0 Alpha 2"
+git push origin refs/tags/v0.1.0-alpha.2
+```
+
+The numeric version must match Cargo.toml. Tags ending in `-alpha.N`,
+`-beta.N` or `-rc.N` publish GitHub prereleases. A plain `vX.Y.Z` publishes
+a stable release. After both package jobs pass, Actions publishes the Fedora
+RPM, Debian DEB, SHA256SUMS and generated release notes. Branch builds,
+pull requests and manual runs only produce CI artifacts.

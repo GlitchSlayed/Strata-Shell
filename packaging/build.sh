@@ -2,10 +2,15 @@
 # Run only in a disposable build container. Install the resulting package there.
 set -euo pipefail
 version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-version="${version}~alpha.1"
-if [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF_NAME#v} != "${version/\~/-}" ]]; then
-    echo "Tag does not match package version $version" >&2
-    exit 1
+if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+    tag=${GITHUB_REF_NAME#v}
+    if [[ ${tag%%-*} != "$version" || ! $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]; then
+        echo "Expected v$version or a numbered alpha, beta or rc tag for that version" >&2
+        exit 1
+    fi
+    version=${tag/-/\~}
+else
+    version="$version~0.git.${GITHUB_RUN_NUMBER:-0}"
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

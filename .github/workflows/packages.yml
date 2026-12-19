@@ -70,3 +70,41 @@ jobs:
           path: dist/*.${{ matrix.format }}
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish milestone
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: strata-shell-*-x86_64
+          path: dist
+          merge-multiple: true
+
+      - name: Publish both packages and SHA256SUMS
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          rpm="strata-shell-$version-fc45.x86_64.rpm"
+          deb="strata-shell-$version-debian13_amd64.deb"
+          mv -- *.rpm "$rpm"
+          mv -- *.deb "$deb"
+          sha256sum "$rpm" "$deb" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          flags=()
+          if [[ $version == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Strata Shell $version" --generate-notes "${flags[@]}" \
+            "$rpm" "$deb" SHA256SUMS
