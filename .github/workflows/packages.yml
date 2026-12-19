@@ -1,0 +1,72 @@
+name: Native packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: fedora-45
+            image: registry.fedoraproject.org/fedora:45
+            format: rpm
+          - distro: debian-13
+            image: debian:13
+            format: deb
+    name: ${{ matrix.distro }} x86_64
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+    steps:
+      - name: Install Fedora build tools
+        if: matrix.format == 'rpm'
+        run: |
+          dnf install -y gcc gcc-c++ git-core tar gzip pkgconf-pkg-config rpm-build \
+            gtk4-devel libadwaita-devel libdrm-devel mesa-libgbm-devel libglvnd-devel \
+            wayland-devel libxkbcommon-devel
+
+      - name: Install Debian build tools
+        if: matrix.format == 'deb'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config git ca-certificates curl libadwaita-1-dev libgtk-4-dev \
+            libdrm-dev libegl-dev libgbm-dev libgles-dev libwayland-dev libxkbcommon-dev
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build release binaries with stable Rust
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          source "$HOME/.cargo/env"
+          cargo build --locked --release --features settings-app,vulkan --bins
+
+      - name: Build and install the native package
+        run: bash packaging/build.sh ${{ matrix.format }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: strata-shell-${{ matrix.distro }}-x86_64
+          path: dist/*.${{ matrix.format }}
+          if-no-files-found: error
+          compression-level: 0
