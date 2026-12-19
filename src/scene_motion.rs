@@ -1043,6 +1043,32 @@ mod tests {
     }
 
     #[test]
+    fn picker_repaint_requires_matching_unobstructed_views() {
+        let picker = View {
+            page: Page::Overview,
+            picker_workspace: Some(1),
+            workspace_radius: 37.5,
+            ..View::workspace(1.25)
+        };
+        let rect = Rect::new((200, 32).into(), (320, 240).into());
+        assert!(picker.same_picker_geometry(picker));
+        for changed in [
+            View { page: Page::Apps, ..picker },
+            View { page: Page::Desktop, ..picker },
+            View { picker_workspace: None, ..picker },
+            View { picker_workspace: Some(2), ..picker },
+            View { workspace_radius: 30., ..picker },
+            View { scale: 1., ..picker },
+            View { popup: Some((true, rect)), ..picker },
+            View { switcher: Some(rect), ..picker },
+            View { thumbnails: Some(rect), ..picker },
+        ] {
+            assert!(!picker.same_picker_geometry(changed));
+            assert!(!changed.same_picker_geometry(picker));
+        }
+    }
+
+    #[test]
     fn popup_timing_and_overview_transitions_follow_the_view() {
         let rect = Rect::new((200, 32).into(), (320, 240).into());
         let desktop = View {

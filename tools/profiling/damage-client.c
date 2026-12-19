@@ -1,5 +1,6 @@
 // Full-size Wayland SHM buffers for sparse updates and document scrolling.
 // Send 't' followed by a newline-terminated title to update metadata without changing pixels.
+// Use 'p' instead of 't' to change the title with the next paint in a single commit.
 // Send a newline for each commit or burst, 'm' to request minimization, or 'q' to quit.
 #define _GNU_SOURCE
 #include "xdg-shell.h"
@@ -259,12 +260,16 @@ int main(int argc, char **argv) {
         printf("paint %u %d %d\n", frame - 1, width, height);
         fflush(stdout);
         int input;
-        while ((input = getchar()) == 'm' || input == 't') {
-            if (input == 't') {
+        while ((input = getchar()) == 'm' || input == 't' || input == 'p') {
+            if (input == 't' || input == 'p') {
                 char title[512];
                 if (!fgets(title, sizeof title, stdin) || !strchr(title, '\n')) return 1;
                 title[strcspn(title, "\n")] = 0;
                 xdg_toplevel_set_title(top, title);
+                if (input == 'p') {
+                    input = '\n';
+                    break;
+                }
                 wl_surface_commit(surface);
                 if (wl_display_roundtrip(display) < 0) return 1;
                 puts("title updated");
