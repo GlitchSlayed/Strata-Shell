@@ -149,6 +149,32 @@ impl OutputPair {
         })
     }
 
+    fn prepare_foreground<'a>(
+        foreground: &'a mut Option<Foreground>,
+        frames: &mut Frames,
+        device: &Device,
+        sprites: bool,
+    ) -> Result<Option<(&'a super::atlas::Batch, vk::Buffer)>, Error> {
+        // The exported sync_file may still be pending when submit returns.
+        // Retire the command before dropping or rewriting its atlas storage.
+        let atlas = if sprites {
+            let state = foreground
+                .as_mut()
+                .filter(|f| !f.submitted)
+                .ok_or("missing fresh native foreground")?;
+            let (upload, batch) = state.begin(true)?;
+            upload.flush(device)?;
+            Some((batch, upload.staging))
+        } else {
+            if foreground.is_some() {
+                frames.retire()?;
+                *foreground = None;
+            }
+            None
+        };
+        Ok(atlas)
+    }
+
     /// The caller must wait for the returned fence before writing the stage
     /// again or reading the result, and for the replacing flip before reuse.
     fn submit(
@@ -162,24 +188,8 @@ impl OutputPair {
         sprites: bool,
         color: Option<OutputColor>,
     ) -> Result<Option<OwnedFd>, Error> {
-        // The exported sync_file may still be pending when submit returns.
-        // Retire the command before dropping or rewriting its atlas storage.
-        let atlas = if sprites {
-            let state = self
-                .foreground
-                .as_mut()
-                .filter(|f| !f.submitted)
-                .ok_or("missing fresh native foreground")?;
-            let (upload, batch) = state.begin(true)?;
-            upload.flush(device)?;
-            Some((batch, upload.staging))
-        } else {
-            if self.foreground.is_some() {
-                self.frames.retire()?;
-                self.foreground = None;
-            }
-            None
-        };
+        let atlas =
+            Self::prepare_foreground(&mut self.foreground, &mut self.frames, device, sprites)?;
         let target = &self.targets[index];
         let slot = self.frames.begin()?;
         target.record(
@@ -206,6 +216,7 @@ impl OutputPair {
 pub(crate) struct NativeOutput {
     clients: super::client::ClientCache,
     client_color: Option<OutputColor>,
+    client_indicator: Option<Region>,
     pair: OutputPair,
     stage: Dmabuf,
     slots: [GbmBuffer; 2],
@@ -262,6 +273,7 @@ impl NativeOutput {
             let mut output = Self {
                 clients: Default::default(),
                 client_color: None,
+                client_indicator: None,
                 pair,
                 stage,
                 slots,

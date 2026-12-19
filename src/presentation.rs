@@ -166,8 +166,7 @@ impl Graphics {
                     flip_wait: std::time::Duration::ZERO,
                 }))
             }
-            Self::Kms(native) if indicator.is_none() => native.present_client(scene, color.active().then_some(color)),
-            Self::Kms(_) => Ok(None),
+            Self::Kms(native) => native.present_client(scene, indicator, color.active().then_some(color)),
             Self::Nested(_) => Ok(None),
         }
     }

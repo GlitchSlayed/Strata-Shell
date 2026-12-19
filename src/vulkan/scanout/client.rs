@@ -14,6 +14,7 @@ pub(crate) struct ClientFrame {
     pub upload: Upload,
     next: Vec<LayerStamp>,
     color: Option<OutputColor>,
+    indicator: Option<Region>,
 }
 
 impl NativeOutput {
@@ -21,21 +22,36 @@ impl NativeOutput {
         self.clients.active()
     }
 
+    pub(crate) fn holds_indicator(
+        &self,
+        scene: &SampledScene,
+        bounds: Region,
+        color: Option<OutputColor>,
+    ) -> bool {
+        self.client_indicator == Some(bounds)
+            && self.size == scene.output_size
+            && self.client_color == color
+            && self.clients.unchanged(scene)
+    }
+
     pub(crate) fn leave_client(&mut self) {
         self.clients = Default::default();
         self.client_color = None;
+        self.client_indicator = None;
     }
 
     /// A successful recording is not a presentation. Use these stamps only
     /// after the replacing flip has completed on every head in the group.
     pub(crate) fn client_presented(&mut self, scene: &SampledScene, frame: ClientFrame) {
         self.client_color = frame.color;
+        self.client_indicator = frame.indicator;
         self.clients.presented(scene, frame.next);
     }
 
     pub(crate) fn render_client(
         &mut self,
         scene: &SampledScene,
+        indicator: Option<Region>,
         color: Option<OutputColor>,
         index: usize,
         preserved: bool,
@@ -51,6 +67,13 @@ impl NativeOutput {
             return Ok(None);
         };
         let (mut damage, next) = self.clients.changes(scene);
+        // A stationary indicator can fade over unchanged client pixels.
+        // The replacing flip publishes these bounds for the next repair.
+        for area in self.client_indicator.into_iter().chain(indicator) {
+            if let Some(visible) = area.intersection(Region::from_size(self.size)) {
+                damage.add(visible);
+            }
+        }
         // A gain change affects both alternating slots, but leaves retained
         // client texels valid. The next flip carries this damage into history.
         if color != self.client_color {
@@ -61,6 +84,12 @@ impl NativeOutput {
             preserved.then_some(2),
             Region::from_size(self.size),
         );
+        let atlas = super::OutputPair::prepare_foreground(
+            &mut pair.foreground,
+            &mut pair.frames,
+            device,
+            indicator.is_some(),
+        )?;
         let acquires = std::mem::take(&mut draw.acquires);
         let (layers, slot) = match self.clients.stage(gpu, &draw, &mut pair.frames) {
             Ok(staged) => staged,
@@ -72,7 +101,7 @@ impl NativeOutput {
             pair.family,
             slot,
             Some(&layers),
-            None,
+            atlas,
             color,
             preserved,
             repair.as_slice(),
@@ -84,12 +113,16 @@ impl NativeOutput {
         // access and FOREIGN release before dropping the imported views.
         // This conservative path needs no IN_FENCE_FD on the atomic commit.
         slot.wait(device)?;
+        if let Some(state) = &mut pair.foreground {
+            state.submitted = true;
+        }
         Ok(Some(ClientFrame {
             damage,
             repair_pixels: repair.pixels(),
             upload: self.clients.upload,
             next,
             color,
+            indicator,
         }))
     }
 }

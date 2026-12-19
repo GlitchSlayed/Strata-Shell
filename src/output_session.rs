@@ -557,9 +557,9 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
-            // An indicator can be composited over sampled nested layers, never
+            // An indicator can be composited over sampled client layers, never
             // over a direct scanout candidate or an unrelated shell surface.
-            let indicator_only = allow_sample && matches!(&host, Host::Nested(..))
+            let indicator_only = allow_sample
                 && scene.osd.is_some() && state.shell.panel_hidden
                 && state.shell.panel_only_except_indicator()
                 && state.shell.focus.panel.is_none() && !state.shell.recording;

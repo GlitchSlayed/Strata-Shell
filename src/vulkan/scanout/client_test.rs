@@ -83,6 +83,10 @@ fn verify_output(
     let mut populated = [false; 2];
     let mut partial = 0;
     let mut uploads = (0, 0);
+    let patch = Region::new((edge(30), edge(23)).into(), (8, 8).into());
+    let mut raster = crate::output_scale::Raster::new((8, 8), 1.);
+    raster.fill(255);
+    let page = crate::shell_ui::sprites::Page::indicator(&raster.into_buffer(), patch).unwrap();
     let mut before_last = Some(before_last);
     for (frame, scene) in scenes
         .into_iter()
@@ -126,9 +130,27 @@ fn verify_output(
         } else {
             None
         };
+        // The first run ends at the primary's black interlude. The second
+        // ends over the client so both alternating slots must erase the page.
+        let alpha = match frame {
+            2..=8 | 10..=12 => Some(if frame % 4 == 0 { 128 } else { 255 }),
+            _ => None,
+        };
+        let indicator = alpha.map(|_| patch);
+        if let Some(alpha) = alpha {
+            assert!(output.stage_sprites(std::iter::once(&page), alpha)?);
+            let batch = &output.pair.foreground.as_ref().unwrap().batch;
+            let fresh = frame == 2 || (!secondary && frame == 10);
+            assert_eq!(batch.uploaded, if fresh { 256 } else { 0 });
+        }
+        let previous = output.client_indicator;
         let drawn = output
-            .render_client(&scene, color, slot, populated[slot], &history)?
+            .render_client(&scene, indicator, color, slot, populated[slot], &history)?
             .ok_or("a valid timeline scene fell back")?;
+        assert_eq!(output.client_indicator, previous);
+        if indicator.is_some() || previous.is_some() {
+            assert!(drawn.damage.as_slice().iter().any(|r| r.contains_rect(patch)));
+        }
         if matches!(frame, 0 | 3 | 9) {
             assert_eq!(drawn.damage.pixels(), i64::from(width * height));
         }
@@ -153,6 +175,9 @@ fn verify_output(
                         let expected = if covered {
                             [0, 30, 120][channel] + ((u16::from(base[channel]) * 127 + 127) / 255) as u8
                         } else { base[channel] };
+                        let expected = if let Some(alpha) = alpha.filter(|_| patch.contains((x, y))) {
+                            alpha + ((u16::from(expected) * u16::from(255 - alpha) + 127) / 255) as u8
+                        } else { expected };
                         let adjusted = warm && channel != 2;
                         let expected = if adjusted {
                             (f32::from(expected) * [b, g, r][channel]).round() as u8
@@ -168,6 +193,9 @@ fn verify_output(
         })?;
         history.presented(drawn.damage.clone());
         output.client_presented(&scene, drawn);
+        assert_eq!(output.client_indicator, indicator);
+        assert_eq!(output.holds_indicator(&scene, patch, color), indicator.is_some());
+        assert!(!output.holds_indicator(&scene, whole, color));
         populated[slot] = true;
         slot ^= 1;
     }
@@ -175,7 +203,7 @@ fn verify_output(
         assert_eq!(uploads, (1, 17 * 11 * 4));
         assert_eq!(partial, 7);
         eprintln!(
-            "  verified 9 independent 150% output frames ({partial} partial, {} SHM bytes)",
+            "  verified 9 independent 150% output frames with foreground ({partial} partial, {} SHM bytes)",
             uploads.1
         );
         return Ok(());
@@ -183,7 +211,7 @@ fn verify_output(
     assert_eq!(uploads, (2, 2 * 17 * 11 * 4));
     assert_eq!(partial, 11);
     eprintln!(
-        "  verified 17 synchronized Wayland scenes with display adjustments in two native Vulkan output slots ({partial} partial, {} SHM bytes), and a black interlude without modesetting",
+        "  verified 17 synchronized Wayland scenes with foreground and display adjustments in two native Vulkan output slots ({partial} partial, {} SHM bytes), and a black interlude without modesetting",
         uploads.1
     );
     Ok(())

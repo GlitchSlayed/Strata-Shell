@@ -716,6 +716,8 @@ impl Render {
                     }
                     self.animate = false;
                     self.osd_deadline = None;
+                    self.last_osd = None;
+                    self.indicator_presented = false;
                     if let (Some(trace), Some(start)) = (&mut self.trace, trace_start) {
                         let submitted = matches!(result, crate::kms::native::Direct::Flipped(..));
                         if let Err(error) = trace.record(origin, if client.has_overlay() { "overlay-scanout" } else { "direct-scanout" },
@@ -743,8 +745,13 @@ impl Render {
         if self.last_osd == indicator_frame && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
-            && let crate::presentation::Graphics::Vulkan(presenter) = &self.backend
-            && presenter.client_unchanged(client, desktop.view.color)
+            && (match &self.backend {
+                crate::presentation::Graphics::Vulkan(presenter) =>
+                    presenter.client_unchanged(client, desktop.view.color),
+                crate::presentation::Graphics::Kms(native) => indicator_frame.is_some_and(
+                    |(_, _, bounds)| native.holds_indicator(client, bounds, desktop.view.color)),
+                _ => false,
+            })
         {
             let mut done = Done::default();
             if track_windows {
@@ -758,8 +765,7 @@ impl Render {
             return Ok(done);
         }
         #[cfg(feature = "vulkan")]
-        if (scene.osd.is_none() || matches!(self.backend, crate::presentation::Graphics::Vulkan(_)))
-            && !self.force_full_composition
+        if !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
             && (match indicator {

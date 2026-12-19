@@ -485,3 +485,11 @@ A native stage submission can export a sync file and return before the device co
 Use the same bounded page preparation for settled switcher artwork and transient indicators as the nested presenter. Only an explicit foreground submission can consume a fresh batch. Ordinary stage submissions discard the batch, including the black frame used to enter session lock. Keep the existing deferred flip and mirror retirement path. Capture and magnification continue to use GLES for those pixels.
 
 The render-node test checks two alternating linear XRGB output images. It draws an eight-pixel-square white page over black with six opacity values, applies 80% brightness and compares every output pixel. The final two repairs remove the image from both slots. The test requires one 256-byte image upload. It exercises both exported and locally waited completion fences without a modeset. Physical KMS presentation still needs a dedicated test session.
+
+### ADR 055 — Blend indicators into native sampled client frames
+
+A fullscreen window with only a media indicator can use the native sampled client path. Keep direct plane eligibility restricted to an empty shell. When a direct plane still owns a buffer, use the existing composited handoff before sampling the client. Capture, magnification and other visible shell controls retain their normal fallback.
+
+Draw the indicator over the client stack before the display adjustment. Include both the last presented and current bounds in damage, even when there is no client damage. The GPU fence protects imported client views and sprite staging memory. Only publish the new bounds alongside client layer stamps after every mirrored head has flipped. Skip a repeated hold frame only if the client, color and indicator still match and there is no pending submission or active direct plane.
+
+The synchronized render-node fixture checks both rotating images, including a translucent page crossing a moving child, a black interlude on the primary output and independent 150% rendering on the secondary output. It checks that the foreground image is uploaded once per residency period and removed from both slots. The fixture simulates presentation acknowledgement and cannot establish physical flip timing.

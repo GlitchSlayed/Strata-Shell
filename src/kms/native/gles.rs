@@ -224,9 +224,22 @@ impl Graphics {
     }
 
     #[cfg(feature = "vulkan")]
+    pub(crate) fn holds_indicator(
+        &self,
+        scene: &crate::client_scene::SampledScene,
+        bounds: Region,
+        color: crate::output_color::OutputColor,
+    ) -> bool {
+        self.submitted.is_none() && self.scanout.active.is_none()
+            && matches!(&self.composition, Composition::Vulkan(output)
+                if output.holds_indicator(scene, bounds, color.active().then_some(color)))
+    }
+
+    #[cfg(feature = "vulkan")]
     pub(crate) fn present_client(
         &mut self,
         scene: &crate::client_scene::SampledScene,
+        indicator: Option<Region>,
         color: Option<crate::output_color::OutputColor>,
     ) -> Result<Option<crate::presentation::PresentedClient>, Error> {
         // Direct scanout owns its client until a replacing flip. Use the
@@ -239,7 +252,7 @@ impl Graphics {
         };
         let start = self.trace.enabled().then(Instant::now);
         let slot = self.scanout.next;
-        let Some(frame) = output.render_client(scene, color, slot, self.populated[slot], &self.history)? else {
+        let Some(frame) = output.render_client(scene, indicator, color, slot, self.populated[slot], &self.history)? else {
             return Ok(None);
         };
         let transferred = start.map(|_| Instant::now());
