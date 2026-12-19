@@ -241,7 +241,8 @@ fn fragment(v: Vertex) -> @location(0) vec4f {
         bg = tap(zoomed(uv, vec2f(0.0), v.lens.w), mirror);
     } else {
         let thickness = max(0.5, v.bezel.x * 0.55 * v.bezel.w) * band / rim;
-        let amount = bend(lens.x, band, max(thickness, 1.0), v.lens.y);
+        // Keep displacement within the bound used for damage and allocation.
+        let amount = clamp(bend(lens.x, band, max(thickness, 1.0), v.lens.y), 0.0, v.control.w);
         let shift = -lens.yz * amount * band * v.lens.x * saturate(1.0 - lens.x / band) * 1.4;
         bg = dispersed(uv, shift, amount, saturate(v.lens.z) * 0.9, v.lens.w, mirror);
     }

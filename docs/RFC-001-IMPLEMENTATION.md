@@ -597,3 +597,9 @@ Cache one Vulkan image per path and decoded generation in the panel band. Record
 Expand a positive glass blur radius into an undithered Dual Kawase pass immediately before the lens. Preserve the preblur and profile edge mask at zero effect opacity. The lens uses top-left device pixels for the panel boundary and full output coordinates for zoom, mirrored sampling, dispersion and glow. Apply the panel silhouette only on the last stage.
 
 Allocate the lens pipeline only for profiles that use it. Allow three additional 48-byte instance slots per configured stage for the 128-byte lens record following a maximum-depth preblur. Zoom and displacement can read distant rows, so these profiles use full-height intermediate images and invalidate cached backdrop content on desktop damage. This trades memory and bandwidth for conservative repair.
+
+### ADR 073 — Bound unit-zoom glass damage and intermediate rows
+
+At unit zoom the glass band fits within half the panel height. Bound displacement by the bend profile, strength and maximum channel spread. Include the longer of that displacement and the three inward glow taps, plus the sampler inset and interpolation margin. Use the same bound for damage, allocation and backward pass dependencies. Keep output-wide dependencies for non-unit zoom. This narrows ADR 072's full-height allocation rule.
+
+With a 40-pixel panel at 125% scale, default glass and a 22-logical-pixel Gaussian, the distant patch in the nested panel halo fixture damaged 6,241 pixels compared with 57,441 before. An odd-size two-lens stress profile with maximum fringing and falloff still differed from GLES by up to 12 red levels at the top edge. The previous full-height Vulkan path reproduced that difference. All six Vulkan captures matched exactly between builds.

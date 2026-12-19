@@ -228,15 +228,36 @@ impl PanelBlur {
         }
     }
 
+    // The lens band never exceeds half the shorter panel dimension.
+    // Quartz bends by at most one band. The Snell profile normalizes at
+    // x=0.05, where the squircle height already exceeds 0.65 and the
+    // refracted slope is maximal. Two bands safely cover its height ratio.
+    pub const SNELL_BOUND: f32 = 2.;
+
+    fn glass_halo(&self, glass: &crate::pipeline::Refraction) -> Option<i32> {
+        // Zoom is centered on the whole output, including its unseen rows.
+        if glass.backdrop_zoom != 1. { return None; }
+        let band = self.height as f32 * 0.5;
+        let bend = if glass.refraction_style > 0.001 { Self::SNELL_BOUND } else { 1. };
+        let dispersion = 1. + 0.9 * glass.rgb_fringing;
+        let shift = band * 1.4 * glass.strength * bend * dispersion;
+        let glow = if glass.edge_glow > 0.001 { band * 1.8 } else { 0. };
+        // At unit zoom, mirroring at the origin cannot increase reach.
+        // Leave room for linear sampling and the shader's 1.5 px inset.
+        Some(shift.max(glow).ceil() as i32 + 3)
+    }
+
     // A compact pair moves each pixel within its block. Standalone scaling
     // and fractional blends can instead depend on a distant output row.
     pub fn local_halo(&self) -> Option<i32> {
         // A displaced sample can reach anywhere on the desktop.
-        if self.has_refraction() || self.first_wave().is_some() { return None; }
+        if self.first_wave().is_some() { return None; }
         let mut halo = 0;
         for stage in &self.effects {
             if let crate::effects::PanelEffect::Kawase(p) = stage {
                 halo += Self::pyramid_halo(p.levels);
+            } else if let crate::effects::PanelEffect::Refraction(p, _) = stage {
+                halo += self.glass_halo(p)?;
             } else if matches!(stage, crate::effects::PanelEffect::Derivative(_)) {
                 halo += 1;
             } else if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
@@ -253,8 +274,10 @@ impl PanelBlur {
         let mut rows = self.height;
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
-            if matches!(stage, crate::effects::PanelEffect::Wave(_) | crate::effects::PanelEffect::Refraction(..)) {
+            if matches!(stage, crate::effects::PanelEffect::Wave(_)) {
                 rows = self.output_height;
+            } else if let crate::effects::PanelEffect::Refraction(p, _) = stage {
+                rows = (rows + self.glass_halo(p).unwrap_or(self.output_height)).min(self.output_height);
             } else if let crate::effects::PanelEffect::Kawase(p) = stage {
                 rows = (rows + Self::pyramid_halo(p.levels)).min(self.output_height);
             } else if let crate::effects::PanelEffect::Derivative(p) = stage {
@@ -273,6 +296,32 @@ impl PanelBlur {
         }
         heights
     }
+}
+
+#[test]
+fn glass_damage_bounds_cover_ordered_input_rows() {
+    use crate::effects::PanelEffect;
+    let mut glass = crate::pipeline::Refraction {
+        blur_radius: 0., texture_repeat: 1, ..Default::default()
+    };
+    let mut panel = PanelBlur {
+        motion: Vec::new(), method: crate::config::BlurMethod::Gaussian, radius: 8.,
+        output_height: 800, height: 40, radii: [0.; 2],
+        effects: vec![PanelEffect::Refraction(glass.clone(), 1.25)],
+    };
+    // Default glow reaches 1.8 half-heights. A second lens can displace
+    // each channel by up to 2 * 1.4 * 1.9 half-heights before interpolation.
+    assert_eq!(panel.local_halo(), Some(39));
+    assert_eq!(panel.pass_heights(), [79, 40]);
+    glass.refraction_style = 1.;
+    glass.rgb_fringing = 1.;
+    panel.effects.push(PanelEffect::Refraction(glass.clone(), 1.25));
+    assert_eq!(panel.local_halo(), Some(149));
+    assert_eq!(panel.pass_heights(), [189, 150, 40]);
+    glass.backdrop_zoom = 0.9;
+    panel.effects[1] = PanelEffect::Refraction(glass, 1.25);
+    assert_eq!(panel.local_halo(), None);
+    assert_eq!(panel.pass_heights(), [800, 800, 40]);
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -180,7 +180,7 @@ impl Band {
                         [p.gloss, (p.fresnel_angle + 90.).to_radians(), p.fresnel_width, flag(p.fresnel_two_sided)],
                         [p.specular_strength, p.edge_shadow, p.edge_glow, p.shadow],
                         p.tint_color,
-                        [p.tint, p.opacity_factor, p.texture_repeat as f32, 0.],
+                        [p.tint, p.opacity_factor, p.texture_repeat as f32, PanelBlur::SNELL_BOUND],
                     ]);
                     continue;
                 }
