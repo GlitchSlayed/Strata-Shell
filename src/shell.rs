@@ -958,22 +958,10 @@ impl Shell {
             if self.icons.borrow_mut().refresh_if_changed() { self.cached = None; }
         }
         self.clock.update(chrono::Local::now());
-        if self.layout_chooser.is_some() || self.focus.panel == Some(PanelItem::Tiling) {
-            if self.panel_hidden || self.panel_controls(width).tiling.is_empty() {
-                self.layout_chooser = None;
-                if self.focus.panel == Some(PanelItem::Tiling) { self.focus.panel = None; }
-                self.invalidate_overlay();
-            } else if let Some(index) = &mut self.layout_chooser {
-                *index = (*index).min(self.config.tiling.layouts.len().saturating_sub(1));
-            }
-        }
         let blur_enabled = self.blur_enabled();
         let surface = self.config.panel_surface(self.overview, blur_enabled, self.window_near_panel);
         let contrasted = surface.uses_pipeline_fill() && self.config.panel_style == crate::config::PanelStyle::Contrasted;
-        let hovered = if contrasted && (0..32).contains(&pointer.1) {
-            let panel = self.panel_controls(width);
-            panel.hit(pointer.0)
-        } else { None };
+        let hovered = self.panel_interaction(width, pointer, contrasted);
         let merge_target = self.grid_press.as_ref().and_then(|p| p.ready_to_merge());
         let size = (width, height);
         let key = RasterKey::current(self, size, scale, windows, hovered, merge_target);
@@ -1673,10 +1661,44 @@ impl Shell {
         self.cached = Some(PaintedShell { key, buffer: buffer.clone(), panel: retained_panel });
         buffer
     }
+    // Resolve input against the same measured clock used by prepaint, before
+    // hover becomes part of the shell raster cache key.
+    fn panel_interaction(&mut self, width: i32, pointer: (i32, i32), contrasted: bool) -> Option<PanelItem> {
+        self.clock_text_width = self.components.panel_tree.measure(
+            &mut self.typography.borrow_mut(), self.clock.label());
+        let hover = contrasted && !self.panel_hidden && (0..32).contains(&pointer.1);
+        if !hover && self.focus.panel.is_none() && self.layout_chooser.is_none() {
+            return None;
+        }
+        let panel = self.panel_controls(width);
+        self.reconcile_panel_focus(&panel);
+        if let Some(index) = &mut self.layout_chooser {
+            if self.panel_hidden || panel.tiling.is_empty() {
+                self.layout_chooser = None;
+                self.invalidate_overlay();
+            } else {
+                *index = (*index).min(self.config.tiling.layouts.len().saturating_sub(1));
+            }
+        }
+        hover.then(|| panel.hit(pointer.0)).flatten()
+    }
+
+    pub(crate) fn reconcile_panel_focus(&mut self, panel: &crate::panel::Layout) {
+        let Some(item) = self.focus.panel else { return };
+        let visible = if item == PanelItem::Dash {
+            self.overview
+        } else {
+            !self.panel_hidden && panel.controls().any(|(id, _)| id == item)
+        };
+        if !visible {
+            self.focus.panel = None;
+            self.cached = None;
+        }
+    }
+
     fn prepare_panel(&mut self, width: i32) -> (std::sync::Arc<crate::panel::Layout>, crate::panel::retained::Paint) {
         let icons = self.panel_icons();
         let mut text = self.typography.borrow_mut();
-        self.clock_text_width = self.components.panel_tree.measure(&mut text, self.clock.label());
         let panel = self.panel_layout(width, icons.len());
         let paint = self.components.panel_tree.prepaint(&mut text, &panel,
             self.parked.len(), self.workspace, icons, self.components.trace.as_deref());
@@ -3395,6 +3417,60 @@ impl crate::Smallvil {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_hover_and_semantics_use_current_clock_measurement_before_paint() {
+        let mut shell = Shell::default();
+        shell.clock.update(chrono::Local::now());
+        let width = 1280;
+        let stale = shell.panel_controls(width);
+        let point = (stale.clock.start - 1, 12);
+        assert_eq!(stale.hit(point.0), None);
+        assert_eq!(shell.panel_interaction(width, point, true), Some(PanelItem::Clock));
+        let current = shell.panel_controls(width);
+        assert_eq!(current.hit(point.0), Some(PanelItem::Clock));
+        shell.focus.panel = Some(PanelItem::Clock);
+        let (painted, _) = shell.prepare_panel(width);
+        assert!(std::sync::Arc::ptr_eq(&current, &painted));
+        let surfaces = shell.semantic_surfaces((width, 800));
+        let bar = surfaces.iter().find(|n| n.id == "panel").unwrap();
+        let clock = bar.children.iter().find(|n| n.id == "clock").unwrap();
+        assert!(clock.focused);
+        assert_eq!(clock.bounds, (current.clock.start, 0, current.clock.end - current.clock.start, 32));
+        assert_eq!(clock.description.as_deref(), Some(shell.clock.label()));
+        assert_eq!(shell.panel_interaction(width, (point.0, 32), true), None);
+        assert!(std::sync::Arc::ptr_eq(&current, &shell.panel_controls(width)));
+    }
+
+    #[test]
+    fn panel_focus_survives_only_while_the_target_is_available() {
+        use PanelItem::*;
+        let mut shell = Shell::default();
+        shell.parked.resize_with(3, Vec::new);
+        shell.config.tiling.indicator = true;
+        for item in [Activities, Clock, Tiling, Status] {
+            shell.focus.panel = Some(item);
+            shell.panel_interaction(1280, (0, 0), false);
+            assert_eq!(shell.focus.panel, Some(item));
+            shell.panel_interaction(40, (0, 0), false);
+            assert_eq!(shell.focus.panel, (item == Status).then_some(Status));
+        }
+        shell.layout_chooser = Some(0);
+        shell.focus.panel = Some(Tiling);
+        shell.panel_interaction(519, (0, 0), false);
+        assert!(shell.layout_chooser.is_none() && shell.focus.panel.is_none());
+        shell.overview = true;
+        shell.focus.panel = Some(Dash);
+        shell.panel_interaction(1280, (0, 0), false);
+        assert_eq!(shell.focus.panel, Some(Dash));
+        shell.overview = false;
+        shell.panel_interaction(1280, (0, 0), false);
+        assert_eq!(shell.focus.panel, None);
+        shell.panel_hidden = true;
+        shell.focus.panel = Some(Status);
+        assert_eq!(shell.panel_interaction(1280, (1279, 12), true), None);
+        assert_eq!(shell.focus.panel, None);
+    }
+
     #[test]
     fn overview_reuses_settled_scenes_without_hiding_the_shell_layer() {
         let mut shell = Shell::default();

@@ -211,7 +211,14 @@ impl Smallvil {
                 | keysyms::KEY_Right => self.cycle_system(shift || matches!(key, keysyms::KEY_Left | keysyms::KEY_ISO_Left_Tab)),
                 keysyms::KEY_Escape => self.shell.focus.panel = None,
                 keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space | keysyms::KEY_Down => {
-                    self.activate_panel(index);
+                    // A resize may collapse the target between Tab and Enter.
+                    // Consume the activation even if the control disappeared.
+                    let Some((width, _)) = self.banner_output_size() else { return true };
+                    let panel = self.shell.panel_controls(width);
+                    self.shell.reconcile_panel_focus(&panel);
+                    if self.shell.focus.panel.is_some() {
+                        self.activate_panel(index);
+                    }
                     return true;
                 }
                 _ => return false,
