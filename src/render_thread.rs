@@ -730,13 +730,49 @@ impl Render {
             }
         }
         #[cfg(feature = "vulkan")]
-        if scene.osd.is_none() && !self.force_full_composition
+        let indicator = scene.osd.as_ref().and_then(|display| {
+            display.alpha(Instant::now(), scene.animations_enabled).map(|alpha| (display, alpha))
+        });
+        #[cfg(feature = "vulkan")]
+        let indicator_frame = indicator.map(|(display, alpha)| {
+            (display.started, alpha, display.bounds(size, scene.scale))
+        });
+        // Dispatch can publish identical snapshots during the hold. Keep
+        // the fade deadline and the latest snapshot without a redundant flip.
+        #[cfg(feature = "vulkan")]
+        if self.last_osd == indicator_frame && !self.force_full_composition
             && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
             && let Some(client) = &desktop.sampled_client
-            && let Some(presented) = self.backend.present_client(client, size, desktop.view.color)?
+            && let crate::presentation::Graphics::Vulkan(presenter) = &self.backend
+            && presenter.client_unchanged(client, desktop.view.color)
+        {
+            let mut done = Done::default();
+            if track_windows {
+                done.windows = scene.windows.first().map(|(window, _)|
+                    crate::frame_callbacks::visibility::PresentedWindows::Fullscreen(window.clone()));
+            }
+            self.record_skipped(origin, scene.mode, scene.scale, trace_start, trace_start, trace_start, &[], Default::default());
+            if indicator.is_some() {
+                self.retained = Some((desktop, size));
+            }
+            return Ok(done);
+        }
+        #[cfg(feature = "vulkan")]
+        if (scene.osd.is_none() || matches!(self.backend, crate::presentation::Graphics::Vulkan(_)))
+            && !self.force_full_composition
+            && self.stage.allows_direct_scanout(scene.mode) && !self.transitions.active()
+            && let Some(client) = &desktop.sampled_client
+            && (match indicator {
+                Some((display, alpha)) => self.backend.stage_indicator(size, scene.scale, display, alpha)?,
+                None => true,
+            })
+            && let Some(presented) = self.backend.present_client(client,
+                indicator_frame.map(|(_, _, bounds)| bounds), size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
-            let route = if client.backdrop == SampledBackdrop::Letterboxed {
+            let route = if indicator.is_some() {
+                "vulkan-fullscreen-indicator"
+            } else if client.backdrop == SampledBackdrop::Letterboxed {
                 "vulkan-fullscreen-letterbox"
             } else if client.backdrop == SampledBackdrop::Blended {
                 "vulkan-fullscreen-blended"
@@ -758,7 +794,9 @@ impl Render {
             };
             // Returning to shell composition must not reuse the retained GLES
             // picture or its damage history from before this client frame.
+            let was_indicator = self.indicator_presented;
             self.discard_desktop();
+            self.last_osd = indicator_frame;
             self.prepared_clients = Default::default();
             if let Some(blur) = &mut self.blur { blur.clear_previews(); }
             let mut done = Done::default();
@@ -775,6 +813,16 @@ impl Render {
                     eprintln!("Could not write Vulkan fullscreen trace: {error}");
                     self.stop_trace();
                 }
+            }
+            if let Some((display, alpha)) = indicator {
+                if self.trace.is_some() && !was_indicator {
+                    eprintln!("Vulkan indicator foreground presented");
+                }
+                self.indicator_presented = true;
+                let hold = display.hold_until();
+                self.osd_deadline = (alpha == 255 && hold > Instant::now()).then_some(hold);
+                self.animate = self.osd_deadline.is_none();
+                self.retained = Some((desktop, size));
             }
             return Ok(done);
         }

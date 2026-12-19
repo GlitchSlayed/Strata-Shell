@@ -58,7 +58,7 @@ impl SampledLayer {
 
 /// A presented layer's footprint and timeline, without an attachment or SHM
 /// pointer. Holding this across frames must not postpone wl_buffer.release.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct LayerStamp {
     surface: Id,
     attachment: Id,

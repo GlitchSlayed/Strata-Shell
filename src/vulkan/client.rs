@@ -377,6 +377,11 @@ impl ClientCache {
         !self.layer_stamps.is_empty()
     }
 
+    pub fn unchanged(&self, scene: &SampledScene) -> bool {
+        !self.layer_stamps.is_empty()
+            && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
+    }
+
     pub fn changes(&self, scene: &SampledScene) -> (DamageSet, Vec<LayerStamp>) {
         scene.changes(&self.layer_stamps, Region::from_size(scene.output_size))
     }

@@ -557,14 +557,20 @@ pub fn init_output(
                 focus_border,
                 &mut frame.callbacks,
             );
+            // An indicator can be composited over sampled nested layers, never
+            // over a direct scanout candidate or an unrelated shell surface.
+            let indicator_only = allow_sample && matches!(&host, Host::Nested(..))
+                && scene.osd.is_some() && state.shell.panel_hidden
+                && state.shell.panel_only_except_indicator()
+                && state.shell.focus.panel.is_none() && !state.shell.recording;
             let eligible = if (allow_scanout || allow_sample) && fullscreen
-                && scene.shell_layer_empty && !state.capture.recording()
+                && (scene.shell_layer_empty || indicator_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
                 && scene.cycle_border.is_none() && scene.focus_border.is_none()
             {
                 scene.windows.first()
             } else { None };
-            let direct = eligible.filter(|_| allow_scanout && !view.color.active()).and_then(|(win, loc)| {
+            let direct = eligible.filter(|_| scene.shell_layer_empty && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]

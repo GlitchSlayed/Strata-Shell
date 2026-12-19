@@ -249,7 +249,7 @@ impl Sampled {
         target: Destination<'_>,
         view: vk::ImageView,
         client: Option<&[Client<'_>]>,
-        atlas: Option<&super::atlas::Batch>,
+        atlas: Option<(&super::atlas::Batch, vk::Buffer)>,
         color: Option<crate::output_color::OutputColor>,
         preserved: bool,
         repair: &[Region],
@@ -257,6 +257,7 @@ impl Sampled {
         use vk::ImageLayout as Layout;
         let extent = self.extent;
         let area = vk::Rect2D::default().extent(extent);
+        let staging_buffer = slot.staging;
         let data = slot.mapped()?;
         // The reserved tail keeps adjustment instances clear of SHM uploads.
         let mut adjustments = arrayvec::ArrayVec::<_, 2>::new();
@@ -298,8 +299,8 @@ impl Sampled {
         let offset = tail
             .checked_sub(TEXTURE_STRIDE * layers.len())
             .ok_or("missing sample instance")?;
-        if let Some(batch) = atlas {
-            if client.is_some() || batch.end > offset {
+        if let Some((batch, staging)) = atlas {
+            if staging == staging_buffer && (client.is_some() || batch.end > offset) {
                 return Err("atlas overlaps a client or background instance".into());
             }
         }
@@ -323,8 +324,8 @@ impl Sampled {
         for layer in layers {
             layer.prepare(cmd, slot.staging);
         }
-        if let Some(batch) = atlas {
-            batch.prepare(cmd, slot.staging);
+        if let Some((batch, staging)) = atlas {
+            batch.prepare(cmd, staging);
         }
         unsafe {
             device.cmd_pipeline_barrier2(
@@ -361,8 +362,8 @@ impl Sampled {
                     let record = offset + i * TEXTURE_STRIDE;
                     pipeline.draw(cmd, extent, clip, slot.staging, record as u64, 1);
                 }
-                if let Some(batch) = atlas {
-                    batch.draw(&self.over, cmd, extent, clip, slot.staging);
+                if let Some((batch, staging)) = atlas {
+                    batch.draw(&self.over, cmd, extent, clip, staging);
                 }
                 // DamageSet repairs are disjoint. Aged pixels outside these
                 // scissors already carry the previous display adjustment.

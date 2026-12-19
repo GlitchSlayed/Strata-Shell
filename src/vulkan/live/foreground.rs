@@ -16,8 +16,15 @@ pub(super) struct Foreground {
 }
 
 impl Foreground {
-    pub fn begin(&mut self) -> Result<(&mut crate::vulkan::frames::Slot, &atlas::Batch), Error> {
-        let slot = self.frames.begin()?;
+    pub fn begin(
+        &mut self,
+        staging_only: bool,
+    ) -> Result<(&mut crate::vulkan::frames::Slot, &atlas::Batch), Error> {
+        let slot = if staging_only {
+            self.frames.staging()?
+        } else {
+            self.frames.begin()?
+        };
         let range = self.prefix..self.batch.end;
         slot.mapped()?
             .get_mut(range.clone())
@@ -34,7 +41,7 @@ impl Presentation {
         pages: impl Iterator<Item = &'a Page> + Clone,
         alpha: u8,
     ) -> Result<bool, Error> {
-        if !self.sampled || self.client_active || pages.clone().next().is_none() {
+        if !self.sampled || pages.clone().next().is_none() {
             return Ok(false);
         }
         let cap = atlas::capacity(pages.clone())?;

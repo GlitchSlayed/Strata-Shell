@@ -37,6 +37,7 @@ pub(crate) struct Presentation {
     sampled: bool,
     modifiers: Vec<Modifier>,
     client_active: bool,
+    client_indicator: Option<Region>,
     lock_wait: Option<khr::present_wait::Device>,
     lock_id: u64,
     pub renderer: GlesRenderer,
@@ -150,6 +151,7 @@ impl Presentation {
                         sampled,
                         modifiers,
                         client_active: false,
+                        client_indicator: None,
                         lock_wait: confirm_lock.then(|| {
                             khr::present_wait::Device::new(gpu.instance().handle(), &device.0)
                         }),
@@ -404,6 +406,14 @@ impl Presentation {
             .is_some_and(|output| output.size == size && output.stage_current)
     }
 
+    pub(crate) fn client_unchanged(&self, scene: &SampledScene, color: OutputColor) -> bool {
+        self.client_active && self.size() == scene.output_size && self.output.as_ref().is_some_and(|output| {
+            !output.recreate && output.size == scene.output_size
+                && output.presented_color == color.active().then_some(color)
+                && output.clients.unchanged(scene)
+        })
+    }
+
     pub(crate) fn client_active(&self) -> bool {
         self.client_active
     }
@@ -444,6 +454,7 @@ impl Presentation {
         // A client frame replaced the whole swapchain image. Never trust
         // desktop damage from before it, even when returning to a lock layer.
         let full = [Region::from_size(self.output.as_ref().unwrap().size)];
+        self.client_indicator = None;
         let dirty = if std::mem::take(&mut self.client_active) {
             // The last direct draw retired synchronously. Don't strand a
             // fullscreen upload ring on the desktop after the client exits.
@@ -469,6 +480,7 @@ impl Presentation {
     pub(crate) fn present_client(
         &mut self,
         scene: &SampledScene,
+        indicator: Option<Region>,
         size: Size<i32, Physical>,
         color: Option<OutputColor>,
     ) -> Result<bool, Error> {
@@ -493,8 +505,17 @@ impl Presentation {
         else {
             return Ok(false);
         };
-        let (changed, next) = output.clients.changes(scene);
-        self.foreground = None;
+        let (mut changed, next) = output.clients.changes(scene);
+        for area in self.client_indicator.into_iter().chain(indicator) {
+            if let Some(visible) = area.intersection(Region::from_size(size)) {
+                changed.add(visible);
+            }
+        }
+        if indicator.is_none() {
+            self.foreground = None;
+        } else if self.foreground.as_ref().is_none_or(|state| state.submitted) {
+            return Ok(false);
+        }
         let result = self.present_once(changed.as_slice(), Some(client), false, color);
         if let Err(error) = result {
             if error.is::<InvalidShm>() {
@@ -508,6 +529,10 @@ impl Presentation {
         }
         let output = self.output.as_mut().unwrap();
         output.clients.presented(scene, next);
+        self.client_indicator = indicator;
+        if let Some(state) = &mut self.foreground {
+            state.submitted = true;
+        }
         if !self.client_active {
             eprintln!("Vulkan sampled fullscreen client without GLES composition");
             self.client_active = true;
@@ -530,6 +555,13 @@ impl Presentation {
             Some(draw) => {
                 let acquires = std::mem::take(&mut draw.acquires);
                 let (layers, slot) = output.clients.stage(&self.gpu, draw, &mut output.frames)?;
+                if let Some(state) = &mut self.foreground {
+                    // The client slot owns the command and fence. Sprite bytes
+                    // live in a separate buffer until slot.wait below returns.
+                    let (sprites, batch) = state.begin(true)?;
+                    sprites.flush(device)?;
+                    atlas = Some((batch, sprites.staging));
+                }
                 (Some(layers), acquires, slot)
             }
             None => {
@@ -546,8 +578,8 @@ impl Presentation {
                     if confirm || state.submitted {
                         return Err("unexpected foreground at presentation".into());
                     }
-                    let (slot, batch) = state.begin()?;
-                    atlas = Some(batch);
+                    let (slot, batch) = state.begin(false)?;
+                    atlas = Some((batch, slot.staging));
                     slot
                 } else {
                     output.frames.begin()?

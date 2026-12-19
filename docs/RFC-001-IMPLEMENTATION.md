@@ -467,3 +467,13 @@ The volume, microphone and brightness overlays already supply immutable RGBA buf
 Keep the indicator in the GLES target for screenshots and magnification. Use the existing GLES path when the page dimensions disagree, the presenter cannot stage it or the sampled client path is active. When a switcher and an indicator overlap, draw the switcher into the stage and keep the indicator above it.
 
 Use the nested `--bridge` probe for upload counts, exact blended pixels and partial repairs. The `--indicator` fixture drives a mock backlight through the private keyboard and compares the visible overlay and its removal against GLES at five scales. This fixture exercises the shared drawing path through brightness only.
+
+### ADR 053 — Draw indicators over sampled nested fullscreen clients
+
+When the only visible shell element is a media indicator, keep an eligible nested fullscreen client in the sampled path. The client slot supplies acquire waits, the command buffer and the retirement fence. Borrow a separate foreground staging buffer for the immutable atlas and instance records. Flush noncoherent memory on both buffers and retire the client submission before returning either buffer for reuse. This relies on the synchronous fence wait in the nested presenter. An asynchronous presenter would need to track that dependency explicitly.
+
+Draw the client stack and then the indicator in each repair rectangle before the display adjustment. Include the old and new indicator bounds in damage, including the final client-only frame. Keep the desktop snapshot for timed fade updates until the indicator expires. A screenshot still needs the complete GLES target. The next sampled frame reconstructs the client cache. Direct KMS scanout eligibility remains unchanged.
+
+Use the private fullscreen indicator fixture in [Running Strata](RUNNING.md). Check the frame trace for a combined client repaint, partial repairs without another client upload on each side of the capture and a client-only repair on removal. Pixel comparison alone cannot distinguish this path from a successful fallback.
+
+The render worker can receive another snapshot while the indicator is steady. Skip the nested fullscreen submission only when the ordered layer stamps (including commit and attachment), indicator start time, opacity and bounds, display adjustment and output size still match. Preserve the fade wakeup and invalidate this shortcut on swapchain recreation. For the no-capture GTK repaint replay, the original combined path submitted 39–41 frames across the five scales. With unchanged snapshots skipped it submitted 17–18. These are counts from a diagnostic run, with no latency or power conclusions.

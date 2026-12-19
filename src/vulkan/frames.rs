@@ -82,10 +82,22 @@ impl Frames {
         Ok(())
     }
 
+    fn next_index(&mut self) -> Result<usize, Error> {
+        let index = self.next;
+        self.slots[index].wait(&self.device)?;
+        self.next = (index + 1) % self.slots.len();
+        Ok(index)
+    }
+
+    /// Borrow only staging memory for a synchronous submission on another slot.
+    pub fn staging(&mut self) -> Result<&mut Slot, Error> {
+        let index = self.next_index()?;
+        Ok(&mut self.slots[index])
+    }
+
     pub fn begin(&mut self) -> Result<&mut Slot, Error> {
-        let count = self.slots.len();
-        let slot = &mut self.slots[self.next];
-        slot.wait(&self.device)?;
+        let index = self.next_index()?;
+        let slot = &mut self.slots[index];
         // Only this worker records into this pool, after all its commands have retired.
         unsafe {
             self.device
@@ -96,7 +108,6 @@ impl Frames {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-        self.next = (self.next + 1) % count;
         Ok(slot)
     }
 }
@@ -309,6 +320,21 @@ impl Slot {
         }
     }
 
+    pub fn flush(&self, device: &Device) -> Result<(), Error> {
+        unsafe {
+            if !self
+                .memory
+                .memory_properties()
+                .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+            {
+                device.flush_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
+                    .memory(self.memory.memory())
+                    .size(vk::WHOLE_SIZE)])?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn submit(
         &mut self,
         device: &Device,
@@ -323,15 +349,7 @@ impl Slot {
             .signal_semaphore_infos(signal);
         unsafe {
             device.end_command_buffer(self.cmd)?;
-            if !self
-                .memory
-                .memory_properties()
-                .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
-            {
-                device.flush_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
-                    .memory(self.memory.memory())
-                    .size(vk::WHOLE_SIZE)])?;
-            }
+            self.flush(device)?;
             device.queue_submit2(queue, &[submit], self.fence)?;
         }
         self.pending = true;

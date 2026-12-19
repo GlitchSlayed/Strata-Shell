@@ -119,6 +119,9 @@ def main(profile, mode, units):
         raise RuntimeError("Replacement indicator changed bounds")
     if not ImageChops.difference(updated, visible).getbbox():
         raise RuntimeError("Replacement reused stale indicator pixels")
+    before_capture = (profile / "desktop.log").read_text().count("Vulkan indicator foreground presented")
+    if mode == "sampled" and not before_capture:
+        raise RuntimeError("Missing Vulkan indicator")
     saved = screenshot(root, profile)
     if os.environ.get("STRATA_TEST_NIGHT_LIGHT") == "1":
         if updated.getchannel("B").getbbox() or not saved.crop(expected).getchannel("B").getbbox():
@@ -128,9 +131,6 @@ def main(profile, mode, units):
         delta = ImageChops.difference(updated, saved)
     if max(high for _, high in delta.convert("RGB").getextrema()) > 1:
         raise RuntimeError(f"Screenshot differs from replacement at {delta.getbbox()}")
-    if mode == "sampled" and "Vulkan indicator foreground presented" not in (
-            profile / "desktop.log").read_text():
-        raise RuntimeError("Missing Vulkan indicator")
     peak = 0
     for label, image in samples + [("replacement", updated), ("saved", saved)]:
         reference = root / f"indicator-{label}-{units}.png"
@@ -141,15 +141,34 @@ def main(profile, mode, units):
             peak = max(peak, *(high for _, high in delta.getextrema()))
             if peak > 1:
                 raise RuntimeError(f"{label} differs from GLES at {delta.getbbox()} {delta.getextrema()}")
-    before_fade = (profile / "desktop.log").read_text().count("Vulkan indicator foreground presented")
     time.sleep(1.45)
     if mode == "sampled" and (profile / "desktop.log").read_text().count(
-            "Vulkan indicator foreground presented") <= before_fade:
+            "Vulkan indicator foreground presented") <= before_capture:
         raise RuntimeError("Vulkan indicator did not resume after screenshot")
     if ImageChops.difference(capture(root), baseline).getbbox():
         raise RuntimeError("Indicator left stale pixels")
     area = str(width * height)
     rows = submitted(profile)
+    if paint and mode == "sampled":
+        combined = "vulkan-fullscreen-indicator"
+        sequence = rows[start:]
+        capture_index = next((i for i, row in enumerate(sequence)
+                              if row["view"] == "desktop"), None)
+        if capture_index is None:
+            raise RuntimeError("No desktop capture fallback")
+        before = sequence[:capture_index]
+        after = sequence[capture_index + 1:]
+        if not any(r["view"] == combined and r["damage_pixels"] == "1024000"
+                   and int(r["client_shm_uploads"]) > 0 for r in before):
+            raise RuntimeError("Client repaint bypassed the combined submission")
+        for group in (before, after):
+            if not any(r["view"] == combined and r["damage_pixels"] == area
+                       and r["repair_pixels"] == area and r["client_shm_uploads"] == "0"
+                       for r in group):
+                raise RuntimeError("Missing partial combined repair with resident client")
+        if not any(r["view"].startswith("vulkan-fullscreen-") and r["view"] != combined
+                   and r["damage_pixels"] == area for r in after):
+            raise RuntimeError("Missing fullscreen repair on indicator removal")
     frames = [r for r in rows[start:] if r["damage_pixels"] == area]
     if len(frames) < 2 or sum(r["repair_pixels"] == area for r in frames) < 2:
         raise RuntimeError(f"Missing partial indicator redraws for {area} pixels")

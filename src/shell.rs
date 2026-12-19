@@ -341,16 +341,24 @@ impl Shell {
         bounds
     }
     pub fn panel_only(&self) -> bool {
-        !self.overview && !self.quick_open && !self.calendar_open && self.banner().is_none() && self.can_reuse_scene_snapshot()
+        self.osd.is_none() && self.panel_only_except_indicator()
+    }
+
+    pub(crate) fn panel_only_except_indicator(&self) -> bool {
+        !self.overview && !self.quick_open && !self.calendar_open && self.banner().is_none() && self.reusable_except_indicator()
     }
 
     /// Overview layout and panel popovers publish their changes with the shell raster.
     /// Active manipulations still take the full scene path while their targets settle.
     pub fn can_reuse_scene_snapshot(&self) -> bool {
+        self.osd.is_none() && self.reusable_except_indicator()
+    }
+
+    fn reusable_except_indicator(&self) -> bool {
         self.preview_drag.is_none() && self.grid_press.is_none() && self.folder_edit.is_none()
             && self.run_dialog.is_none() && self.switcher.is_none() && self.window_menu.is_none()
             && self.app_menu.is_none() && self.layout_chooser.is_none() && self.capture_ui.is_none()
-            && !self.screen_keyboard.visible && self.osd.is_none() && self.tiling_preview == Default::default()
+            && !self.screen_keyboard.visible && self.tiling_preview == Default::default()
     }
 
     pub fn unobstructed_picker(&self) -> bool {
