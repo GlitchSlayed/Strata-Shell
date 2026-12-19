@@ -7,7 +7,8 @@ pub(super) struct Pyramid {
     // upper rows reachable from the panel and its sampling footprint.
     sizes: Vec<vk::Extent2D>,
     levels: Vec<Source>,
-    fractional: Option<Source>,
+    fractional: Vec<Option<Source>>,
+    pipeline: Pipeline,
 }
 
 impl Pyramid {
@@ -16,8 +17,10 @@ impl Pyramid {
         device: &Device,
         strip: vk::Extent2D,
         count: usize,
-        height: i32,
+        panel: &PanelBlur,
+        layout: vk::DescriptorSetLayout,
     ) -> Result<Self, Error> {
+        let height = panel.output_height;
         let mut full = vk::Extent2D {
             height: height as u32,
             ..strip
@@ -38,28 +41,62 @@ impl Pyramid {
             sizes.push(full);
         }
         // The first return pass still needs its destination's original pixels.
-        let fractional = if count > 1 {
-            Some(allocate(levels[count - 2].extent)?)
-        } else {
-            None
-        };
+        let fractional = levels
+            .iter()
+            .take(count.saturating_sub(1))
+            .enumerate()
+            .map(|(i, level)| {
+                panel
+                    .pyramid_depths()
+                    .any(|depth| depth == i + 2)
+                    .then(|| allocate(level.extent))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
+            pipeline: Pipeline::kawase(device, vk::Format::R8G8B8A8_UNORM, layout)?,
             sizes,
             levels,
             fractional,
         })
     }
 
-    pub(super) fn matches(&self, count: usize, height: i32) -> bool {
-        self.levels.len() == count && self.sizes[0].height == height as u32
+    pub(super) fn matches(&self, count: usize, panel: &PanelBlur) -> bool {
+        self.levels.len() == count
+            && self.sizes[0].height == panel.output_height as u32
+            && panel
+                .pyramid_depths()
+                .all(|depth| depth < 2 || self.fractional[depth - 2].is_some())
     }
 
-    pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur, rows: i32) {
-        let (count, blend) = panel.pyramid().unwrap();
+    pub(super) fn pack(
+        &self,
+        records: &mut [u8],
+        panel: &PanelBlur,
+        rows: i32,
+        stage: Option<&crate::effects::PanelKawase>,
+        last: bool,
+    ) {
+        let (count, blend) = stage
+            .map(|p| (p.levels, p.blend))
+            .or_else(|| panel.pyramid())
+            .unwrap();
         for (i, record) in records.chunks_exact_mut(TEXTURE_STRIDE).enumerate() {
             let down = i < count;
-            let dst = if down { i + 1 } else { 2 * count - 1 - i };
-            let from = self.sizes[if down { dst - 1 } else { dst + 1 }];
+            let dst = if count == 0 {
+                0
+            } else if down {
+                i + 1
+            } else {
+                2 * count - 1 - i
+            };
+            let from = self.sizes[if count == 0 {
+                0
+            } else if down {
+                dst - 1
+            } else {
+                dst + 1
+            }];
             let to = self.sizes[dst];
             let step = if down {
                 1.
@@ -69,20 +106,27 @@ impl Pyramid {
                 0.5
             };
             let fraction = if i == count { blend } else { 1. };
-            let radii = if dst == 0 && panel.effects.is_empty() {
+            let radii = if dst == 0 && last {
                 panel.radii
             } else {
                 [0.; 2]
             };
-            let height = if dst == 0 {
+            let mut params = [-1., 0., 0., 0.];
+            let mut height = if dst == 0 {
                 rows as f32
             } else {
                 to.height as f32
             };
+            if dst == 0
+                && let Some(p) = stage
+            {
+                params = [p.brightness, p.opacity, p.radii[0], p.radii[1]];
+                height = panel.height as f32;
+            }
             crate::vulkan::quad::pack(
                 record,
                 [
-                    [-1., -1., 1., 1.],
+                    params,
                     [
                         from.width as f32 / to.width as f32,
                         from.height as f32 / to.height as f32,
@@ -99,12 +143,13 @@ impl Pyramid {
         &self,
         device: &Device,
         cmd: vk::CommandBuffer,
-        pipeline: &Pipeline,
+        count: usize,
         raw: &Source,
         output: &Source,
         buffer: vk::Buffer,
         start: usize,
     ) {
+        let pipeline = &self.pipeline;
         let mut offset = start;
         let mut pass = |src: &Source, original: &Source, dst: &Source| {
             let clip = vk::Rect2D::default().extent(dst.extent);
@@ -115,12 +160,15 @@ impl Pyramid {
             offset += TEXTURE_STRIDE;
         };
         let mut input = raw;
-        for level in &self.levels {
+        let levels = &self.levels[..count];
+        for level in levels {
             pass(input, input, level);
             input = level;
         }
-        let mut spare = self.fractional.as_ref();
-        for parent in self.levels.iter().rev().skip(1) {
+        let mut spare = count
+            .checked_sub(2)
+            .map(|i| self.fractional[i].as_ref().unwrap());
+        for parent in levels.iter().rev().skip(1) {
             if let Some(dst) = spare.take() {
                 pass(input, parent, dst);
                 input = dst;

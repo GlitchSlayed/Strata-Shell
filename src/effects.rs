@@ -212,7 +212,17 @@ fn pipeline(config: &Config, target: BlurTarget) -> Pipeline<'_> {
 // Extract the ordered passes before calculating the input footprint. A
 // pixelize stage expands to the same two passes as the GLES pipeline.
 #[derive(Clone, PartialEq)]
+pub(crate) struct PanelKawase {
+    pub levels: usize,
+    pub blend: f32,
+    pub brightness: f32,
+    pub opacity: f32,
+    pub radii: [f32; 2],
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) enum PanelEffect {
+    Kawase(PanelKawase),
     Noise(crate::pipeline::Noise),
     Derivative(crate::pipeline::Derivative),
     Corner([f32; 2]),
@@ -234,6 +244,17 @@ pub(crate) fn panel_filter(config: &Config, scale: f32) -> Option<(BlurMethod, f
     let mut stages = Vec::new();
     for stage in pipe.active() {
         let pass = match stage {
+            Stage::DualKawaseBlur(p) => {
+                let (levels, blend) = if p.unscaled_radius > 0. && p.opacity_factor > 0. {
+                    crate::kawase::configuration(p.unscaled_radius * scale)
+                } else { (0, 1.) };
+                let radius = if p.rounded() { p.corner_radius * scale } else { 0. };
+                PanelEffect::Kawase(PanelKawase {
+                    levels, blend, brightness: p.brightness, opacity: p.opacity_factor,
+                    radii: [if p.corners_top { radius } else { 0. },
+                            if p.corners_bottom { radius } else { 0. }],
+                })
+            }
             Stage::Noise(p) => PanelEffect::Noise(p.clone()),
             Stage::Derivative(p) => PanelEffect::Derivative(p.clone()),
             Stage::Corner(p) => {

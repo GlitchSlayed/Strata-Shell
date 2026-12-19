@@ -191,12 +191,25 @@ impl PanelBlur {
             .then(|| crate::kawase::configuration(self.radius))
     }
 
+    // A zero-level effect still runs the brightness, opacity and mask pass.
+    pub fn pyramid_depths(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pyramid().map(|(levels, _)| levels).into_iter()
+            .chain(self.effects.iter().filter_map(|stage| match stage {
+                crate::effects::PanelEffect::Kawase(p) => Some(p.levels),
+                _ => None,
+            }))
+    }
+
+    fn pyramid_halo(levels: usize) -> i32 {
+        if levels == 0 { 0 } else { 6 * (1 << levels.min(Self::MAX_LEVELS)) }
+    }
+
     // Each downsample reads one adjacent texel plus linear interpolation.
     // The return path reads half a texel plus interpolation at each level.
     // Bound their combined support in output pixels, including odd extents.
     pub fn footprint(&self) -> f32 {
         match self.pyramid() {
-            Some((levels, _)) => (6 * (1 << levels.min(Self::MAX_LEVELS))) as f32,
+            Some((levels, _)) => Self::pyramid_halo(levels) as f32,
             None => self.radius,
         }
     }
@@ -206,7 +219,9 @@ impl PanelBlur {
     pub fn local_halo(&self) -> Option<i32> {
         let mut halo = 0;
         for stage in &self.effects {
-            if matches!(stage, crate::effects::PanelEffect::Derivative(_)) {
+            if let crate::effects::PanelEffect::Kawase(p) = stage {
+                halo += Self::pyramid_halo(p.levels);
+            } else if matches!(stage, crate::effects::PanelEffect::Derivative(_)) {
                 halo += 1;
             } else if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
                 if !compact { return None; }
@@ -217,12 +232,14 @@ impl PanelBlur {
     }
 
     // Resolve dependencies backwards in GLES bottom-origin pixel coordinates.
-    // Entry zero is the Gaussian output, followed by each stage's output.
+    // Entry zero is the base filter output, followed by each stage's output.
     pub fn pass_heights(&self) -> Vec<i32> {
         let mut rows = self.height;
         let mut heights = vec![rows; self.effects.len() + 1];
         for (i, stage) in self.effects.iter().enumerate().rev() {
-            if let crate::effects::PanelEffect::Derivative(p) = stage {
+            if let crate::effects::PanelEffect::Kawase(p) = stage {
+                rows = (rows + Self::pyramid_halo(p.levels)).min(self.output_height);
+            } else if let crate::effects::PanelEffect::Derivative(p) = stage {
                 // The forward difference only samples above and to the right.
                 if p.operation != 0 { rows = (rows + 1).min(self.output_height); }
             } else if let crate::effects::PanelEffect::Scale { factor, mode, compact, .. } = stage {
@@ -367,7 +384,7 @@ impl ClientScene {
 impl SampledScene {
     const LAYER_LIMIT: usize = 16;
     // Reserve a background, two filter passes, effects and their composite in addition to client layers.
-    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * (PanelBlur::MAX_LEVELS + crate::effects::PANEL_EFFECT_LIMIT);
+    pub(crate) const INSTANCE_LIMIT: usize = Self::LAYER_LIMIT + 2 + 2 * PanelBlur::MAX_LEVELS * (1 + crate::effects::PANEL_EFFECT_LIMIT);
 
     pub(crate) fn staged(&self) -> impl Iterator<Item = &SampledLayer> {
         self.layers.iter().filter(|layer| layer.staged())

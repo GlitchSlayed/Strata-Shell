@@ -573,3 +573,9 @@ A profile corner stage applies its own scaled top and bottom radii at its positi
 Use the GLES radius-to-variance calculation for the base Dual Kawase method. Allocate the upper strip at each rounded-up half resolution and derive sampling coordinates from the full level extents. Include a conservative six coarsest-level texels of support in allocation and damage. Keep the unfiltered parent readable for the first fractional return pass, then reuse earlier levels after their last read. A single-level pyramid blends against the raw strip. Zero radius uses the zero-offset Gaussian path. Ordered Dual Kawase effect stages with their own brightness, masks and opacity still require ordinary composition.
 
 Noise uses bottom-origin output pixel centers so its pattern remains stationary across partial repairs. The wallpaper destination follows the rounded physical workspace edges before viewport clipping, matching Smithay at fractional scales. The decoded canvas continues to use the actual viewport size.
+
+### ADR 069 — Reuse pyramid levels across ordered Dual Kawase effects
+
+A panel can apply ordered Dual Kawase stages after either base filter. Extract each stage's scaled radius, fractional blend, brightness, opacity and corner radii. Walk backward through the stages to include the combined sampling footprint in the strip and damage calculation. Reserve space for the configured pass limit, including a single output pass for zero-radius effects.
+
+Use one pyramid per output sized to the deepest request. Allocate an additional parent-sized image only for depths that need a fractional return pass. Preserve the current input until the last upsample resolves brightness and opacity, adds the profile dither and applies the profile mask. Exchange the two strip images once per completed stage. The independent panel silhouette is applied at the end.

@@ -15,7 +15,11 @@ fn compile(name: &str) {
     use naga::{back::spv, valid};
     let path = format!("src/vulkan/{name}.wgsl");
     println!("cargo:rerun-if-changed={path}");
-    let source = std::fs::read_to_string(&path).unwrap();
+    let mut source = std::fs::read_to_string(&path).unwrap();
+    if matches!(name, "panel_effect" | "kawase") {
+        println!("cargo:rerun-if-changed=src/vulkan/corner_mask.wgsl");
+        source.push_str(include_str!("src/vulkan/corner_mask.wgsl"));
+    }
     let module = naga::front::wgsl::parse_str(&source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
     let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())

@@ -13,7 +13,7 @@ pub(in crate::vulkan) struct Band {
     horizontal: Source,
     texture: Pipeline,
     solid: Pipeline,
-    filter: Pipeline,
+    gaussian: Option<Pipeline>,
     effect: Pipeline,
 }
 
@@ -25,22 +25,24 @@ impl Band {
     pub(in crate::vulkan) fn matches(
         &self,
         size: vk::Extent2D,
-        levels: usize,
-        height: i32,
+        levels: Option<usize>,
+        panel: &PanelBlur,
     ) -> bool {
         self.extent() == size
-            && self
-                .pyramid
-                .as_ref()
-                .map_or(levels == 0, |p| p.matches(levels, height))
+            && self.gaussian.is_some() == panel.pyramid().is_none()
+            && match (&self.pyramid, levels) {
+                (Some(p), Some(count)) => p.matches(count, panel),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     pub(in crate::vulkan) fn new(
         gpu: &PhysicalDevice,
         device: &Device,
         size: vk::Extent2D,
-        levels: usize,
-        height: i32,
+        levels: Option<usize>,
+        panel: &PanelBlur,
     ) -> Result<Self, Error> {
         let format = vk::Format::R8G8B8A8_UNORM;
         let raw = Source::attachment(gpu, device, size, format)?;
@@ -49,14 +51,14 @@ impl Band {
             texture: Pipeline::sampled(device, format, raw.layout, Blend::Over)?,
             solid: Pipeline::solid(device, format)?,
             effect: Pipeline::panel_effect(device, format, raw.layout)?,
-            pyramid: (levels > 0)
-                .then(|| pyramid::Pyramid::new(gpu, device, size, levels, height))
+            pyramid: levels
+                .map(|count| pyramid::Pyramid::new(gpu, device, size, count, panel, raw.layout))
                 .transpose()?,
-            filter: if levels > 0 {
-                Pipeline::kawase(device, format, raw.layout)?
-            } else {
-                Pipeline::gaussian(device, format, raw.layout, Blend::Replace)?
-            },
+            gaussian: panel
+                .pyramid()
+                .is_none()
+                .then(|| Pipeline::gaussian(device, format, raw.layout, Blend::Replace))
+                .transpose()?,
             horizontal: Source::attachment(gpu, device, size, format)?,
             raw,
         })
@@ -69,7 +71,7 @@ impl Band {
     // Gaussian ends in raw, Kawase preserves raw for its fractional blend.
     // Every subsequent stage exchanges the two image roles.
     fn images(&self, index: usize) -> (&Source, &Source) {
-        if index % 2 == usize::from(self.pyramid.is_some()) {
+        if index % 2 == usize::from(self.gaussian.is_none()) {
             (&self.raw, &self.horizontal)
         } else {
             (&self.horizontal, &self.raw)
@@ -90,20 +92,35 @@ impl Band {
 
     pub(super) fn pack(&self, records: &mut [u8], panel: &PanelBlur, heights: &[i32]) {
         let (base, stages) = records.split_at_mut(base_passes(panel) * TEXTURE_STRIDE);
-        if let Some(pyramid) = &self.pyramid {
-            pyramid.pack(base, panel, heights[0]);
+        if self.gaussian.is_none() {
+            self.pyramid.as_ref().unwrap().pack(
+                base,
+                panel,
+                heights[0],
+                None,
+                panel.effects.is_empty(),
+            );
         } else {
             let (horizontal, vertical) = base.split_at_mut(TEXTURE_STRIDE);
             pack(horizontal, self.extent(), panel, None);
             pack(vertical, self.extent(), panel, Some(heights[0]));
         }
-        for (i, (record, stage)) in stages
-            .chunks_exact_mut(TEXTURE_STRIDE)
-            .zip(panel.effects.iter())
-            .enumerate()
-        {
+        let mut remaining = stages;
+        for (i, stage) in panel.effects.iter().enumerate() {
             use crate::effects::PanelEffect;
+            let (record, rest) = remaining.split_at_mut(stage_bytes(stage));
+            remaining = rest;
             let (params, control) = match stage {
+                PanelEffect::Kawase(p) => {
+                    self.pyramid.as_ref().unwrap().pack(
+                        record,
+                        panel,
+                        heights[i + 1],
+                        Some(p),
+                        i + 1 == panel.effects.len(),
+                    );
+                    continue;
+                }
                 PanelEffect::Noise(p) => (
                     [p.lightness, panel.output_height as f32, 0., 0.],
                     [8., p.noise * p.opacity_factor, 0., 0.],
@@ -204,25 +221,25 @@ impl Band {
                 );
             }
         });
-        if let Some(pyramid) = &self.pyramid {
-            pyramid.record(
+        if let Some((count, _)) = panel.pyramid() {
+            self.pyramid.as_ref().unwrap().record(
                 device,
                 cmd,
-                &self.filter,
+                count,
                 &self.raw,
                 &self.horizontal,
                 buffer,
                 start,
             );
         } else {
+            let filter = self.gaussian.as_ref().unwrap();
             render(device, cmd, &self.horizontal, || {
-                self.filter.bind_source(cmd, self.raw.set);
-                self.filter
-                    .draw(cmd, self.extent(), clip, buffer, start as u64, 1);
+                filter.bind_source(cmd, self.raw.set);
+                filter.draw(cmd, self.extent(), clip, buffer, start as u64, 1);
             });
             render(device, cmd, &self.raw, || {
-                self.filter.bind_source(cmd, self.horizontal.set);
-                self.filter.draw(
+                filter.bind_source(cmd, self.horizontal.set);
+                filter.draw(
                     cmd,
                     self.extent(),
                     clip,
@@ -232,9 +249,23 @@ impl Band {
                 );
             });
         }
-        let base = base_passes(panel);
-        for i in 0..panel.effects.len() {
+        let mut cursor = start + base_passes(panel) * TEXTURE_STRIDE;
+        for (i, stage) in panel.effects.iter().enumerate() {
             let (input, output) = self.images(i);
+            let stage_offset = cursor;
+            cursor += stage_bytes(stage);
+            if let crate::effects::PanelEffect::Kawase(p) = stage {
+                self.pyramid.as_ref().unwrap().record(
+                    device,
+                    cmd,
+                    p.levels,
+                    input,
+                    output,
+                    buffer,
+                    stage_offset,
+                );
+                continue;
+            }
             let mut panel_clip = clip;
             panel_clip.extent.height = heights[i + 1] as u32;
             render(device, cmd, output, || {
@@ -244,7 +275,7 @@ impl Band {
                     self.extent(),
                     panel_clip,
                     buffer,
-                    (start + (i + base) * TEXTURE_STRIDE) as u64,
+                    stage_offset as u64,
                     1,
                 );
             });
@@ -256,8 +287,15 @@ fn base_passes(panel: &PanelBlur) -> usize {
     panel.pyramid().map_or(2, |(levels, _)| 2 * levels)
 }
 
+fn stage_bytes(stage: &crate::effects::PanelEffect) -> usize {
+    match stage {
+        crate::effects::PanelEffect::Kawase(p) => (2 * p.levels).max(1) * TEXTURE_STRIDE,
+        _ => TEXTURE_STRIDE,
+    }
+}
+
 pub(super) fn bytes(panel: &PanelBlur) -> usize {
-    (base_passes(panel) + panel.effects.len()) * TEXTURE_STRIDE
+    base_passes(panel) * TEXTURE_STRIDE + panel.effects.iter().map(stage_bytes).sum::<usize>()
 }
 
 fn pack(record: &mut [u8], output: vk::Extent2D, panel: &PanelBlur, rows: Option<i32>) {
