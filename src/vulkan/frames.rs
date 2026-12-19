@@ -35,7 +35,7 @@ impl Frames {
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
-        Self::with_staging(gpu, device, family, capacity, MemoryLocation::CpuToGpu)
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::CpuToGpu, 2)
     }
 
     /// A CPU pixel walk over write-combined upload memory can stall the
@@ -46,7 +46,16 @@ impl Frames {
         family: u32,
         capacity: usize,
     ) -> Result<Self, Error> {
-        Self::with_staging(gpu, device, family, capacity, MemoryLocation::GpuToCpu)
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::GpuToCpu, 2)
+    }
+
+    pub fn single_upload(
+        gpu: &PhysicalDevice,
+        device: &Device,
+        family: u32,
+        capacity: usize,
+    ) -> Result<Self, Error> {
+        Self::with_staging(gpu, device, family, capacity, MemoryLocation::CpuToGpu, 1)
     }
 
     fn with_staging(
@@ -55,15 +64,16 @@ impl Frames {
         family: u32,
         capacity: usize,
         location: MemoryLocation,
+        count: usize,
     ) -> Result<Self, Error> {
         let allocator = super::allocator(gpu, device)?;
         let mut frames = Self {
             device: device.clone(),
             allocator,
-            slots: Vec::with_capacity(2),
+            slots: Vec::with_capacity(count),
             next: 0,
         };
-        for _ in 0..2 {
+        for _ in 0..count {
             frames.slots.push(Slot::new(
                 device,
                 &mut frames.allocator,

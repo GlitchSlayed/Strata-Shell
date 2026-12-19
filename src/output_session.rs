@@ -570,20 +570,18 @@ pub fn init_output(
                 && !scene.panel_blur_visible() && scene.weather.is_none()
                 && !matches!(scene.panel_surface, crate::config::PanelSurface::Gradient(_))
                 && !state.shell.recording && state.shell.power_menu.is_none();
-            let eligible = if (allow_scanout || allow_sample)
+            let eligible = (allow_scanout || allow_sample)
                 && (fullscreen || panel_only || (allow_sample && !primary))
                 && scene.tiling == Default::default()
                 && (scene.shell_layer_empty || indicator_only || panel_only) && !state.capture.recording()
                 && capture.is_none() && workspace_motion.is_none() && view.magnification == 1.
-                && scene.cycle_border.is_none() && scene.focus_border.is_none()
-            {
-                scene.windows.first()
-            } else { None };
-            let direct = eligible.filter(|_| fullscreen && scene.shell_layer_empty && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
+                && scene.cycle_border.is_none() && scene.focus_border.is_none();
+            let direct = scene.windows.first().filter(|_| eligible && fullscreen && scene.shell_layer_empty
+                && allow_scanout && !view.color.active()).and_then(|(win, loc)| {
                 crate::kms::native::Candidate::window(win, *loc, logical, size, scale)
             });
             #[cfg(feature = "vulkan")]
-            let sampled_client = eligible.filter(|_| allow_sample).and_then(|(win, loc)| {
+            let sampled_client = (eligible && allow_sample).then_some(()).and_then(|_| {
                 if !fullscreen {
                     let panel = if panel_only {
                         let raster = buffer.as_ref()?.memory().size();
@@ -593,6 +591,7 @@ pub fn init_output(
                         &scene.windows, logical, size, scale, scene.fullscreen_backdrop, panel,
                     );
                 }
+                let (win, loc) = scene.windows.first()?;
                 // Match the normal desktop scene: a sole fullscreen stack
                 // omits wallpaper and clears to black beneath its surfaces.
                 let black = scene.fullscreen_backdrop && scene.windows.len() == 1

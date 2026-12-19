@@ -143,6 +143,7 @@ pub(super) fn layer_sample(layer: &crate::client_scene::SampledLayer) -> Sample 
 
 pub(super) enum Client<'a> {
     Prime(&'a Source, Sample),
+    Wallpaper(&'a Source, Sample, Option<vk::Buffer>),
     Shm(&'a LayerTexture),
     Solid([f32; 4], Sample),
 }
@@ -166,7 +167,7 @@ impl Client<'_> {
 
     fn source(&self) -> Option<&Source> {
         match self {
-            Self::Prime(source, _) => Some(source),
+            Self::Prime(source, _) | Self::Wallpaper(source, ..) => Some(source),
             Self::Shm(layer) => Some(&layer.source),
             Self::Solid(..) => None,
         }
@@ -174,7 +175,7 @@ impl Client<'_> {
 
     fn sample(&self) -> Sample {
         match self {
-            Self::Prime(_, sample) | Self::Solid(_, sample) => *sample,
+            Self::Prime(_, sample) | Self::Wallpaper(_, sample, _) | Self::Solid(_, sample) => *sample,
             Self::Shm(layer) => layer.sample,
         }
     }
@@ -196,7 +197,8 @@ impl Client<'_> {
     fn prepare(&self, cmd: vk::CommandBuffer, staging: vk::Buffer) {
         match self {
             Self::Prime(source, _) => source.prepare(cmd, staging),
-            Self::Solid(..) => {}
+            Self::Wallpaper(source, _, Some(upload)) => source.prepare(cmd, *upload),
+            Self::Wallpaper(_, _, None) | Self::Solid(..) => {}
             Self::Shm(layer) => {
                 // An unchanged staged texture stays in shader-read layout.
                 if let Some(rect) = layer.upload {

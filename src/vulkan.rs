@@ -29,6 +29,7 @@ mod scanout;
 pub(crate) use scanout::NativeOutput;
 mod texture;
 mod upload;
+mod wallpaper;
 
 type Error = Box<dyn std::error::Error>;
 

@@ -37,6 +37,7 @@ pub(crate) struct Presentation {
     sampled: bool,
     modifiers: Vec<Modifier>,
     client_active: bool,
+    reported_fullscreen: bool,
     client_indicator: Option<Region>,
     lock_wait: Option<khr::present_wait::Device>,
     lock_id: u64,
@@ -151,6 +152,7 @@ impl Presentation {
                         sampled,
                         modifiers,
                         client_active: false,
+                        reported_fullscreen: false,
                         client_indicator: None,
                         lock_wait: confirm_lock.then(|| {
                             khr::present_wait::Device::new(gpu.instance().handle(), &device.0)
@@ -459,7 +461,7 @@ impl Presentation {
             // The last direct draw retired synchronously. Don't strand a
             // fullscreen upload ring on the desktop after the client exits.
             let output = self.output.as_mut().unwrap();
-            output.clients = ClientCache::default();
+            output.clients.leave_stack();
             &full[..]
         } else {
             dirty
@@ -528,9 +530,10 @@ impl Presentation {
         if let Some(state) = &mut self.foreground {
             state.submitted = true;
         }
-        if !self.client_active {
+        self.client_active = true;
+        if !self.reported_fullscreen && scene.fullscreen {
             eprintln!("Vulkan sampled fullscreen client without GLES composition");
-            self.client_active = true;
+            self.reported_fullscreen = true;
         }
         Ok(true)
     }

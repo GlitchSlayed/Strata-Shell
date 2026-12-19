@@ -25,12 +25,14 @@ pub(super) struct ClientDraw<'a> {
 }
 
 impl ClientDraw<'_> {
-    fn layers<'a>(&'a self, staged: &'a [LayerTexture]) -> Result<Vec<Client<'a>>, Error> {
+    fn layers<'a>(&'a self, staged: &'a [LayerTexture], wallpaper: Option<&'a super::wallpaper::Wallpaper>) -> Result<Vec<Client<'a>>, Error> {
         let mut imported = self.sources.iter();
         let mut staged = staged.iter();
         let black = self.scene.backdrop != SampledBackdrop::Replaced;
         let mut layers = Vec::with_capacity(self.scene.layers.len() + usize::from(black));
-        if black {
+        if self.scene.backdrop == SampledBackdrop::Wallpaper {
+            layers.push(wallpaper.ok_or("missing Vulkan wallpaper")?.layer());
+        } else if black {
             layers.push(Client::black(self.scene.output_size));
         }
         for layer in &self.scene.layers {
@@ -126,6 +128,8 @@ fn fullscreen_shm_staging_is_bounded_and_checked() {
 pub(super) struct ClientCache {
     shm: Option<ShmUpload>,
     layer_stamps: Vec<LayerStamp>,
+    wallpaper: Option<super::wallpaper::Wallpaper>,
+    presented_wallpaper: Option<crate::wallpaper::Background>,
     panel: Option<(Region, u64)>,
     pub upload: Upload,
 }
@@ -227,6 +231,19 @@ impl ClientCache {
             sources.push(source);
             acquires.push(fd);
         }
+        if let Some(key) = &scene.wallpaper
+            && self.wallpaper.as_ref().is_none_or(|paper| &paper.key != key)
+        {
+            match super::wallpaper::Wallpaper::new(gpu, device, family, key) {
+                Ok(paper) => self.wallpaper = Some(paper),
+                Err(error) if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) =>
+                    return Err(error),
+                Err(error) => {
+                    eprintln!("Vulkan wallpaper unavailable, using GLES: {error}");
+                    return Ok(None);
+                }
+            }
+        }
         let draw = ClientDraw {
             scene,
             sources,
@@ -316,7 +333,7 @@ impl ClientCache {
         frames: &'a mut Frames,
     ) -> Result<(Vec<Client<'a>>, &'a mut Slot), Error> {
         if draw.scene.staged().next().is_none() {
-            return Ok((draw.layers(&[])?, frames.begin()?));
+            return Ok((draw.layers(&[], self.wallpaper.as_ref())?, frames.begin()?));
         }
         let scene = draw.scene;
         let upload = self.shm.as_mut().ok_or(InvalidShm)?;
@@ -371,15 +388,26 @@ impl ClientCache {
             self.upload.calls += 1;
             self.upload.bytes += bytes;
         }
-        Ok((draw.layers(&upload.textures)?, slot))
+        Ok((draw.layers(&upload.textures, self.wallpaper.as_ref())?, slot))
+    }
+
+    pub fn leave_stack(&mut self) {
+        // The background owns no client attachments and can survive a popup.
+        self.shm = None;
+        if self.wallpaper.as_ref().is_some_and(|paper| paper.pending_upload()) {
+            self.wallpaper = None;
+        }
+        self.layer_stamps.clear();
+        self.panel = None;
+        self.presented_wallpaper = None;
     }
 
     pub fn active(&self) -> bool {
-        !self.layer_stamps.is_empty()
+        !self.layer_stamps.is_empty() || self.presented_wallpaper.is_some()
     }
 
     pub fn unchanged(&self, scene: &SampledScene) -> bool {
-        !self.layer_stamps.is_empty() && self.panel == scene.panel
+        self.active() && self.panel == scene.panel && self.presented_wallpaper == scene.wallpaper
             && scene.layers.iter().map(LayerStamp::from).eq(self.layer_stamps.iter().cloned())
     }
 
@@ -391,6 +419,9 @@ impl ClientCache {
     ) -> (DamageSet, Vec<LayerStamp>) {
         let output = Region::from_size(scene.output_size);
         let (mut damage, next) = scene.changes(&self.layer_stamps, output);
+        if scene.wallpaper != self.presented_wallpaper {
+            damage = output.into();
+        }
         // A stationary indicator may fade. A matching panel revision is
         // immutable and only needs replay inside existing repair scissors.
         if scene.panel.is_none() || self.panel != scene.panel || previous != foreground {
@@ -416,6 +447,10 @@ impl ClientCache {
                 texture.previous = Some(index);
             }
         }
+        if scene.wallpaper.is_some() && let Some(paper) = &mut self.wallpaper {
+            paper.presented();
+        }
+        self.presented_wallpaper.clone_from(&scene.wallpaper);
         self.panel = scene.panel;
         self.layer_stamps = next;
     }

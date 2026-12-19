@@ -35,7 +35,7 @@ impl NativeOutput {
     }
 
     pub(crate) fn leave_client(&mut self) {
-        self.clients = Default::default();
+        self.clients.leave_stack();
         self.client_color = None;
         self.client_indicator = None;
     }

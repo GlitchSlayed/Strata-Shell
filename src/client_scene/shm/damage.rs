@@ -121,7 +121,9 @@ impl SampledScene {
         // upload cache below the compositor needs to distinguish their storage.
         let layers = self.layers.iter();
         let next: Vec<_> = layers.clone().map(LayerStamp::from).collect();
-        if previous.is_empty() {
+        // An empty stack can still be a valid, already presented wallpaper.
+        // ClientCache invalidates the output on a background change.
+        if previous.is_empty() && self.wallpaper.is_none() {
             return (output.into(), next);
         }
         let mut result = Projection::remap(previous, &next, output);

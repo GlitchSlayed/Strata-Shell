@@ -699,6 +699,26 @@ impl Render {
     ) -> Result<Done, Error> {
         let trace_start = self.trace.as_ref().map(|_| Instant::now());
         let scene = &desktop.scene;
+        #[cfg(feature = "vulkan")]
+        if let Some(client) = &mut desktop.sampled_client
+            && client.backdrop == crate::client_scene::SampledBackdrop::Wallpaper
+        {
+            // A maximized window may leave only an opaque panel exposed.
+            // Prove that on the worker before skipping the wallpaper upload.
+            if client.panel_covers_gap && desktop.buffer.as_ref().is_some_and(|buffer| {
+                self.opaque_panel_revision == Some(scene.revision)
+                    || buffer.memory().chunks_exact(4).all(|p| p[3] == 255)
+            }) {
+                client.backdrop = crate::client_scene::SampledBackdrop::Blended;
+            } else {
+                client.wallpaper = Some(crate::wallpaper::Background {
+                    selection: scene.wallpaper.clone(),
+                    light: scene.config.light,
+                    viewport: size.into(),
+                    logical: scene.logical,
+                });
+            }
+        }
         if let Some(next) = desktop.transitions.take() {
             self.transitions = next;
         }
@@ -785,13 +805,8 @@ impl Render {
             && (match (indicator, client.panel, desktop.buffer.as_ref()) {
                 (Some((display, alpha)), None, _) =>
                     self.backend.stage_indicator(size, scene.scale, display, alpha)?,
-                (None, Some((bounds, revision)), Some(buffer)) => {
-                    // The last successful submission already proved opacity
-                    // for this immutable revision. Do not rescan on client damage.
-                    (!client.needs_opaque_panel || self.opaque_panel_revision == Some(revision)
-                        || buffer.memory().chunks_exact(4).all(|p| p[3] == 255))
-                        && self.backend.stage_panel(size, buffer, bounds)?
-                }
+                (None, Some((bounds, _)), Some(buffer)) =>
+                    self.backend.stage_panel(size, buffer, bounds)?,
                 (None, None, _) => true,
                 _ => false,
             })
@@ -799,9 +814,11 @@ impl Render {
                 client.panel.map(|p| p.0).or(indicator_frame.map(|(_, _, bounds)| bounds)), size, desktop.view.color)?
         {
             use crate::client_scene::SampledBackdrop;
-            let route = if client.panel.is_some() {
+            let route = if client.wallpaper.is_some() {
+                "vulkan-wallpaper-stack"
+            } else if client.panel.is_some() {
                 "vulkan-panel-stack"
-            } else if scene.windows.len() > 1 {
+            } else if !client.fullscreen {
                 "vulkan-window-stack"
             } else if indicator.is_some() {
                 "vulkan-fullscreen-indicator"
@@ -830,7 +847,7 @@ impl Render {
             let was_indicator = self.indicator_presented;
             self.discard_desktop();
             self.last_osd = indicator_frame;
-            self.opaque_panel_revision = client.needs_opaque_panel.then_some(scene.revision);
+            self.opaque_panel_revision = (client.panel_covers_gap && client.wallpaper.is_none()).then_some(scene.revision);
             self.prepared_clients = Default::default();
             if let Some(blur) = &mut self.blur { blur.clear_previews(); }
             let mut done = Done::default();

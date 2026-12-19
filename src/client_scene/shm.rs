@@ -126,6 +126,7 @@ pub(crate) enum SampledBackdrop {
     Replaced,
     Blended,
     Letterboxed,
+    Wallpaper,
 }
 
 impl SampledBackdrop {
@@ -181,7 +182,9 @@ pub(crate) struct SampledScene {
     pub backdrop: SampledBackdrop,
     pub layers: Vec<SampledLayer>,
     pub panel: Option<(Rectangle<i32, Physical>, u64)>,
-    pub needs_opaque_panel: bool,
+    pub fullscreen: bool,
+    pub panel_covers_gap: bool,
+    pub wallpaper: Option<crate::wallpaper::Background>,
 }
 
 /// Application-declared coverage is snapshot state, not texture state. Only
@@ -246,7 +249,7 @@ impl ClientScene {
         allow_black: bool,
         panel: Option<(Rectangle<i32, Physical>, u64)>,
     ) -> Option<SampledScene> {
-        if windows.is_empty() || windows.iter().any(|(w, _)| !self.0.contains_key(w)) {
+        if windows.iter().any(|(w, _)| !self.0.contains_key(w)) {
             return None;
         }
         let trees = windows.iter().flat_map(|(window, location)| {
@@ -432,27 +435,25 @@ impl SampledScene {
             }
             // A smaller or translucent root can leave subsurfaces visible below it.
         }
-        if root.is_none() && allow_black && !layers.is_empty() {
-            backdrop.get_or_insert(SampledBackdrop::Blended);
-        }
-        let needs_opaque_panel = backdrop.is_none();
-        if needs_opaque_panel {
-            // A maximized window may stop exactly at the panel. Verify the
-            // panel texels on the worker before relying on that coverage.
-            if layers.is_empty() {
-                return None;
+        let mut panel_covers_gap = false;
+        if root.is_none() && backdrop.is_none() {
+            if allow_black {
+                backdrop = Some(SampledBackdrop::Blended);
+            } else {
+                if let Some((bounds, _)) = panel {
+                    coverage.add(bounds);
+                    panel_covers_gap = !coverage.visible(output.to_f64());
+                }
+                backdrop = Some(SampledBackdrop::Wallpaper);
             }
-            coverage.add(panel?.0);
-            if coverage.visible(output.to_f64()) {
-                return None;
-            }
-            backdrop = Some(SampledBackdrop::Blended);
         }
         layers.reverse();
         Some(Self {
             output_size: pixels,
             panel,
-            needs_opaque_panel,
+            fullscreen: root.is_some(),
+            panel_covers_gap,
+            wallpaper: None,
             backdrop: backdrop?,
             layers,
         })

@@ -46,7 +46,7 @@ impl Selection {
         }
     }
 
-    fn pixels(
+    pub(crate) fn pixels(
         &self,
         light: bool,
         viewport: (i32, i32),
@@ -153,6 +153,26 @@ fn canvas(
     }
     Some(dest)
 }
+#[cfg(feature = "vulkan")]
+#[derive(Clone, PartialEq)]
+pub(crate) struct Background {
+    pub selection: Selection,
+    pub light: bool,
+    pub viewport: (i32, i32),
+    pub logical: (i32, i32),
+}
+
+/// Both renderers use the same centered cover crop in source texels.
+pub(crate) fn crop((ew, eh): (i32, i32), (w, h): (i32, i32))
+    -> Rectangle<f64, smithay::utils::Logical>
+{
+    let (ew, eh) = (ew as f64, eh as f64);
+    let scale = (w as f64 / ew).max(h as f64 / eh);
+    let sw = w as f64 / scale;
+    let sh = h as f64 / scale;
+    Rectangle::new(((ew - sw) / 2., (eh - sh) / 2.).into(), (sw, sh).into())
+}
+
 pub struct Wallpapers {
     light: bool,
     selection: Selection,
@@ -205,11 +225,7 @@ impl Wallpapers {
     pub fn element(&self, rect: (i32, i32, i32, i32)) -> TextureRenderElement<GlesTexture> {
         let (x, y, w, h) = rect;
         let buffer = &self.texture;
-        let (ew, eh) = (self.extent.0 as f64, self.extent.1 as f64);
-        let scale = (w as f64 / ew).max(h as f64 / eh);
-        let sw = w as f64 / scale;
-        let sh = h as f64 / scale;
-        let src = Rectangle::new(((ew - sw) / 2., (eh - sh) / 2.).into(), (sw, sh).into());
+        let src = crop(self.extent, (w, h));
         TextureRenderElement::from_texture_buffer(
             (x as f64, y as f64),
             buffer,

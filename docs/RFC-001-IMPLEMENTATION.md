@@ -525,3 +525,9 @@ Walk the projected desktop front to back, preserving popup and subsurface order 
 The flat panel is a device-pixel foreground page. A changed revision damages the old and new bounds. With an unchanged panel, replay the page only inside the backing image repairs. Publish the panel stamp alongside client layer stamps after successful presentation. Track sampled surface IDs for callback delivery, including on unchanged frames, so an occluded window does not inherit another window's completion.
 
 Direct scanout remains restricted to eligible fullscreen windows. Uncovered wallpaper, panel blur or gradients, active borders, unsupported imports and exhausted layer budgets use the existing composition path. The sampled path avoids GLES scene composition but panel rasterization still runs on the CPU.
+
+### ADR 061 — Sample the wallpaper beneath exposed client stacks
+
+An output with visible wallpaper can use client composition even with zero mapped windows. The worker uses the shared wallpaper decoder and cover crop, stages a bounded RGBA image once and records its transfer before sampling the first repaired image. Retire the upload after successful presentation. Keep the sampled image across temporary GLES routes, while discarding client attachments and invalidating presentation history. A selection, light preference, viewport or logical crop change invalidates the background.
+
+An empty client list with a presented wallpaper is a valid damage baseline. Opening a window damages its visible footprint and any changed panel. A proven opaque stack or an opaque panel covering the last gap still avoids wallpaper work. Unsupported dimensions, upload allocation failures or unavailable filtering return to ordinary composition.
