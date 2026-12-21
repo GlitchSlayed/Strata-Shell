@@ -28,7 +28,7 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gio = { version = "0.21", features = ["v2_60"] }
+gio = { version = "0.22", features = ["v2_60"] }
 gdk-pixbuf="0.21"
 pango = "0.21"
 tempfile = "3"
